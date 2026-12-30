@@ -1,0 +1,213 @@
+//! The sandbox of macOS: a profile for `sandbox-exec`.
+//!
+//! The builder uses the file system of the machine, and the profile says which parts. It creates its
+//! outputs in the store, so the store has to be at its usual place, and an output that is valid
+//! cannot be built again.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
+use std::io;
+use std::os::unix::fs::{DirBuilderExt as _, chown};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
+use rustix::process::ioctl_tiocsctty;
+use rustix::stdio::stdout;
+use serde::{Deserialize, Serialize};
+use store::{Store, StorePath};
+
+use crate::error::IoContext as _;
+use crate::{Error, Result};
+
+/// What every program needs. Later rules take precedence over earlier ones.
+const PROFILE: &str = r#"(version 1)
+(deny default)
+(allow process-fork process-info* sysctl-read mach-lookup ipc-posix* ipc-sysv* system-socket)
+(allow signal (target same-sandbox))
+(allow file-read-metadata)
+(allow file-read* (literal "/"))
+(allow file-read* process-exec
+    (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share")
+    (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone"))
+(allow file* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")
+    (literal "/dev/ptmx") (literal "/dev/dtracehelper") (regex #"^/dev/ttys[0-9]+$")
+    (subpath "/dev/fd"))
+(allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+"#;
+
+/// The rules for a builder with a fixed output.
+const NETWORK: &str = r#"(allow network*)
+(allow file-read* (subpath "/private/etc") (subpath "/private/var/run"))
+"#;
+
+/// The rules for other builders.
+const LOOPBACK: &str = r#"(allow network* (local ip "localhost:*") (remote ip "localhost:*"))
+"#;
+
+/// The directory of a build, which is removed with this value.
+#[derive(Debug)]
+pub(crate) struct Sandbox {
+    derivation: StorePath,
+    directory: PathBuf,
+    /// Where the builder creates its outputs.
+    outputs: BTreeMap<StorePath, PathBuf>,
+    user: Option<u32>,
+    confinement: Confinement,
+}
+
+/// What the process in the sandbox has to know to confine itself.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Confinement {
+    profile: String,
+    build_directory: PathBuf,
+    /// Whether the user runs nothing but this builder.
+    has_own_user: bool,
+}
+
+impl Sandbox {
+    /// Creates a sandbox for the derivation at `path`, whose builder runs as `user` or as the user
+    /// of this process.
+    ///
+    /// The builder may read `inputs`, and use the values of `paths`. The caller has the outputs of
+    /// the derivation locked.
+    pub(crate) fn new(
+        store: &Store,
+        path: &StorePath,
+        user: Option<u32>,
+        inputs: &BTreeSet<StorePath>,
+        paths: &BTreeMap<PathBuf, PathBuf>,
+        has_network: bool,
+        _is_32_bit: bool,
+    ) -> Result<Self> {
+        let unsupported = |requirement: &str| Error::Unsupported {
+            derivation: path.clone(),
+            requirement: requirement.to_owned(),
+        };
+        // The path is short, since that of a socket has at most 104 bytes.
+        let directory = store.state_dir().join("builds").join(path.hash_part());
+        store::remove(&directory)?;
+        let build_directory = directory.join("build");
+        let mut outputs = BTreeMap::new();
+        for output in store.derivation(path)?.output_paths()?.into_values() {
+            let place = store.real_path(&output);
+            if place != Path::new(&output.to_string()) {
+                return Err(unsupported("a store at another place than `/nix/store`"));
+            }
+            if store.is_valid(&output)? {
+                return Err(unsupported("a second build of a valid output"));
+            }
+            store::remove(&place)?;
+            outputs.insert(output, place);
+        }
+
+        let mut profile = PROFILE.to_owned();
+        let mut allow = |operations: &str, path: &Path| {
+            let path = path.to_string_lossy().replace('\\', r"\\").replace('"', r#"\""#);
+            let _ = writeln!(profile, "(allow {operations} (subpath \"{path}\"))");
+        };
+        for input in inputs {
+            allow("file-read* process-exec", &store.real_path(input));
+        }
+        for path in paths.values() {
+            allow("file* process-exec", path);
+        }
+        for path in outputs.values().chain([&build_directory]) {
+            allow("file* process-exec", path);
+        }
+        profile.push_str(if has_network { NETWORK } else { LOOPBACK });
+        profile.push_str("(deny file-write-setugid)\n");
+
+        let has_own_user = user.is_some();
+        let confinement = Confinement { profile, build_directory, has_own_user };
+        let sandbox = Self { derivation: path.clone(), directory, outputs, user, confinement };
+        for path in [&sandbox.directory, &sandbox.confinement.build_directory] {
+            fs::DirBuilder::new().recursive(true).mode(0o700).create(path).at(path)?;
+            chown(path, user, user).at(path)?;
+        }
+        Ok(sandbox)
+    }
+
+    /// The build directory, as the builder sees it.
+    pub(crate) fn build_directory(&self) -> &Path {
+        &self.confinement.build_directory
+    }
+
+    /// Adds a file to the build directory.
+    pub(crate) fn add_file(&self, name: &str, contents: &[u8]) -> Result<()> {
+        let path = self.build_directory().join(name);
+        fs::write(&path, contents).at(&path)?;
+        chown(&path, self.user, self.user).at(&path)
+    }
+
+    /// Returns where the files are that the builder has created at `path`, if there are any. The
+    /// builder has ended.
+    pub(crate) fn take_output(&self, path: &StorePath) -> Result<PathBuf> {
+        let place = self.directory.join(path.base_name());
+        match fs::rename(&self.outputs[path], &place) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            result => result.at(&place)?,
+        }
+        Ok(place)
+    }
+
+    /// A place for a file that no process of the builder can have opened.
+    pub(crate) fn private_file(&self) -> PathBuf {
+        self.directory.join("copy")
+    }
+
+    pub(super) fn user(&self) -> Option<u32> {
+        self.user
+    }
+
+    pub(super) fn confinement(&self) -> Confinement {
+        self.confinement.clone()
+    }
+
+    pub(super) fn error(&self, reason: String) -> Error {
+        Error::Start { derivation: self.derivation.clone(), reason }
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        // The next build of the derivation removes what remains.
+        for path in self.outputs.values().chain([&self.directory]) {
+            let _ = store::remove(path);
+        }
+    }
+}
+
+/// Prepares the process that starts the one in the sandbox.
+#[expect(clippy::unnecessary_wraps, reason = "it can fail on other systems")]
+pub(super) const fn isolate(_: &Confinement) -> Result<()> {
+    Ok(())
+}
+
+/// Prepares the process that executes the builder, which leads a session.
+pub(super) fn confine(confinement: &Confinement) -> Result<()> {
+    // The terminal is closed for all processes when this one ends.
+    ioctl_tiocsctty(stdout()).at("terminal")?;
+    let directory = &confinement.build_directory;
+    std::env::set_current_dir(directory).at(directory)
+}
+
+/// The command that executes the program at `path` in the sandbox.
+pub(super) fn command(confinement: &Confinement, path: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command.args(["-p", &confinement.profile]).arg(path);
+    command
+}
+
+/// Ends the builder and the processes that it has started.
+pub(super) fn end(confinement: &Confinement, builder: &Child) -> io::Result<()> {
+    // Either the processes of its session that are in its group, or all of the user but this one.
+    let id = if confinement.has_own_user { -1 } else { -builder.id().cast_signed() };
+    match kill(Pid::from_raw(id), Signal::SIGKILL) {
+        // There are none.
+        Ok(()) | Err(nix::Error::ESRCH | nix::Error::EPERM) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
