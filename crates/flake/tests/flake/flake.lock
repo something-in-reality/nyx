@@ -1,0 +1,67 @@
+{
+  "nodes": {
+    "app": {
+      "inputs": {
+        "data": "data",
+        "lib": [
+          "lib"
+        ]
+      },
+      "locked": {
+        "path": "app",
+        "type": "path"
+      },
+      "original": {
+        "path": "app",
+        "type": "path"
+      },
+      "parent": []
+    },
+    "data": {
+      "flake": false,
+      "locked": {
+        "path": "./data",
+        "type": "path"
+      },
+      "original": {
+        "path": "./data",
+        "type": "path"
+      },
+      "parent": [
+        "app"
+      ]
+    },
+    "data_2": {
+      "flake": false,
+      "locked": {
+        "path": "./app/data",
+        "type": "path"
+      },
+      "original": {
+        "path": "./app/data",
+        "type": "path"
+      },
+      "parent": []
+    },
+    "lib": {
+      "locked": {
+        "path": "./lib",
+        "type": "path"
+      },
+      "original": {
+        "path": "./lib",
+        "type": "path"
+      },
+      "parent": []
+    },
+    "root": {
+      "inputs": {
+        "app": "app",
+        "data": "data_2",
+        "lib": "lib"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

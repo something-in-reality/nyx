@@ -1,0 +1,109 @@
+//! Locks and evaluates flakes, whose lock files and hashes are those of Nix.
+
+use eval::{Arena, Evaluator, Settings};
+use flake::{Flakes, LockOptions, Reference};
+use std::{collections::BTreeSet, error::Error, fs, path::Path, process::Command, rc::Rc};
+use store::Store;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+/// Locks the flake at `reference` and returns the lock file and the attributes as JSON.
+fn get(
+    reference: &str,
+    options: &LockOptions,
+    attributes: &[&str],
+) -> Result<(String, Vec<String>)> {
+    let directory = tempfile::tempdir()?;
+    let store = Rc::new(Store::open(directory.path().join("store"))?);
+    let cache = directory.path().join("cache");
+    let flakes = Rc::new(Flakes::new(store.clone(), Vec::new(), cache));
+    let settings = Settings {
+        is_pure: true,
+        stores: vec![store],
+        sources: Some(flakes.clone()),
+        ..Settings::default()
+    };
+    let arena = Arena::new();
+    let mut evaluator = Evaluator::new(&arena, settings);
+    let reference = Reference::parse(reference)?;
+    let flake = flakes.get(&mut evaluator, &reference, options)?;
+    let mut json = |name: &&str| {
+        let value = evaluator.attribute(flake.outputs, &[name])?;
+        evaluator.json(value)
+    };
+    let values = attributes.iter().map(json).collect::<std::result::Result<_, eval::Error>>()?;
+    Ok((flake.lock.to_string(), values))
+}
+
+/// Commits `text` as the file `flake.nix` of the repository `directory`.
+fn commit(directory: &Path, text: &str) -> Result<()> {
+    fs::create_dir_all(directory)?;
+    fs::write(directory.join("flake.nix"), text)?;
+    for arguments in
+        [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["commit", "-q", "-m", "_"]]
+    {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(directory).args(arguments).env("GIT_CONFIG_GLOBAL", "/dev/null");
+        for role in ["AUTHOR", "COMMITTER"] {
+            git.env(format!("GIT_{role}_NAME"), "name");
+            git.env(format!("GIT_{role}_EMAIL"), "name@example.org");
+            git.env(format!("GIT_{role}_DATE"), "1700000000 +0000");
+        }
+        assert!(git.status()?.success());
+    }
+    Ok(())
+}
+
+#[test]
+fn inputs_in_the_same_source_have_relative_paths() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/flake");
+    let options = LockOptions { update_all: true, ..LockOptions::default() };
+    let reference = format!("path:{}", directory.display());
+    let (lock, values) = get(&reference, &options, &["value", "data", "names"]).unwrap();
+    assert_eq!(lock, include_str!("flake/flake.lock"));
+    assert_eq!(values[0], r#"[1,"data"]"#);
+    assert_eq!(values[1], r#""data""#);
+    assert_eq!(
+        values[2],
+        r#"["_type","data","inputs","lastModified","lastModifiedDate","names","narHash","outPath","outputs","sourceInfo","value"]"#
+    );
+}
+
+#[test]
+fn an_update_leaves_the_other_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let url = |name: &str| format!("git+file://{}", root.join(name).display());
+    let input = |value: u32| format!("{{ outputs = _: {{ value = {value}; }}; }}\n");
+    commit(&root.join("a"), &input(1)).unwrap();
+    commit(&root.join("b"), &input(1)).unwrap();
+    let flake = format!(
+        r#"{{
+          inputs.a.url = "{}";
+          inputs.b.url = "{}";
+          outputs = {{ self, a, b }}: {{
+            values = [ a.value b.value ];
+            source = [ a.rev a.narHash a.revCount a.lastModifiedDate ];
+          }};
+        }}"#,
+        url("a"),
+        url("b")
+    );
+    commit(&root.join("flake"), &flake).unwrap();
+    let (lock, values) =
+        get(&url("flake"), &LockOptions::default(), &["values", "source"]).unwrap();
+    assert_eq!(values[0], "[1,1]");
+    assert_eq!(
+        values[1],
+        r#"["116c847faa4736623510a4523e2eb71baf1d296e","sha256-e7JSLC7klcNsPp4iSXgHl3pRf7SoT7LyPEv9RiNgeek=",1,"20231114221320"]"#
+    );
+    fs::write(root.join("flake/flake.lock"), lock).unwrap();
+    commit(&root.join("flake"), &flake).unwrap();
+
+    commit(&root.join("a"), &input(2)).unwrap();
+    commit(&root.join("b"), &input(2)).unwrap();
+    assert_eq!(get(&url("flake"), &LockOptions::default(), &["values"]).unwrap().1, ["[1,1]"]);
+    let updates = BTreeSet::from([vec!["b".to_owned()]]);
+    let options = LockOptions { updates, ..LockOptions::default() };
+    assert_eq!(get(&url("flake"), &options, &["values"]).unwrap().1, ["[1,2]"]);
+}

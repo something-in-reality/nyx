@@ -234,7 +234,7 @@ pub(crate) fn fetch(
             &format!("{name}^{{commit}}"),
         ])?
     } else {
-        if !repository.0.exists() {
+        if !repository.0.join("HEAD").exists() {
             fs::create_dir_all(&repository.0).at(&repository.0)?;
             repository.run(["init", "--quiet", "--bare"])?;
         }

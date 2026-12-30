@@ -157,6 +157,8 @@ fn compare(expressions: impl IntoIterator<Item = (String, String)>) -> usize {
 fn is_same_failure(Failure(kind, ours): &Failure, message: &str) -> bool {
     match kind {
         Some(ErrorKind::Assertion) => message.starts_with("assertion '"),
+        // The names of the types differ.
+        _ if ours.starts_with("expected a set") => message.starts_with("expected a set"),
         _ => ours == message,
     }
 }

@@ -276,7 +276,10 @@ impl Update<'_, '_> {
                 return true;
             }
             match &wanted.source {
-                Err(target) => !target.starts_with(root) && !self.overrides.contains_key(&path),
+                Err(target) => {
+                    let is_inside = target.len() > root.len() && target.starts_with(root);
+                    !is_inside && !self.overrides.contains_key(&path)
+                }
                 Ok(_) => {
                     old.input(&name).is_some_and(|(old, _)| self.is_changed(root, &path, &old))
                 }
