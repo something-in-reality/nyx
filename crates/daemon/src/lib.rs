@@ -14,7 +14,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixStream;
 use std::panic::resume_unwind;
-use std::path::{self, Path};
+use std::path::{self, Path, PathBuf};
 use std::pin::pin;
 use std::process::{Child, Command};
 use std::sync::{Mutex, PoisonError};
@@ -72,6 +72,8 @@ pub struct Daemon {
     /// The connection, unless an error has left it in the middle of an operation.
     client: Mutex<Option<Client>>,
     runtime: Option<Runtime>,
+    /// Where the files of the store are, if they are on this machine.
+    directory: Option<PathBuf>,
     /// The program at the other end of the connection.
     child: Option<Child>,
     log: Log,
@@ -79,22 +81,31 @@ pub struct Daemon {
 
 impl fmt::Debug for Daemon {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Daemon").field("child", &self.child).finish_non_exhaustive()
+        f.debug_struct("Daemon")
+            .field("directory", &self.directory)
+            .field("child", &self.child)
+            .finish_non_exhaustive()
     }
 }
 
 impl Daemon {
-    /// Connects to the daemon of this machine that listens at `socket`, such as [`SOCKET`]. What
-    /// happens during a build is reported to `log`.
+    /// Connects to the daemon of this machine that listens at `socket`, such as [`SOCKET`]. Its store
+    /// is in `<root>/nix/store`, where `root` is usually `/`. What happens during a build is reported
+    /// to `log`.
     ///
     /// # Errors
     ///
     /// If the daemon does not answer, or has another protocol.
-    pub fn connect(socket: impl AsRef<Path>, log: Log) -> store::Result<Self> {
+    pub fn connect(
+        socket: impl AsRef<Path>,
+        root: impl AsRef<Path>,
+        log: Log,
+    ) -> store::Result<Self> {
         let socket = socket.as_ref();
         let stream = UnixStream::connect(socket)
             .map_err(|source| store::Error::Io { path: socket.to_owned(), source })?;
-        Self::new(stream, None, log)
+        let directory = root.as_ref().join(STORE_DIR.trim_start_matches('/'));
+        Self::new(stream, Some(directory), None, log)
     }
 
     /// Starts a program that speaks the protocol on its standard input and output for the store of
@@ -116,13 +127,19 @@ impl Daemon {
             })?;
         // The program has the only copies of its end.
         drop(command);
-        Self::new(ours, Some(child), log)
+        Self::new(ours, None, Some(child), log)
     }
 
-    fn new(stream: UnixStream, child: Option<Child>, log: Log) -> store::Result<Self> {
+    fn new(
+        stream: UnixStream,
+        directory: Option<PathBuf>,
+        child: Option<Child>,
+        log: Log,
+    ) -> store::Result<Self> {
         let runtime = runtime::Builder::new_current_thread().enable_io().build();
         let runtime = runtime.map_err(store::Error::Stream)?;
-        let daemon = Self { client: Mutex::default(), runtime: Some(runtime), child, log };
+        let daemon =
+            Self { client: Mutex::default(), runtime: Some(runtime), directory, child, log };
         let client = daemon.block_on(async || {
             stream.set_nonblocking(true).map_err(store::Error::Stream)?;
             let stream = tokio::net::UnixStream::from_std(stream).map_err(store::Error::Stream)?;
@@ -229,7 +246,7 @@ fn convert_error(error: DaemonError) -> Error {
 
 impl Store for Daemon {
     fn directory(&self) -> Option<&Path> {
-        self.child.is_none().then_some(Path::new(STORE_DIR))
+        self.directory.as_deref()
     }
 
     fn valid(&self, paths: &BTreeSet<StorePath>) -> store::Result<BTreeSet<StorePath>> {
@@ -292,7 +309,7 @@ impl Store for Daemon {
     }
 
     fn add_root(&self, link: &Path, path: &StorePath) -> store::Result<()> {
-        if self.child.is_some() {
+        if self.directory.is_none() {
             return Err(store::Error::Io {
                 path: link.to_owned(),
                 source: std::io::ErrorKind::Unsupported.into(),

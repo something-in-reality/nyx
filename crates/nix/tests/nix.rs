@@ -1,0 +1,222 @@
+//! Runs the program, on its own and beside the installed Nix.
+//!
+//! The tests that need Nix run on request: `cargo test --test nix -- --ignored`.
+
+#![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
+
+use std::fs;
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output};
+use std::thread;
+use std::time::Duration;
+
+use tempfile::TempDir;
+
+/// The settings of a Nix that builds without root.
+const CONFIGURATION: &str = "sandbox = false
+build-users-group =
+substituters =
+extra-experimental-features = nix-command flakes";
+
+/// A directory with the flake of these tests.
+struct Files(TempDir);
+
+impl Files {
+    fn new() -> Self {
+        let files = Self(tempfile::tempdir().unwrap());
+        let flake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/flake");
+        fs::create_dir_all(files.path("flake/input")).unwrap();
+        for file in ["flake.nix", "input/file"] {
+            fs::copy(flake.join(file), files.path("flake").join(file)).unwrap();
+        }
+        files
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().canonicalize().unwrap().join(name)
+    }
+
+    /// Runs `program` in the directory of the flake.
+    fn run(&self, program: &str, arguments: &[&str]) -> Output {
+        let mut command = Command::new(program);
+        command.args(arguments).current_dir(self.path("flake"));
+        command.env("XDG_CACHE_HOME", self.path("cache")).env("NIX_CONFIG", CONFIGURATION);
+        command.env_remove("NIX_REMOTE").output().unwrap()
+    }
+
+    /// The output of this program, which succeeds.
+    fn nix(&self, arguments: &[&str]) -> String {
+        let output = self.run(env!("CARGO_BIN_EXE_nix"), arguments);
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Writes a program that runs the daemon of the installed Nix for a store in this directory.
+    fn daemon(&self, store: &str) -> PathBuf {
+        let path = self.path(&format!("{store}-daemon"));
+        let text = format!(
+            "#!/bin/sh\nexport NIX_CONFIG='{CONFIGURATION}' NIX_DAEMON_SOCKET_PATH={}\nexec nix-daemon --store {} \"$@\"\n",
+            self.path(&format!("{store}-socket")).display(),
+            self.path(store).display(),
+        );
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// Starts the daemon for a store, and returns the URL of the store.
+    fn start_daemon(&self, store: &str) -> (Process, String) {
+        let process = Process(Command::new(self.daemon(store)).spawn().unwrap());
+        let socket = self.path(&format!("{store}-socket"));
+        wait_for(|| UnixStream::connect(&socket).is_ok());
+        (process, format!("unix://{}?root={}", socket.display(), self.path(store).display()))
+    }
+}
+
+/// Ends the process when it is dropped.
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+fn wait_for(condition: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if condition() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the server does not answer");
+}
+
+#[test]
+fn flakes_are_locked_and_evaluated() {
+    let files = Files::new();
+    let store = files.path("store");
+    let nix = |arguments: &[&str]| {
+        files.nix(&[&["--store", store.to_str().unwrap()], arguments].concat())
+    };
+    nix(&["flake", "update"]);
+    let lock = fs::read_to_string(files.path("flake/flake.lock")).unwrap();
+    assert!(lock.contains(r#""path": "./input""#), "{lock}");
+    assert_eq!(nix(&["eval", "--raw", ".#value.text"]), "text");
+    assert_eq!(nix(&["eval", "--json", ".#value.\"a.b\""]), "[1,null]\n");
+    let apply = ["eval", "--json", "--apply", "text: text + \"!\"", ".#value.text"];
+    assert_eq!(nix(&apply), "\"text!\"\n");
+
+    let source = nix(&["path-info", ".#source"]);
+    let derivation = nix(&["path-info", "--derivation"]);
+    let closure = nix(&["path-info", "--recursive", derivation.trim()]);
+    assert!(closure.contains(&source) && closure.ends_with(&derivation), "{closure}");
+    let to = files.path("other");
+    let to = to.to_str().unwrap();
+    nix(&["copy", "--to", to, derivation.trim()]);
+    assert_eq!(files.nix(&["--store", to, "path-info", "-r", derivation.trim()]), closure);
+}
+
+#[test]
+#[ignore = "runs nix"]
+fn output_is_that_of_nix() {
+    let files = Files::new();
+    let (_process, url) = files.start_daemon("store");
+    let commands: &[&[&str]] = &[
+        &["eval", "--json", ".#value"],
+        &["eval", "--json", "."],
+        &["eval", "--json", ".#function"],
+        &["eval", "--raw", ".#value.text"],
+        &["eval", "--json", ".#missing"],
+        &["path-info", "--json", "--json-format", "1", "."],
+        &["path-info", ".#file"],
+        &["build", "--no-link", "--print-out-paths"],
+        &["build", "--print-out-paths", "-o", "../result", ".#selected"],
+        &["build", "--json", "-o", "../link", ".^*", ".#selected^dev", ".#source"],
+        &["build", "--no-link", "--print-out-paths", ".#imported", "../result"],
+        &["build", "--no-link", ".#failing"],
+        &["path-info", "--size", "--closure-size", "--sigs", ".^dev"],
+        &["path-info", "-Sh", ".#imported"],
+        &["path-info", "--derivation", ".#selected"],
+        &["build", "--no-link", ".#value"],
+    ];
+    for command in commands {
+        let arguments = [&["--store", &url], *command].concat();
+        let ours = files.run(env!("CARGO_BIN_EXE_nix"), &arguments);
+        let theirs = files.run("nix", &arguments);
+        assert_eq!(ours.status.code(), theirs.status.code(), "{command:?}: {ours:?} {theirs:?}");
+        let text = |output: Output| String::from_utf8(output.stdout).unwrap();
+        assert_eq!(text(ours), text(theirs), "{command:?}");
+    }
+    let link = |name: &str| fs::read_link(files.path(name)).unwrap();
+    assert_eq!(link("result"), link("link"));
+    assert_eq!(link("result-dev"), link("link-1-dev"));
+}
+
+/// Builds on a machine that SSH leads to what is evaluated here.
+#[test]
+#[ignore = "runs nix and sshd"]
+fn builds_on_another_machine() {
+    let files = Files::new();
+    let (_process, here) = files.start_daemon("here");
+    for key in ["host", "user"] {
+        let mut keygen = Command::new("ssh-keygen");
+        keygen.args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(files.path(key));
+        assert!(keygen.status().unwrap().success());
+    }
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let configuration = format!(
+        "ListenAddress 127.0.0.1:{port}\nHostKey {}\nAuthorizedKeysFile {}\nPidFile none\nStrictModes no\nUsePAM no\n",
+        files.path("host").display(),
+        files.path("user.pub").display(),
+    );
+    fs::write(files.path("sshd"), configuration).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let mut sshd = std::env::split_paths(&path).map(|directory| directory.join("sshd"));
+    let sshd = sshd.find(|path| path.exists()).unwrap();
+    let mut sshd = Command::new(sshd);
+    let _sshd = Process(sshd.args(["-D", "-e", "-f"]).arg(files.path("sshd")).spawn().unwrap());
+    wait_for(|| TcpStream::connect(("127.0.0.1", port)).is_ok());
+
+    let client = files.path("ssh");
+    let options = "UserKnownHostsFile /dev/null\nStrictHostKeyChecking no\nLogLevel ERROR\nIdentitiesOnly yes\n";
+    fs::write(&client, options).unwrap();
+    let there = format!(
+        "ssh-ng://127.0.0.1:{port}?ssh-key={}&remote-program={}",
+        files.path("user").display(),
+        files.daemon("there").display(),
+    );
+    let nix = |store: &str, arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nix"));
+        command.args(arguments).current_dir(files.path("flake"));
+        command.env("NIX_SSHOPTS", format!("-F '{}'", client.display()));
+        command.env("XDG_CACHE_HOME", files.path("cache")).env("NIX_REMOTE", store);
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let evaluate = ["build", "--no-link", "--print-out-paths", "--eval-store", &here];
+    let path = nix(&there, &[&evaluate[..], &[".#imported"]].concat());
+    // As Locket does: the evaluation writes the derivations, and then they are built.
+    let derivation = nix(&here, &["eval", "--raw", ".#packages", "--apply", SELECT]);
+    let outputs = nix(&there, &[&evaluate[..], &[&format!("{derivation}^*")]].concat());
+    assert_eq!(outputs.lines().count(), 2);
+
+    let info =
+        |store: &str| nix(store, &["path-info", "--json", "--json-format", "1", path.trim()]);
+    assert_eq!(info(&here), format!("{{\"{}\":null}}\n", path.trim()));
+    nix(&here, &["copy", "--no-check-sigs", "--from", &there, path.trim()]);
+    assert_eq!(info(&here), info(&there).replace("\"ultimate\":true", "\"ultimate\":false"));
+}
+
+/// The derivation of the default package for this machine.
+#[cfg(target_arch = "aarch64")]
+const SELECT: &str =
+    "packages: builtins.unsafeDiscardStringContext packages.aarch64-linux.default.drvPath";
+#[cfg(target_arch = "x86_64")]
+const SELECT: &str =
+    "packages: builtins.unsafeDiscardStringContext packages.x86_64-linux.default.drvPath";

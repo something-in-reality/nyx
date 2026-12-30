@@ -17,7 +17,7 @@ use store::{BinaryCache, Build, Event, LocalStore, Log, PublicKey, Store, StoreP
 /// The options that say which stores to use, and how to build in them.
 #[derive(Args, Debug)]
 pub(crate) struct StoreOptions {
-    /// The store: `daemon`, `unix://<socket>`, `ssh-ng://<host>`, or the directory of a local store
+    /// The store: `daemon`, `unix://<socket>[?root=<directory>]`, `ssh-ng://<host>`, or the directory of a local store
     #[arg(long, global = true, env = "NIX_REMOTE", default_value = "auto", value_name = "URL")]
     store: String,
     /// The store for the evaluation, which is on this machine. By default, it is that of `--store`
@@ -73,9 +73,12 @@ impl StoreOptions {
         let daemon = match normalize(url) {
             "daemon" => {
                 let socket = env::var_os("NIX_DAEMON_SOCKET_PATH");
-                Daemon::connect(socket.unwrap_or_else(|| daemon::SOCKET.into()), log)
+                Daemon::connect(socket.unwrap_or_else(|| daemon::SOCKET.into()), "/", log)
             }
-            url if let Some(socket) = url.strip_prefix("unix://") => Daemon::connect(socket, log),
+            url if let Some(url) = url.strip_prefix("unix://") => {
+                let (socket, root) = url.split_once("?root=").unwrap_or((url, "/"));
+                Daemon::connect(socket, root, log)
+            }
             url if let Some(host) = url.strip_prefix("ssh-ng://") => Daemon::spawn(ssh(host)?, log),
             url if url.contains("://") => bail!("the type of the store '{url}' is not supported"),
             directory => return self.open_local(directory, log),

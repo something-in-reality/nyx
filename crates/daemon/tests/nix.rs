@@ -128,7 +128,7 @@ fn socket_of_a_daemon() {
         thread::sleep(Duration::from_millis(10));
     }
     let (events, log) = recorder();
-    let daemon = Daemon::connect(socket(&remote), log).unwrap();
+    let daemon = Daemon::connect(socket(&remote), &remote, log).unwrap();
     build_elsewhere(root.path(), &daemon, &events);
 
     let (_, path) = add_derivation(&daemon, "echo log; echo $source > $out");
