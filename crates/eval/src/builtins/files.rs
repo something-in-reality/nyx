@@ -6,7 +6,7 @@ use crate::{
     context::Element,
     error::{Error, ErrorKind, Result, bail},
     eval::{Evaluator, PATH_TEXT},
-    files::{FETCHURL, Kind, Object, store_path},
+    files::{FETCHURL, Kind, Object, Place, store_path},
     path::{as_path, normalize},
     source::Pos,
     symbol::sym,
@@ -199,15 +199,33 @@ impl<'e> Evaluator<'e> {
         let Ok(name) = str::from_utf8(&copy.name) else {
             bail!(pos, "'{}' is no name of a store path", String::from_utf8_lossy(&copy.name));
         };
+        let algorithm = copy.hash.map_or(Algorithm::Sha256, |hash| hash.algorithm());
+        let files = match self.files.place(&source)? {
+            Place::Disk(files) => files.into_owned(),
+            Place::Memory(contents) => {
+                // A file that the evaluation made.
+                let hash = match copy.method {
+                    Method::Nar => Hash::of(algorithm, nar::of_file(&contents)),
+                    _ => Hash::of(algorithm, &contents),
+                };
+                let object =
+                    Object::Text { contents: contents.into_owned(), references: BTreeSet::new() };
+                return self.finish_copy(copy, name, hash, object, pos);
+            }
+            _ => bail!(pos, "'{}' cannot be read", String::from_utf8_lossy(copy.source)),
+        };
         let mut excluded = FxHashSet::default();
         let hash = if copy.method == Method::Nar {
-            let mut hasher =
-                Hasher::new(copy.hash.map_or(Algorithm::Sha256, |hash| hash.algorithm()));
+            let mut hasher = Hasher::new(algorithm);
             let filter = |file: &Path, file_type| -> Result<bool> {
+                let inner = file.strip_prefix(&files).unwrap_or(file).as_os_str().as_bytes();
+                if matches!(self.files.place(&[&*source, b"/", inner].concat())?, Place::Nowhere) {
+                    excluded.insert(file.to_owned());
+                    return Ok(false);
+                }
                 let Some(filter) = copy.filter else { return Ok(true) };
                 // The filter sees the path as it was given.
-                let inner = file.as_os_str().as_bytes().strip_prefix(&*source).unwrap_or_default();
-                let seen = self.slot(self.str(&[copy.source, inner].concat()));
+                let seen = self.slot(self.str(&[copy.source, b"/", inner].concat()));
                 let kind = self.slot(self.str(Kind::from(file_type).name().as_bytes()));
                 let keep = self.test(filter, &[seen, kind], pos)?;
                 if !keep {
@@ -215,12 +233,23 @@ impl<'e> Evaluator<'e> {
                 }
                 Ok(keep)
             };
-            nar::dump_filtered(as_path(&source), filter, &mut hasher)?;
+            nar::dump_filtered(&files, filter, &mut hasher)?;
             hasher.finish()
         } else {
-            let algorithm = copy.hash.map_or(Algorithm::Sha256, |hash| hash.algorithm());
             Hash::of(algorithm, self.files.read(copy.source)?)
         };
+        self.finish_copy(copy, name, hash, Object::Copy { source: files, excluded }, pos)
+    }
+
+    /// Adds a copy with the given hash to the objects.
+    fn finish_copy(
+        &mut self,
+        copy: &Copy<'_, 'e>,
+        name: &str,
+        hash: Hash,
+        object: Object,
+        pos: Pos,
+    ) -> Result<StorePath> {
         if copy.hash.is_some_and(|expected| expected != hash) {
             bail!(
                 pos,
@@ -230,7 +259,6 @@ impl<'e> Evaluator<'e> {
         }
         let address = ContentAddress { method: copy.method, hash };
         let path = StorePath::from_contents(name, &address, &BTreeSet::new())?;
-        let object = Object::Copy { source: as_path(&source).to_owned(), excluded };
         self.files.objects.entry(path.clone()).or_insert(object);
         Ok(path)
     }

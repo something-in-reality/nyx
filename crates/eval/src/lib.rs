@@ -1,7 +1,7 @@
 //! The Nix language: a parser, a lazy evaluator and the builtin functions.
 //!
 //! An [`Evaluator`] turns expressions into [`Thunk`]s, and a thunk into JSON or the path of a derivation. The behaviour
-//! is that of Nix 2.35 without flakes. Evaluation writes nothing: the derivations and files that it adds to the store
+//! is that of Nix 2.35. Evaluation writes nothing: the derivations and files that it adds to the store
 //! are in [`Evaluator::objects`].
 //!
 //! ```
@@ -26,6 +26,7 @@
 //! | `builtins` | The builtin functions, by subject |
 //! | `value`, `attrs`, `context` | Values, attribute sets and string contexts |
 //! | `files` | The files that an evaluation reads, and the store objects that it makes |
+//! | `data` | Values for the callers of the evaluator |
 //! | `symbol`, `source`, `error` | Interned names, positions and errors |
 //! | `thin`, `stack` | Thin pointers into the arena, and the growth of the native stack |
 //!
@@ -90,8 +91,8 @@
 //!
 //! # Differences from Nix
 //!
-//! - The fetchers (`fetchurl`, `fetchTree` and others) and `getFlake` return an error, and `parseFlakeRef` and
-//!   `flakeRefToString` are missing.
+//! - The fetchers and `getFlake` need [`Settings::sources`], which the crate `flake` implements. `fetchMercurial`
+//!   returns an error.
 //! - Import from derivation returns an error.
 //! - Content-addressed and impure derivations return an error.
 //! - In a regular expression, collating symbols with a name such as `[[.hyphen.]]` are an error.
@@ -102,6 +103,7 @@ mod builtins;
 mod code;
 mod compile;
 mod context;
+mod data;
 mod error;
 mod eval;
 mod files;
@@ -114,6 +116,7 @@ mod thin;
 mod value;
 
 pub use bumpalo::Bump as Arena;
+pub use data::{Data, Sources, Thunk};
 pub use error::{Error, ErrorKind};
 pub use eval::Evaluator;
 pub use files::Object;
@@ -137,11 +140,9 @@ pub struct Settings {
     /// Whether the result depends on nothing but the expression: there is no current system, time, environment or
     /// search path, and only store objects that the evaluation makes or fetches can be read.
     pub is_pure: bool,
+    /// What fetches sources and evaluates flakes. Without it, the builtin functions that need it return an error.
+    pub sources: Option<Rc<dyn Sources>>,
 }
-
-/// A value of the language that is computed when it is needed.
-#[derive(Clone, Copy, Debug)]
-pub struct Thunk<'e>(Ref<'e>);
 
 impl<'e> Evaluator<'e> {
     /// The value of the expression `text`, in which relative paths start at `directory`.

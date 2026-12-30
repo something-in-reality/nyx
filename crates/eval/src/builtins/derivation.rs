@@ -2,6 +2,7 @@
 
 use super::{Builtin, builtin};
 use crate::{
+    Thunk,
     attrs::{Attribute, Attrs},
     context::{Context, Element},
     error::{Error, ErrorKind, Result, bail},
@@ -9,7 +10,7 @@ use crate::{
     files::{Files, Object},
     source::Pos,
     symbol::{Symbol, sym},
-    value::{Str, Value},
+    value::{Ref, Str, Value},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,12 +31,20 @@ pub(super) const BUILTINS: &[Builtin] = &[
             )
         })
     }),
-    builtin("fetchGit", 1, |_, _, pos| unsupported("fetchGit", pos)),
-    builtin("fetchMercurial", 1, |_, _, pos| unsupported("fetchMercurial", pos)),
-    builtin("fetchTarball", 1, |_, _, pos| unsupported("fetchTarball", pos)),
-    builtin("fetchTree", 1, |_, _, pos| unsupported("fetchTree", pos)),
-    builtin("fetchurl", 1, |_, _, pos| unsupported("fetchurl", pos)),
-    builtin("getFlake", 1, |_, _, pos| unsupported("getFlake", pos)),
+    builtin("fetchGit", 1, |evaluator, args, pos| evaluator.call_sources("fetchGit", args, pos)),
+    builtin("fetchMercurial", 1, |_, _, pos| unsupported("'fetchMercurial'", pos)),
+    builtin("fetchTarball", 1, |evaluator, args, pos| {
+        evaluator.call_sources("fetchTarball", args, pos)
+    }),
+    builtin("fetchTree", 1, |evaluator, args, pos| evaluator.call_sources("fetchTree", args, pos)),
+    builtin("fetchurl", 1, |evaluator, args, pos| evaluator.call_sources("fetchurl", args, pos)),
+    builtin("flakeRefToString", 1, |evaluator, args, pos| {
+        evaluator.call_sources("flakeRefToString", args, pos)
+    }),
+    builtin("getFlake", 1, |evaluator, args, pos| evaluator.call_sources("getFlake", args, pos)),
+    builtin("parseFlakeRef", 1, |evaluator, args, pos| {
+        evaluator.call_sources("parseFlakeRef", args, pos)
+    }),
     builtin("placeholder", 1, |evaluator, args, _| {
         let output = String::from_utf8_lossy(evaluator.force_text(args[0])?);
         Ok(evaluator.str(store::placeholder(&output).as_bytes()))
@@ -88,6 +97,14 @@ impl OutputAttributes {
 }
 
 impl<'e> Evaluator<'e> {
+    fn call_sources(&mut self, name: &str, args: &[Ref<'e>], pos: Pos) -> Result<Value<'e>> {
+        let Some(sources) = self.settings.sources.clone() else {
+            return unsupported(&format!("'{name}'"), pos);
+        };
+        let result = sources.call(self, name, Thunk(args[0])).map_err(|error| error.at(pos))?;
+        self.force(result.0)
+    }
+
     /// Makes the derivation that `attrs` describes, and returns its path and those of its outputs.
     fn derivation(&mut self, attrs: Attrs<'e>, name: &[u8], pos: Pos) -> Result<Value<'e>> {
         let flag = |evaluator: &mut Self, name| {

@@ -37,7 +37,7 @@ pub enum Object {
     },
     /// A copy of a file or directory.
     Copy {
-        /// What to copy.
+        /// What to copy, without a symbolic link in its path.
         source: PathBuf,
         /// The files in `source` that are left out.
         excluded: FxHashSet<PathBuf>,
@@ -88,7 +88,7 @@ pub(crate) struct Files {
 }
 
 /// Where the contents of a path are.
-enum Place<'f> {
+pub(crate) enum Place<'f> {
     Disk(Cow<'f, Path>),
     Memory(Cow<'f, [u8]>),
     Nowhere,
@@ -143,7 +143,7 @@ impl Files {
         Ok(references)
     }
 
-    fn place<'f>(&'f self, path: &'f [u8]) -> Result<Place<'f>> {
+    pub(crate) fn place<'f>(&'f self, path: &'f [u8]) -> Result<Place<'f>> {
         if path == FETCHURL {
             return Ok(Place::Memory(Cow::Borrowed(include_bytes!("builtins/fetchurl.nix"))));
         }
@@ -248,13 +248,25 @@ impl Files {
     pub(crate) fn canonicalize(&self, path: &[u8]) -> Result<Vec<u8>> {
         match self.place(path)? {
             Place::Memory(_) => Ok(path.to_vec()),
-            Place::Disk(file) => match fs::canonicalize(&file) {
-                Ok(file) => Ok(file.into_os_string().into_encoded_bytes()),
-                Err(error) => Err(failure(path, &error)),
-            },
+            Place::Disk(file) => {
+                let found = fs::canonicalize(&file).map_err(|error| failure(path, &error))?;
+                Ok(self.in_store(path, &found).into_os_string().into_encoded_bytes())
+            }
             Place::Nowhere => Err(failure(path, &io::ErrorKind::NotFound.into())),
             Place::Forbidden => Err(forbidden(path)),
         }
+    }
+
+    /// The store path of `found`, if `path` is in a copy and `found` in its source.
+    fn in_store(&self, path: &[u8], found: &Path) -> PathBuf {
+        if !self.objects.is_empty()
+            && let Ok((object, _)) = store_path(path)
+            && let Some(Object::Copy { source, .. }) = self.objects.get(&object)
+            && let Ok(rest) = found.strip_prefix(source)
+        {
+            return Path::new(&object.to_string()).components().chain(rest.components()).collect();
+        }
+        found.to_owned()
     }
 
     /// The file that `import path` evaluates.
