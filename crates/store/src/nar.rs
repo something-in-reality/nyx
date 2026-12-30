@@ -103,8 +103,29 @@ pub fn contents(archive: &[u8]) -> Result<&[u8]> {
 ///
 /// If reading or writing fails, or the archive is not one that [`dump`] writes.
 pub fn restore(archive: impl Read, path: &Path) -> Result<()> {
-    let archive = BufReader::with_capacity(BUFFER, archive);
-    Restorer { archive, case_hack: CASE_HACK }.restore(path)
+    let mut archive = BufReader::with_capacity(BUFFER, archive);
+    restore_next(&mut archive, path)?;
+    match archive.fill_buf().map_err(Error::Stream)? {
+        [] => Ok(()),
+        _ => Err(malformed("data after the end")),
+    }
+}
+
+/// Creates the object of the archive that `input` starts with at `path`, where nothing exists.
+///
+/// # Errors
+///
+/// As [`restore`].
+pub(crate) fn restore_next(input: &mut impl BufRead, path: &Path) -> Result<()> {
+    Restorer { archive: Reader(input), case_hack: CASE_HACK }.restore(path)
+}
+
+/// Writes a text as archives contain it.
+pub(crate) fn write_text(out: &mut impl Write, text: &[u8]) -> io::Result<()> {
+    let length = text.len() as u64;
+    out.write_all(&length.to_le_bytes())?;
+    out.write_all(text)?;
+    out.write_all(padding(length))
 }
 
 /// The zeros that follow a text of the given length.
@@ -216,13 +237,7 @@ impl<W: Write> Dumper<W> {
     }
 
     fn texts(&mut self, texts: &[&[u8]]) -> Result<()> {
-        for text in texts {
-            let length = text.len() as u64;
-            self.bytes(&length.to_le_bytes())?;
-            self.bytes(text)?;
-            self.bytes(padding(length))?;
-        }
-        Ok(())
+        texts.iter().try_for_each(|text| write_text(&mut self.out, text)).map_err(Error::Stream)
     }
 
     fn bytes(&mut self, bytes: &[u8]) -> Result<()> {
@@ -230,10 +245,13 @@ impl<W: Write> Dumper<W> {
     }
 }
 
-struct Restorer<R> {
-    archive: BufReader<R>,
+struct Restorer<'r, R> {
+    archive: Reader<'r, R>,
     case_hack: bool,
 }
+
+/// Reads the parts of an archive.
+pub(crate) struct Reader<'r, R>(pub(crate) &'r mut R);
 
 /// A directory whose entries are being read.
 #[derive(Default)]
@@ -244,27 +262,22 @@ struct Directory {
     names: HashMap<Vec<u8>, u64>,
 }
 
-impl<R: Read> Restorer<R> {
+impl<R: BufRead> Restorer<'_, R> {
     fn restore(mut self, path: &Path) -> Result<()> {
-        self.expect(MAGIC)?;
+        self.archive.expect(MAGIC)?;
         let mut path = path.to_owned();
         let mut directories: Vec<Directory> = Vec::new();
         loop {
             if self.object(&path)? {
                 directories.push(Directory::default());
             } else if !directories.is_empty() {
-                self.expect(b")")?;
+                self.archive.expect(b")")?;
                 path.pop();
             }
             // Leaves the directories that end here, up to the next entry.
             loop {
-                let Some(directory) = directories.last_mut() else {
-                    return match self.archive.fill_buf().map_err(Error::Stream)? {
-                        [] => Ok(()),
-                        _ => Err(malformed("data after the end")),
-                    };
-                };
-                match self.text(5)?.as_slice() {
+                let Some(directory) = directories.last_mut() else { return Ok(()) };
+                match self.archive.text(5)?.as_slice() {
                     b"entry" => {
                         path.push(OsStr::from_bytes(&self.name(directory)?));
                         break;
@@ -274,7 +287,7 @@ impl<R: Read> Restorer<R> {
                 }
                 directories.pop();
                 if !directories.is_empty() {
-                    self.expect(b")")?;
+                    self.archive.expect(b")")?;
                     path.pop();
                 }
             }
@@ -283,19 +296,19 @@ impl<R: Read> Restorer<R> {
 
     /// Creates the object at `path`. Returns whether it is a directory, whose entries follow.
     fn object(&mut self, path: &Path) -> Result<bool> {
-        self.expect(b"(")?;
-        self.expect(b"type")?;
-        match self.text(9)?.as_slice() {
+        self.archive.expect(b"(")?;
+        self.archive.expect(b"type")?;
+        match self.archive.text(9)?.as_slice() {
             b"directory" => {
                 fs::create_dir(path).at(path)?;
                 return Ok(true);
             }
             b"regular" => {
-                let mut token = self.text(10)?;
+                let mut token = self.archive.text(10)?;
                 let is_executable = token == b"executable";
                 if is_executable {
-                    self.expect(b"")?;
-                    token = self.text(8)?;
+                    self.archive.expect(b"")?;
+                    token = self.archive.text(8)?;
                 }
                 if token != b"contents" {
                     return Err(malformed("a file without contents"));
@@ -307,31 +320,31 @@ impl<R: Read> Restorer<R> {
                     .mode(mode)
                     .open(path)
                     .at(path)?;
-                let size = self.length()?;
-                let copied = io::copy(&mut Read::by_ref(&mut self.archive).take(size), &mut file)
-                    .at(path)?;
+                let size = self.archive.length()?;
+                let copied =
+                    io::copy(&mut Read::by_ref(self.archive.0).take(size), &mut file).at(path)?;
                 if copied != size {
                     return Err(Error::Stream(io::ErrorKind::UnexpectedEof.into()));
                 }
-                self.padding(size)?;
+                self.archive.padding(size)?;
             }
             b"symlink" => {
-                self.expect(b"target")?;
-                let target = self.text(TARGET_MAX)?;
+                self.archive.expect(b"target")?;
+                let target = self.archive.text(TARGET_MAX)?;
                 symlink(OsStr::from_bytes(&target), path).at(path)?;
             }
             _ => return Err(malformed("an object of unknown type")),
         }
-        self.expect(b")")?;
+        self.archive.expect(b")")?;
         Ok(false)
     }
 
     /// Reads the start of an entry after `entry`, up to its object. Returns its name on disk.
     fn name(&mut self, directory: &mut Directory) -> Result<Vec<u8>> {
-        self.expect(b"(")?;
-        self.expect(b"name")?;
-        let mut name = self.text(NAME_MAX)?;
-        self.expect(b"node")?;
+        self.archive.expect(b"(")?;
+        self.archive.expect(b"name")?;
+        let mut name = self.archive.text(NAME_MAX)?;
+        self.archive.expect(b"node")?;
         if matches!(name.as_slice(), b"" | b"." | b"..")
             || name.contains(&b'/')
             || name.contains(&0)
@@ -353,7 +366,9 @@ impl<R: Read> Restorer<R> {
         }
         Ok(name)
     }
+}
 
+impl<R: BufRead> Reader<'_, R> {
     fn expect(&mut self, token: &[u8]) -> Result<()> {
         if self.text(token.len() as u64)? == token {
             Ok(())
@@ -363,16 +378,13 @@ impl<R: Read> Restorer<R> {
     }
 
     /// Reads a text of at most `max` bytes.
-    fn text(&mut self, max: u64) -> Result<Vec<u8>> {
+    pub(crate) fn text(&mut self, max: u64) -> Result<Vec<u8>> {
         let length = self.length()?;
         if length > max {
             return Err(malformed("a token that is too long"));
         }
         let mut text = Vec::new();
-        Read::by_ref(&mut self.archive)
-            .take(length)
-            .read_to_end(&mut text)
-            .map_err(Error::Stream)?;
+        Read::by_ref(self.0).take(length).read_to_end(&mut text).map_err(Error::Stream)?;
         if text.len() as u64 != length {
             return Err(Error::Stream(io::ErrorKind::UnexpectedEof.into()));
         }
@@ -380,9 +392,9 @@ impl<R: Read> Restorer<R> {
         Ok(text)
     }
 
-    fn length(&mut self) -> Result<u64> {
+    pub(crate) fn length(&mut self) -> Result<u64> {
         let mut length = [0; 8];
-        self.archive.read_exact(&mut length).map_err(Error::Stream)?;
+        self.0.read_exact(&mut length).map_err(Error::Stream)?;
         Ok(u64::from_le_bytes(length))
     }
 
@@ -390,12 +402,12 @@ impl<R: Read> Restorer<R> {
         let expected = padding(length);
         let mut padding = [0; 8];
         let padding = &mut padding[..expected.len()];
-        self.archive.read_exact(padding).map_err(Error::Stream)?;
+        self.0.read_exact(padding).map_err(Error::Stream)?;
         if padding == expected { Ok(()) } else { Err(malformed("padding that is not zero")) }
     }
 }
 
-fn malformed(what: &str) -> Error {
+pub(crate) fn malformed(what: &str) -> Error {
     Error::Archive(format!("it has {what}"))
 }
 
@@ -466,8 +478,8 @@ mod tests {
         let input = texts(&[&["(", "type", "directory"], names.as_slice(), &[")"]].concat());
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("a");
-        let reader = BufReader::new(input.as_slice());
-        Restorer { archive: reader, case_hack: true }.restore(&path).unwrap();
+        let mut reader = BufReader::new(input.as_slice());
+        Restorer { archive: Reader(&mut reader), case_hack: true }.restore(&path).unwrap();
         assert!(path.join("a~nix~case~hack~1").is_dir());
         assert_eq!(archive(&path, true), input);
     }

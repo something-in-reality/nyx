@@ -25,7 +25,7 @@ use rand::rngs::StdRng;
 use serde_json::Value;
 use store::{
     BinaryCache, Derivation, Encoding, GarbageOptions, HashModulo, LocalStore, NarInfo, Outputs,
-    PublicKey, STORE_DIR, SecretKey, Signatures, Store as _, StorePath, copy, nar,
+    PublicKey, STORE_DIR, SecretKey, Signatures, Store as _, StorePath, copy, export, import, nar,
 };
 
 /// Calls `check` with each item, on all cores, and panics if any check fails.
@@ -188,6 +188,31 @@ fn derivations() {
         }
     }
     println!("paths of outputs: {outputs} compared, 0 differ");
+}
+
+#[test]
+#[ignore = "runs nix"]
+fn exports() {
+    let from = system();
+    let root = installed("/run/current-system/sw/bin/bash");
+    let paths = closure(&from, root);
+    let ours = |paths: &BTreeSet<StorePath>| {
+        let mut stream = Vec::new();
+        export(&from, paths, &mut stream).unwrap();
+        stream
+    };
+    for path in &paths {
+        let theirs = Command::new("nix-store").arg("--export").arg(path.to_string()).output();
+        assert!(theirs.unwrap().stdout == ours(&[path.clone()].into()), "{path}");
+    }
+
+    let ours = ours(&paths);
+    let directory = tempfile::tempdir().unwrap();
+    let to = LocalStore::open(directory.path()).unwrap();
+    let imported = import(&to, &mut ours.as_slice()).unwrap();
+    assert_eq!(imported.iter().cloned().collect::<BTreeSet<_>>(), paths);
+    verify(directory.path());
+    assert!(import(&to, &mut &ours[..ours.len() - 8]).is_err());
 }
 
 #[test]
