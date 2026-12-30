@@ -1,0 +1,266 @@
+//! Builds that are killed, that several processes do at once, and that cannot write.
+//!
+//! They need user namespaces and the shell of the installed Nix, so they run on request:
+//! `cargo test -p build --test faults -- --ignored --nocapture`.
+
+#![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
+#![cfg(target_os = "linux")]
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{BufRead as _, BufReader};
+use std::path::Path;
+use std::process::Command;
+use std::slice;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use build::{Builder, Error};
+use common::{RESULT, Root, add_derivation, all_outputs, build_command, options};
+use rand::rngs::StdRng;
+use rand::{RngExt as _, SeedableRng as _};
+use rustix::process::{Pid, Signal, kill_process};
+use store::{Algorithm, ContentAddress, Hash, Method, Outputs, Store, StorePath, nar};
+
+/// Adds a derivation whose builder is a script of the shell.
+fn add_script(store: &Store, script: &str, inputs: BTreeSet<StorePath>) -> StorePath {
+    add_derivation(store, "/bin/sh", &["-c", script], &[], inputs)
+}
+
+/// The processes whose arguments contain `text`, apart from this one.
+fn processes(text: &str) -> Vec<Pid> {
+    let mut processes = Vec::new();
+    for entry in fs::read_dir("/proc").unwrap() {
+        let entry = entry.unwrap();
+        let Some(id) = entry.file_name().to_str().and_then(|name| name.parse().ok()) else {
+            continue;
+        };
+        let arguments = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        if String::from_utf8_lossy(&arguments).contains(text) {
+            processes.push(Pid::from_raw(id).unwrap());
+        }
+    }
+    processes
+}
+
+/// Checks that all valid paths have the contents and references that are registered, and that no
+/// process with `root` in its arguments runs.
+fn check(root: &Path) {
+    let end = Instant::now() + Duration::from_secs(5);
+    // The directory of the store is not among the arguments of builders, but `root` is that of the
+    // program for the sandbox.
+    while !processes(root.to_str().unwrap()).is_empty() {
+        assert!(Instant::now() < end, "processes remain");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let store = Store::open(root).unwrap();
+    for path in store.paths().unwrap() {
+        let info = store.info(&path).unwrap().unwrap();
+        assert_eq!(nar::hash(&store.real_path(&path)).unwrap(), (info.nar_hash, info.nar_size));
+        for reference in info.references {
+            assert!(store.is_valid(&reference).unwrap());
+        }
+    }
+}
+
+fn outputs(store: &Store, path: &StorePath) -> Vec<StorePath> {
+    store.derivation(path).unwrap().output_paths().unwrap().into_values().collect()
+}
+
+/// Which of the processes of a build is killed.
+#[derive(Clone, Copy, Debug)]
+enum Victim {
+    Main(Signal),
+    Supervisor,
+    Builder,
+}
+
+#[test]
+#[ignore = "runs builders"]
+fn killed() {
+    let root = Root::new();
+    let store = Store::open(root.path()).unwrap();
+    // It shows the processes of the builder. Reading from the terminal never ends.
+    let marker = format!("marker-{}", std::process::id());
+    let script = format!(
+        "echo {marker} > $out; (read x <&2) & (read x <&2) & echo ready; read -t 1 x <&2; echo b >> $out"
+    );
+    let path = add_script(&store, &script, BTreeSet::new());
+    let output = store.real_path(&outputs(&store, &path)[0]);
+    for victim in [
+        Victim::Main(Signal::KILL),
+        Victim::Main(Signal::TERM),
+        Victim::Supervisor,
+        Victim::Builder,
+    ] {
+        let mut process =
+            build_command(root.path(), slice::from_ref(&path), false).spawn().unwrap();
+        let mut lines = BufReader::new(process.stdout.take().unwrap()).lines().map(Result::unwrap);
+        assert!(lines.any(|line| line.contains("ready")));
+        let id = Pid::from_child(&process);
+        let program = root.path().join("nix-sandbox");
+        match victim {
+            Victim::Main(signal) => kill_process(id, signal).unwrap(),
+            Victim::Supervisor => {
+                let supervisor = processes(program.to_str().unwrap())[0];
+                kill_process(supervisor, Signal::KILL).unwrap();
+            }
+            Victim::Builder => {
+                // The first process, which has the lowest number, ends the others.
+                let processes = processes(&marker);
+                let first = processes.iter().min_by_key(|id| id.as_raw_nonzero()).unwrap();
+                kill_process(*first, Signal::KILL).unwrap();
+            }
+        }
+        let status = process.wait().unwrap();
+        let result = lines.find_map(|line| line.strip_prefix(RESULT).map(str::to_owned));
+        println!("{victim:?}: {status}, {result:?}");
+        assert_ne!(result.as_deref(), Some("built"));
+        let end = Instant::now() + Duration::from_secs(5);
+        while !processes(&marker).is_empty() {
+            assert!(Instant::now() < end, "the builder still runs");
+            thread::sleep(Duration::from_millis(10));
+        }
+        check(root.path());
+        assert!(!output.exists());
+    }
+    let result = build_command(root.path(), slice::from_ref(&path), false).output().unwrap();
+    assert!(String::from_utf8(result.stdout).unwrap().contains("result: built"));
+    check(root.path());
+    assert_eq!(fs::read_to_string(output).unwrap(), format!("{marker}\nb\n"));
+}
+
+/// Derivations of which each needs the one before.
+fn chain(store: &Store, length: usize, script: &str) -> Vec<StorePath> {
+    let mut paths: Vec<StorePath> = Vec::new();
+    for number in 0..length {
+        let inputs = paths.last().cloned().into_iter().collect();
+        paths.push(add_script(store, &format!("{script} # {number}"), inputs));
+    }
+    paths
+}
+
+#[test]
+#[ignore = "runs builders"]
+fn killed_at_random_times() {
+    let seed = std::env::var("SEED").map_or_else(|_| rand::random(), |seed| seed.parse().unwrap());
+    println!("SEED={seed}");
+    let mut random = StdRng::seed_from_u64(seed);
+    let root = Root::new();
+    let store = Store::open(root.path()).unwrap();
+    let script = format!("for i in {}; do echo $i $out; done > $out", "x ".repeat(3000));
+    let paths = chain(&store, 150, &script);
+    let last = &paths[paths.len() - 1..];
+    let mut kills = 0;
+    loop {
+        let mut process = build_command(root.path(), last, false).spawn().unwrap();
+        thread::sleep(Duration::from_millis(random.random_range(0..150)));
+        if process.try_wait().unwrap().is_some() {
+            break;
+        }
+        process.kill().unwrap();
+        process.wait().unwrap();
+        kills += 1;
+        check(root.path());
+        assert!(kills < 1000);
+    }
+    println!("{kills} processes killed");
+    for path in &paths {
+        assert!(outputs(&store, path).iter().all(|output| store.is_valid(output).unwrap()));
+    }
+}
+
+#[test]
+#[ignore = "runs builders"]
+fn several_processes() {
+    let root = Root::new();
+    let store = Store::open(root.path()).unwrap();
+    let paths = chain(&store, 20, "echo started; echo > $out");
+    let processes: Vec<_> = (0..5)
+        .map(|_| build_command(root.path(), &paths[paths.len() - 1..], false).spawn().unwrap())
+        .collect();
+    let mut builds = 0;
+    for process in processes {
+        let output = String::from_utf8(process.wait_with_output().unwrap().stdout).unwrap();
+        assert!(output.contains("result: built"), "{output}");
+        builds += output.matches("started").count();
+    }
+    assert_eq!(builds, paths.len());
+    check(root.path());
+}
+
+/// Builds in a mount namespace in which `script` has changed the store at `$1`. Returns the output,
+/// after which come the names in the store.
+fn build_after(script: &str, root: &Path, paths: &[StorePath]) -> String {
+    let command = build_command(root, paths, false);
+    let mut changed = Command::new("unshare");
+    changed
+        .args(["--map-current-user", "--keep-caps", "--mount", "sh", "-c"])
+        .arg(format!("set -e; {script}; root=$1; shift; \"$@\"; ls $root/nix/store"))
+        .args(["sh".as_ref(), root.as_os_str(), command.get_program()])
+        .args(command.get_args());
+    for (name, value) in command.get_envs() {
+        changed.env(name, value.unwrap());
+    }
+    let output = changed.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Adds a derivation like that at `path`, whose output is fixed.
+fn fix_output(store: &Store, path: &StorePath, contents: &str) -> StorePath {
+    let mut derivation = store.derivation(path).unwrap();
+    let hash = Hash::of(Algorithm::Sha256, contents.as_bytes());
+    derivation.outputs = Outputs::Fixed(ContentAddress { method: Method::Flat, hash });
+    let output = derivation.output_paths().unwrap()["out"].to_string();
+    derivation.environment.insert("out".into(), output.into());
+    store.add_derivation(&derivation).unwrap()
+}
+
+#[test]
+#[ignore = "runs builders"]
+fn store_that_cannot_be_written() {
+    let root = Root::new();
+    let store = Store::open(root.path()).unwrap();
+    let small = add_script(&store, "echo > $out", BTreeSet::new());
+    let filling = "while echo 123456789012345678901234567890; do :; done";
+    let filling = add_script(&store, &format!("{filling} > $out; exit 1"), BTreeSet::new());
+    // The builder has enough space, and the copy that is registered does not.
+    let script =
+        format!("for i in {}; do echo {}; done > $out", "x ".repeat(3000), "x".repeat(999));
+    let copied = add_script(&store, &script, BTreeSet::new());
+    let copied = fix_output(&store, &copied, "x\n");
+    let read_only = "mount --bind $1/nix/store $1/nix/store; mount -o remount,bind,ro $1/nix/store";
+    let full = "mkdir $1/new; mount -t tmpfs -o size=4m none $1/new; cp -a $1/nix/. $1/new; \
+                mount --move $1/new $1/nix";
+    let output = build_after(read_only, root.path(), slice::from_ref(&small));
+    println!("{output}");
+    assert!(!output.contains("result: built"));
+    let output = build_after(full, root.path(), &[filling, copied, small]);
+    println!("{output}");
+    let results = output.lines().filter_map(|line| line.strip_prefix(RESULT));
+    assert_eq!(results.map(|result| result == "built").collect::<Vec<_>>(), [false, false, true]);
+    assert_eq!(output.lines().filter(|line| line.ends_with("-test")).count(), 1);
+}
+
+#[test]
+#[ignore = "runs builders"]
+fn second_build() {
+    let root = Root::new();
+    let store = Store::open(root.path()).unwrap();
+    let equal = add_script(&store, "echo > $out", BTreeSet::new());
+    let different = add_script(&store, "read x < /proc/uptime; echo $x > $out", BTreeSet::new());
+    for path in [&equal, &different] {
+        let builder = Builder::new(&store, options());
+        assert!(builder.check(path, |_, _| {}).is_err());
+        builder.realise(&BTreeMap::from([(path.clone(), all_outputs())]), |_, _| {}).unwrap();
+    }
+    let builder = Builder::new(&store, options());
+    builder.check(&equal, |_, _| {}).unwrap();
+    let error = builder.check(&different, |_, _| {}).unwrap_err();
+    let Error::NotReproducible(paths) = error else { panic!("{error}") };
+    assert_eq!(Vec::from_iter(paths), outputs(&store, &different));
+    check(root.path());
+}
