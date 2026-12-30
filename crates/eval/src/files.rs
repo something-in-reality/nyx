@@ -4,7 +4,8 @@
 //! the file that it was copied from.
 
 use crate::{
-    error::{Error, Result, bail},
+    Settings,
+    error::{Error, ErrorKind, Result, bail},
     path::as_path,
     source::Pos,
 };
@@ -15,8 +16,9 @@ use std::{
     fs::{self, FileType},
     io,
     path::{Path, PathBuf},
+    rc::Rc,
 };
-use store::{Derivation, StorePath};
+use store::{Derivation, Store, StorePath};
 
 /// The path of `<nix/fetchurl.nix>`, which no file can have.
 pub(crate) const FETCHURL: &[u8] = b"/<nix>/fetchurl.nix";
@@ -81,6 +83,8 @@ pub(crate) struct Files {
     pub(crate) objects: BTreeMap<StorePath, Object>,
     /// The copies of whole files and directories by their source.
     pub(crate) copies: FxHashMap<Vec<u8>, StorePath>,
+    stores: Vec<Rc<Store>>,
+    is_pure: bool,
 }
 
 /// Where the contents of a path are.
@@ -88,14 +92,63 @@ enum Place<'f> {
     Disk(Cow<'f, Path>),
     Memory(Cow<'f, [u8]>),
     Nowhere,
+    /// Where a pure evaluation cannot read.
+    Forbidden,
 }
 
 impl Files {
+    pub(crate) fn new(settings: &Settings) -> Self {
+        Self { stores: settings.stores.clone(), is_pure: settings.is_pure, ..Self::default() }
+    }
+
+    /// Whether the evaluation has made `path`, or a store has it.
+    pub(crate) fn is_valid(&self, path: &StorePath) -> Result<bool> {
+        if self.objects.contains_key(path) {
+            return Ok(true);
+        }
+        for store in &self.stores {
+            if store.is_valid(path)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The store paths that `path` refers to.
+    fn references(&self, path: &StorePath) -> Result<BTreeSet<StorePath>> {
+        match self.objects.get(path) {
+            Some(Object::Derivation(derivation)) => {
+                let inputs = derivation.input_derivations.keys().chain(&derivation.input_sources);
+                return Ok(inputs.cloned().collect());
+            }
+            Some(Object::Text { references, .. }) => return Ok(references.clone()),
+            Some(Object::Copy { .. }) => return Ok(BTreeSet::new()),
+            None => {}
+        }
+        for store in &self.stores {
+            if let Some(info) = store.info(path)? {
+                return Ok(info.references);
+            }
+        }
+        Ok(BTreeSet::new())
+    }
+
+    /// The references of the store object with the file `path` that occur in its `contents`.
+    pub(crate) fn references_in(&self, path: &[u8], contents: &[u8]) -> Result<Vec<StorePath>> {
+        let Ok((object, _)) = store_path(path) else { return Ok(Vec::new()) };
+        let mut references: Vec<_> = self.references(&object)?.into_iter().collect();
+        references.retain(|reference| {
+            memchr::memmem::find(contents, reference.hash_part().as_bytes()).is_some()
+        });
+        Ok(references)
+    }
+
     fn place<'f>(&'f self, path: &'f [u8]) -> Result<Place<'f>> {
         if path == FETCHURL {
             return Ok(Place::Memory(Cow::Borrowed(include_bytes!("builtins/fetchurl.nix"))));
         }
-        let disk = Place::Disk(Cow::Borrowed(as_path(path)));
+        let disk =
+            if self.is_pure { Place::Forbidden } else { Place::Disk(Cow::Borrowed(as_path(path))) };
         if self.objects.is_empty() || !path.starts_with(store::STORE_DIR.as_bytes()) {
             return Ok(disk);
         }
@@ -125,11 +178,17 @@ impl Files {
         })
     }
 
+    /// Whether a pure evaluation cannot read `path`.
+    pub(crate) fn is_forbidden(&self, path: &[u8]) -> Result<bool> {
+        Ok(matches!(self.place(path)?, Place::Forbidden))
+    }
+
     pub(crate) fn read(&self, path: &[u8]) -> Result<Vec<u8>> {
         match self.place(path)? {
             Place::Memory(contents) => Ok(contents.into_owned()),
             Place::Disk(file) => fs::read(&file).map_err(|error| failure(path, &error)),
             Place::Nowhere => Err(failure(path, &io::ErrorKind::NotFound.into())),
+            Place::Forbidden => Err(forbidden(path)),
         }
     }
 
@@ -150,6 +209,7 @@ impl Files {
                 Err(error) => Err(failure(path, &error)),
             },
             Place::Nowhere => Ok(None),
+            Place::Forbidden => Err(forbidden(path)),
         }
     }
 
@@ -159,8 +219,10 @@ impl Files {
 
     /// The names and types of the files in a directory, in no order.
     pub(crate) fn entries(&self, path: &[u8]) -> Result<Vec<(Vec<u8>, Kind)>> {
-        let Place::Disk(directory) = self.place(path)? else {
-            return Err(failure(path, &io::ErrorKind::NotADirectory.into()));
+        let directory = match self.place(path)? {
+            Place::Disk(directory) => directory,
+            Place::Forbidden => return Err(forbidden(path)),
+            _ => return Err(failure(path, &io::ErrorKind::NotADirectory.into())),
         };
         let entries = fs::read_dir(&directory).and_then(|entries| {
             let entry = |entry: io::Result<fs::DirEntry>| {
@@ -191,6 +253,7 @@ impl Files {
                 Err(error) => Err(failure(path, &error)),
             },
             Place::Nowhere => Err(failure(path, &io::ErrorKind::NotFound.into())),
+            Place::Forbidden => Err(forbidden(path)),
         }
     }
 
@@ -213,9 +276,15 @@ fn failure(path: &[u8], error: &io::Error) -> Error {
     error.into()
 }
 
+#[cold]
+fn forbidden(path: &[u8]) -> Error {
+    let message = format!("a pure evaluation cannot read '{}'", String::from_utf8_lossy(path));
+    Error::new(ErrorKind::Evaluation, Pos::NONE, message)
+}
+
 impl From<store::Error> for Error {
     fn from(error: store::Error) -> Self {
-        Self::new(crate::ErrorKind::Evaluation, Pos::NONE, error.to_string())
+        Self::new(ErrorKind::Evaluation, Pos::NONE, error.to_string())
     }
 }
 

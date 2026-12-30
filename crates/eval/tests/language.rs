@@ -15,7 +15,7 @@ fn cases_have_the_results_of_nix() {
             continue;
         };
         let arena = Arena::new();
-        let settings = Settings { system: "x86_64-linux".into(), search_path: Vec::new() };
+        let settings = Settings { system: "x86_64-linux".into(), ..Settings::default() };
         let mut evaluator = Evaluator::new(&arena, settings);
         let result =
             evaluator.expression(&expression, &directory).and_then(|thunk| evaluator.json(thunk));

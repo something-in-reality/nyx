@@ -101,6 +101,9 @@ fn append_context<'e>(
     for attribute in evaluator.force_attrs(args[1])?.iter() {
         let path: StorePath =
             String::from_utf8_lossy(evaluator.symbols.name(attribute.name)).parse()?;
+        if !evaluator.files.is_valid(&path)? {
+            bail!(pos, "'{path}' is not in the store");
+        }
         let need = evaluator.force_attrs(attribute.value)?;
         let mut flag = |name| need.get(name).map_or(Ok(false), |slot| evaluator.force_bool(slot));
         if flag(sym::PATH)? {

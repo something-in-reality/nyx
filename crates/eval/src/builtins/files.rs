@@ -56,6 +56,9 @@ pub(super) const BUILTINS: &[Builtin] = &[
         let value = evaluator.force(args[0])?;
         let text = evaluator.coerce(value, PATH_TEXT, pos)?;
         let path = evaluator.readable_path(text, pos)?;
+        if evaluator.files.is_forbidden(&path)? {
+            return Ok(Value::Bool(false));
+        }
         let is_directory = text.ends_with(b"/") || text.ends_with(b"/.");
         let exists = if is_directory {
             evaluator.files.is_directory(&path)?
@@ -87,7 +90,9 @@ pub(super) const BUILTINS: &[Builtin] = &[
                 String::from_utf8_lossy(&path)
             );
         }
-        Ok(evaluator.str(&contents))
+        let references = evaluator.files.references_in(&path, &contents)?;
+        let context = evaluator.contexts.of(references.into_iter().map(Element::Path));
+        Ok(evaluator.str_with(&contents, context))
     }),
     builtin("readFileType", 1, |evaluator, args, pos| {
         let path = evaluator.path_argument(args[0], pos)?;
@@ -100,7 +105,14 @@ pub(super) const BUILTINS: &[Builtin] = &[
         let value = evaluator.force(args[0])?;
         let text = evaluator.coerce(value, PATH_TEXT, pos)?;
         let path = evaluator.files.canonicalize(&absolute(text, pos)?)?;
-        let context = evaluator.contexts.of([Element::Path(store_path(&path)?.0)]);
+        if evaluator.settings.is_pure {
+            bail!(pos, "a pure evaluation cannot use 'storePath'");
+        }
+        let object = store_path(&path)?.0;
+        if !evaluator.files.is_valid(&object)? {
+            bail!(pos, "'{object}' is not in the store");
+        }
+        let context = evaluator.contexts.of([Element::Path(object)]);
         let context = evaluator.contexts.union(*text.header(), context);
         Ok(evaluator.str_with(&path, context))
     }),
@@ -150,11 +162,13 @@ impl<'e> Evaluator<'e> {
             .contexts
             .elements(*text.header())
             .any(|element| matches!(element, Element::Output(..)));
-        if from_derivation && let Ok((object, _)) = store_path(&path) {
-            let output = object.to_string();
-            if self.files.kind(output.as_bytes())?.is_none() {
-                bail!(pos, "'{output}' is not built, and import from derivation is not supported");
-            }
+        if from_derivation
+            && let Ok((output, _)) = store_path(&path)
+            && !self.files.is_valid(&output)?
+        {
+            let message =
+                format!("'{output}' is not built, and import from derivation is not supported");
+            return Err(Error::new(ErrorKind::Unsupported, pos, message));
         }
         Ok(path)
     }

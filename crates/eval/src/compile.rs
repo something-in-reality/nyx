@@ -10,7 +10,7 @@ use crate::{
     source::Pos,
     stack::with_stack,
     symbol::{Symbol, Symbols, sym},
-    syntax::{self, Binding, Kind, Node, Parameter},
+    syntax::{self, Binding, Kind, Node, Operator, Parameter},
     thin::Thin,
     value::{Ref, State, Value},
 };
@@ -168,8 +168,7 @@ impl<'e> Compiler<'e, '_> {
                 let function = self.variable(sym::FIND_FILE, pos, 0)?;
                 let path = self.variable(sym::NIX_PATH, pos, 0)?;
                 let arguments = [path, self.string(name)].map(|argument| self.add(argument));
-                let arguments = self.arena.alloc_slice_copy(&arguments);
-                Expr::Call(self.arena.alloc(Call { function, arguments, pos }))
+                self.call(function, arguments, pos)
             }
             Kind::Variable(sym::CURRENT_POSITION) => Expr::Position(pos),
             Kind::Variable(name) => self.variable(*name, pos, 0)?,
@@ -227,11 +226,63 @@ impl<'e> Compiler<'e, '_> {
                 Expr::If(self.arena.alloc(branches), condition.pos)
             }
             Kind::Not(operand) => Expr::Not(self.boxed(operand)?, pos),
-            Kind::Negate(operand) => Expr::Negate(self.boxed(operand)?, pos),
+            Kind::Negate(operand) => match self.redefined(Operator::Subtract, pos)? {
+                Some(function) => {
+                    let zero = self.constant(Value::Int(0));
+                    let arguments = [self.add(zero), self.lazy(operand)?];
+                    self.call(function, arguments, pos)
+                }
+                None => Expr::Negate(self.boxed(operand)?, pos),
+            },
             Kind::Binary(operator, [left, right]) => {
+                if let Some(function) = self.redefined(*operator, pos)? {
+                    return self.redefined_operator(*operator, function, [left, right], pos);
+                }
                 let operands = [self.expression(left)?, self.expression(right)?];
                 Expr::Binary(*operator, self.arena.alloc(operands), pos)
             }
+        })
+    }
+
+    fn call(&self, function: Expr<'e>, arguments: [ExprId; 2], pos: Pos) -> Expr<'e> {
+        let arguments = self.arena.alloc_slice_copy(&arguments);
+        Expr::Call(self.arena.alloc(Call { function, arguments, pos }))
+    }
+
+    /// The variable that an expression has defined in place of the builtin function of `operator`.
+    fn redefined(&self, operator: Operator, pos: Pos) -> Result<Option<Expr<'e>>> {
+        let name = match operator {
+            Operator::Subtract => sym::SUB,
+            Operator::Multiply => sym::MUL,
+            Operator::Divide => sym::DIV,
+            Operator::Less
+            | Operator::LessOrEqual
+            | Operator::Greater
+            | Operator::GreaterOrEqual => sym::LESS_THAN,
+            _ => return Ok(None),
+        };
+        let function = self.variable(name, pos, 0)?;
+        Ok((!matches!(function, Expr::Constant(_))).then_some(function))
+    }
+
+    /// An operator as a call of the function that an expression has defined for it.
+    fn redefined_operator(
+        &mut self,
+        operator: Operator,
+        function: Expr<'e>,
+        [left, right]: [&Node<'_>; 2],
+        pos: Pos,
+    ) -> Result<Expr<'e>> {
+        let mut arguments = [self.lazy(left)?, self.lazy(right)?];
+        if matches!(operator, Operator::Greater | Operator::LessOrEqual) {
+            arguments.reverse();
+        }
+        let call = self.call(function, arguments, pos);
+        Ok(match operator {
+            Operator::LessOrEqual | Operator::GreaterOrEqual => {
+                Expr::Not(self.arena.alloc(call), pos)
+            }
+            _ => call,
         })
     }
 

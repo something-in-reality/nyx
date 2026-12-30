@@ -1665,7 +1665,7 @@ builtins.readFile (toString ./files/text)
 => "hello\n"
 
 builtins.readDir ./files
-=> {"directory":"directory","link":"symlink","list.nix":"regular","positions.nix":"regular","scoped.nix":"regular","syntax-error.nix":"regular","text":"regular"}
+=> {"directory":"directory","link":"symlink","list.nix":"regular","minus.nix":"regular","positions.nix":"regular","scoped.nix":"regular","syntax-error.nix":"regular","text":"regular"}
 
 builtins.readDir ./files/text
 => error
@@ -1722,16 +1722,16 @@ builtins.readFile (builtins.toFile "x" "abc")
 => "abc"
 
 builtins.path { path = ./files; }
-=> "/nix/store/qp5ab7r6jr8656j1z0v1gnpdcxfhfds0-files"
+=> "/nix/store/qszrxx9493bn0pggk9xxm8g1sxq5j628-files"
 
 builtins.path { path = ./files; name = "x"; }
-=> "/nix/store/lany4m3jpv432x1j22mv7218yapasq79-x"
+=> "/nix/store/8h32vi763h2jw81ins1whzgbzkgc0ppn-x"
 
 builtins.path { path = ./files; filter = path: type: type != "symlink"; }
-=> "/nix/store/cn4s63hi38ci4d185ambzmf1xlb9xmyj-files"
+=> "/nix/store/7sb9yqa9qzcq9j1id1vfhk4gik2cvc17-files"
 
 builtins.path { path = ./files; filter = path: type: baseNameOf path != "directory"; name = "y"; }
-=> "/nix/store/hjm22rri8kjfwdxf72vj1jahhj5s848j-y"
+=> "/nix/store/g6i85d4lixg03gl4z3ys7fws1zkf213a-y"
 
 builtins.path { path = ./files; filter = path: type: 1; }
 => error
@@ -1752,16 +1752,16 @@ builtins.path { }
 => error
 
 builtins.filterSource (path: type: type == "regular") ./files
-=> "/nix/store/prifnbgbnzjqcgrrf57yabaqlfwhniis-files"
+=> "/nix/store/7kniznwwvpgbcvpck3qqjzkpc1zjwmd7-files"
 
 builtins.readDir (builtins.filterSource (path: type: type == "regular") ./files)
-=> {"list.nix":"regular","positions.nix":"regular","scoped.nix":"regular","syntax-error.nix":"regular","text":"regular"}
+=> {"list.nix":"regular","minus.nix":"regular","positions.nix":"regular","scoped.nix":"regular","syntax-error.nix":"regular","text":"regular"}
 
 builtins.readFile "${./files}/text"
 => "hello\n"
 
 builtins.getContext (builtins.path { path = ./files; })
-=> {"/nix/store/qp5ab7r6jr8656j1z0v1gnpdcxfhfds0-files":{"path":true}}
+=> {"/nix/store/qszrxx9493bn0pggk9xxm8g1sxq5j628-files":{"path":true}}
 
 toString (builtins.findFile [ { prefix = "a"; path = toString ./files; } ] "a/text") == toString ./files/text
 => true
@@ -1986,3 +1986,360 @@ let even = n: if n == 0 then true else odd (n - 1); odd = n: if n == 0 then fals
 
 let l = builtins.listToAttrs (import ./files/list.nix); pos = n: let p = builtins.unsafeGetAttrPos n l; in if p == null then null else [ p.line p.column ]; in [ (pos "a") (pos "b") ]
 => [[2,17],[3,5]]
+## Regular expressions
+
+
+builtins.split "$" "a\nb"
+=> ["a\nb",[],""]
+
+builtins.split "^b" "a\nb"
+=> ["a\nb"]
+
+builtins.split "(a|ab)(c|bcd)(d*)" "abcd"
+=> ["",["a","bcd",""],""]
+
+builtins.split "(a*)(ab)*(b*)" "abb"
+=> ["",["a",null,"bb"],"",["",null,""],""]
+
+builtins.split "(a|b)*" "ab"
+=> ["",["b"],"",[null],""]
+
+builtins.split "((a)|(b))*" "ab"
+=> ["",["b","a","b"],"",[null,null,null],""]
+
+builtins.match "((a)|(b))*" "ab"
+=> ["b","a","b"]
+
+builtins.split "(a*)*" "b"
+=> ["",[""],"b",[""],""]
+
+builtins.split "(a*)+" "b"
+=> ["",[""],"b",[""],""]
+
+builtins.match "(a|(b))+" "ba"
+=> ["a","b"]
+
+builtins.match "a{2,1}" "aa"
+=> error
+
+builtins.match "a{,2}" "aa"
+=> error
+
+builtins.match "a|" ""
+=> []
+
+builtins.match "()" ""
+=> [""]
+
+builtins.match "a^b" "ab"
+=> null
+
+builtins.match "[a\\]]" "\\]"
+=> []
+
+builtins.match "." "\n"
+=> []
+
+builtins.match "[^a]" "\n"
+=> []
+
+builtins.match "a{x" "a{x"
+=> error
+
+builtins.match "(^a)b$" "ab"
+=> ["a"]
+
+builtins.match "[a-]" "-"
+=> []
+
+builtins.match "[]a]" "]"
+=> []
+
+builtins.match "a}" "a}"
+=> []
+
+builtins.match "[[:foo:]]" "a"
+=> error
+
+builtins.match "[[:w:]]" "a"
+=> []
+
+builtins.match "[é]" "é"
+=> null
+
+builtins.match "\\}" "}"
+=> error
+
+builtins.match "\\{" "{"
+=> []
+
+builtins.match "\\[" "["
+=> []
+
+builtins.match "[a-b-]" "-"
+=> []
+
+builtins.match "[a-b-c-d]" "-"
+=> error
+
+builtins.match "[a--b]" "-"
+=> error
+
+builtins.match "[--/]" "."
+=> []
+
+builtins.match "[ --/]" "."
+=> null
+
+builtins.match "[[:alpha:]-z]" "-"
+=> error
+
+builtins.match "[[:alpha:]-]" "-"
+=> []
+
+builtins.match "[-a-z]" "-"
+=> []
+
+builtins.match "[^-a]" "-"
+=> null
+
+builtins.match "[ab-]" "-"
+=> []
+
+builtins.match "[a-z-_]" "-"
+=> error
+
+builtins.match "[a-z_-]" "-"
+=> []
+
+builtins.match "[a-z-.]" "-"
+=> error
+
+builtins.match "[a[.-.]z]" "-"
+=> error
+
+builtins.match "[!--]" "$"
+=> []
+
+builtins.match "[\\\\-a]" "]"
+=> []
+
+builtins.match "[a-[.c.]]" "b"
+=> error
+
+builtins.match "[a-[:digit:]]" "b"
+=> error
+
+builtins.match "a{1}{2}" "aa"
+=> []
+
+builtins.match "^*" ""
+=> error
+
+builtins.match "(^)*a" "a"
+=> [""]
+
+builtins.split "ba*b|((b?[ab]|[b-c][b-c]+.)+([^a]|^|[b-c]))+a*" "bbbdb"
+=> ["",["bbbdb","bbbd","b"],""]
+
+builtins.split "b?|(b*)[^a]?b|(a.([ab][^a])|cb(b[ab]*))b" "bdababba"
+=> ["",[null,null,null,null],"",[null,null,null,null],"d",[null,"abab","ab",null],"",[null,null,null,null],"a",[null,null,null,null],""]
+
+builtins.split "c|.{1,2}[^a]c?" "cbdacb"
+=> ["",[],"",[],""]
+
+builtins.split "a?b|.b*((b|.|.^[ab]){0,1})" "bbcabd"
+=> ["",["c","c"],"",["d","d"],""]
+
+builtins.split "(a(ba{1,2}[b-c]|bb){2}$|b*(a[^a]{2}[b-c])+)?|a" "cccac"
+=> ["",[null,null,null],"c",[null,null,null],"c",[null,null,null],"c",[null,null,null],"",[null,null,null],"c",[null,null,null],""]
+
+builtins.split "c{0,1}|[ab]|aa" "bacbb"
+=> ["",[],"",[],"",[],"",[],"",[],"",[],""]
+
+builtins.split "[b-c]b|b{1,}|(([b-c]b|b[b-c]|^cb))" "dabcda"
+=> ["da",["bc","bc"],"da"]
+
+builtins.split "a|((.)a(ba|[b-c]{0,1}b|.{2}a{0,1}a{2})|[ab]|b{1,}){2}[^a]" "abb"
+=> ["",["b",null,null],""]
+
+builtins.split "ba(c+){1,}|(([^a]|[ab][ab]b{2})|b.b)|b*" "abbaab"
+=> ["",[null,null,null],"a",[null,null,null],"",[null,null,null],"a",[null,null,null],"a",[null,"b","b"],"",[null,null,null],""]
+
+builtins.split "a*|([ab])*|([b-c]*(aa|[^a]c[b-c])c|bb([^a]b|[^a]){2})" "bcccc"
+=> ["",[null,"bcccc","ccc",null],"",[null,null,null,null],""]
+
+builtins.split "a*(([b-c]{0,1}|[b-c])?|(ab{1,2}[^a]))*" "adcabbab"
+=> ["",["","",null],"",["","",null],"d",["","","abb"],"",["","",null],"",["","",null],""]
+
+builtins.split "[^a]|((a|ab{0,1}[ab]|[^a])bb{0,1}|[^a]{1,}|c)*" "bcdbad"
+=> ["",["bcdb",null],"",[null,null],"a",[null,null],"",[null,null],""]
+
+builtins.split "((b+|[^a])(b?|b[b-c]|[^a]{1,})|(^a){2}a|([^a]?))|b" "bbdaba"
+=> ["",["bbd","bb","d",null,null],"",["",null,null,null,""],"a",["b","b","",null,null],"",["",null,null,null,""],"a",["",null,null,null,""],""]
+
+builtins.split "(($b*)|a)+$" "bacabcba"
+=> ["bacabcb",["",""],"",["",""],""]
+
+builtins.split "[ab]{1,2}|[b-c]b|((a*|[ab]){2}ac|cb|b+c)c{1,}" "bdcaacc"
+=> ["",[null,null],"dc",["aac",""],""]
+
+builtins.split "(b*b|b*)*" "bdaddb"
+=> ["",[""],"",[""],"d",[""],"a",[""],"d",[""],"d",[""],"",[""],""]
+
+builtins.split "b((a*b|b{0,1}|a)|c)|b((.?){1,}b(a{2}a|[ab]?|[^a]+.{0,1}c))" "abba"
+=> ["a",[null,null,"ba","","a"],""]
+
+builtins.split "($|(cc*|[^a]+[ab]?)+|(b[ab]){0,1})+" "b"
+=> ["",["","b",null],"",["",null,null],""]
+
+builtins.split "a|((a{2}b|a)?a|bb{1,2}(.{1,2}a^|c{1,2}c){1,})" "aaddb"
+=> ["",["aa","a",null],"ddb"]
+## Redefined operators and `__overrides`
+
+
+let __sub = a: b: [ "sub" a b ]; in [ (5 - 1) (- 3) (let x = 2; in -x) ]
+=> [["sub",5,1],["sub",0,3],["sub",0,2]]
+
+let __mul = a: b: [ "mul" a b ]; __div = a: b: [ "div" a b ]; __add = a: b: "add"; in [ (5 * 1) (4 / 2) (1 + 2) ]
+=> [["mul",5,1],["div",4,2],3]
+
+let __lessThan = a: b: a == 1; in [ (1 < 2) (2 < 1) (1 > 2) (2 > 1) (1 <= 2) (2 <= 1) (1 >= 2) (2 >= 1) ]
+=> [true,false,false,true,true,false,false,true]
+
+let __lessThan = a: b: "x"; in 1 < 2
+=> "x"
+
+let __lessThan = a: b: "x"; in 1 <= 2
+=> error
+
+with { __sub = a: b: 42; }; 5 - 1
+=> 4
+
+(__sub: 5 - 1) (a: b: 7)
+=> 7
+
+rec { __sub = a: b: 1; b = 7 - 2; }.b
+=> 1
+
+{ __sub = a: b: 1; b = 7 - 2; }.b
+=> 5
+
+builtins.scopedImport { __sub = a: b: 42; } ./files/minus.nix
+=> 42
+
+let __concatLists = 1; __concat = 2; __toString = x: "q"; __update = 1; __not = 2; __eq = 3; in [ ([ 1 ] ++ [ 2 ]) "${"a"}" ({ } // { }) (1 == 1) (!true) ]
+=> [[1,2],"a",{},true,false]
+
+let __mul = a: a; in 2 * 3
+=> error
+
+let __sub = 1; in 2 - 3
+=> error
+
+let __sub = 1; in 2
+=> 2
+
+let __findFile = p: n: n; in <foo/bar>
+=> "foo/bar"
+
+let __nixPath = [ { prefix = "foo"; path = ./files; } ]; in builtins.baseNameOf <foo/text>
+=> "text"
+
+rec { a = 1; __overrides = { a = 2; c = 3; }; b = a; }
+=> {"__overrides":{"a":2,"c":3},"a":2,"b":2,"c":3}
+
+rec { a = 1; __overrides = { a = 2; c = b; }; b = a; }
+=> {"__overrides":{"a":2,"c":2},"a":2,"b":2,"c":2}
+
+rec { a = 1; __overrides.a = a; }.b or 2
+=> 2
+
+rec { a = 1; __overrides = 1; }
+=> error
+
+rec { a = 1; __overrides = throw "x"; }.a
+=> error
+
+let a = 1; __overrides = { a = 2; }; in a
+=> 1
+
+let r = { a = 2; __overrides = { a = 3; }; }; in r.a
+=> 2
+
+rec { a = 1; "__overrides" = { a = 2; }; b = a; }.b
+=> 2
+
+rec { a = 1; ${"__overrides"} = { a = 2; }; b = a; }.b
+=> 2
+
+let __overrides = { a = 2; }; in rec { a = 1; inherit __overrides; b = a; }.b
+=> 2
+
+rec { x = { a = 5; }; inherit (x) a; __overrides = { a = 2; x = { a = 6; }; }; b = a; }
+=> {"__overrides":{"a":2,"x":{"a":6}},"a":2,"b":2,"x":{"a":6}}
+
+rec { f = a; a = 1; __overrides = { a = 2; }; ${"d"} = a; }
+=> {"__overrides":{"a":2},"a":2,"d":2,"f":2}
+## References and existence
+
+
+builtins.getContext (builtins.readFile (builtins.toFile "x" "see ${builtins.toFile "y" "1"}"))
+=> {"/nix/store/rgzdxxc27qal7r0r87q7cpkc6l651aqn-y":{"path":true}}
+
+builtins.getContext (builtins.readFile (derivation { name = "a"; builder = "b"; system = "c"; x = builtins.toFile "y" "1"; }).drvPath)
+=> {"/nix/store/rgzdxxc27qal7r0r87q7cpkc6l651aqn-y":{"path":true}}
+
+builtins.getContext (builtins.readFile (derivation { name = "a"; builder = "b"; system = "c"; x = (derivation { name = "d"; builder = "b"; system = "c"; }).outPath; }).drvPath)
+=> {"/nix/store/1gvmrq1xs4ycivkmwphp455kcsgvmmhp-d.drv":{"path":true}}
+
+builtins.getContext (builtins.readFile "${./files}/text")
+=> {}
+
+builtins.appendContext "x" { "/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a" = { path = true; }; }
+=> error
+
+builtins.appendContext "x" { "/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a" = { path = false; }; }
+=> error
+
+builtins.appendContext "x" { "/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a" = { }; }
+=> error
+
+builtins.appendContext "x" { "/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-absent.drv" = { outputs = [ "out" ]; }; }
+=> error
+
+builtins.appendContext "x" { "/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-absent.drv" = { allOutputs = true; }; }
+=> error
+
+builtins.storePath "/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a"
+=> error
+
+builtins.storePath (builtins.unsafeDiscardStringContext (builtins.toFile "y" "1"))
+=> "/nix/store/rgzdxxc27qal7r0r87q7cpkc6l651aqn-y"
+
+builtins.pathExists "/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a"
+=> false
+
+builtins.toFile "a" "/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a"
+=> "/nix/store/34xa11hv47hyz1kh9m9s631v1fxhsyb8-a"
+
+builtins.attrNames (builtins.getContext (builtins.readFile (builtins.toFile "x" (builtins.unsafeDiscardStringContext "see ${builtins.toFile "y" "1"}"))))
+=> []
+
+builtins.getContext (builtins.readFile "${builtins.toFile "x" "see ${builtins.toFile "y" "1"}"}/.")
+=> {"/nix/store/rgzdxxc27qal7r0r87q7cpkc6l651aqn-y":{"path":true}}
+
+builtins.getContext (builtins.hashFile "sha256" (builtins.toFile "x" "see ${builtins.toFile "y" "1"}"))
+=> {}
+
+builtins.getContext (toString (import (builtins.toFile "x" "\"see ${builtins.toFile "y" "1"}\"")))
+=> {}
+
+builtins.getContext (toString (builtins.fromJSON (builtins.readFile (builtins.toFile "x" "\"see ${builtins.toFile "y" "1"}\""))))
+=> error
+
+builtins.fromJSON (builtins.readFile (builtins.toFile "x" "\"see ${builtins.toFile "y" "1"}\""))
+=> error
+
+builtins.readFile (builtins.toFile "x" "see ${builtins.toFile "y" "1"}") == "see ${builtins.toFile "y" "1"}"
+=> true

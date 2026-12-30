@@ -3,7 +3,12 @@
 //! Variables are resolved to a scope and an index, attribute paths and repeated definitions are combined into nested
 //! sets, and names are sorted by symbol. Constants have their slots already.
 
-use crate::{source::Pos, symbol::Symbol, syntax::Operator, value::Ref};
+use crate::{
+    source::Pos,
+    symbol::{Symbol, sym},
+    syntax::Operator,
+    value::Ref,
+};
 
 /// The number of an expression that may be evaluated later.
 ///
@@ -121,6 +126,15 @@ pub(crate) struct Set<'e> {
 impl Set<'_> {
     pub(crate) fn has_scope(&self) -> bool {
         self.recursive || !self.sources.is_empty()
+    }
+
+    /// The index of `__overrides` in a recursive set.
+    pub(crate) fn overrides(&self) -> Option<u32> {
+        if !self.recursive {
+            return None;
+        }
+        let found = self.attributes.binary_search_by_key(&sym::OVERRIDES, |found| found.name);
+        found.ok().and_then(|index| u32::try_from(index).ok())
     }
 }
 

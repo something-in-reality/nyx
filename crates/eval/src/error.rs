@@ -38,6 +38,8 @@ pub enum ErrorKind {
     Assertion,
     /// `abort`.
     Aborted,
+    /// The expression needs a feature of Nix that the evaluator does not have.
+    Unsupported,
     /// Any other error.
     Evaluation,
 }

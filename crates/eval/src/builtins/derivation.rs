@@ -4,7 +4,7 @@ use super::{Builtin, builtin};
 use crate::{
     attrs::{Attribute, Attrs},
     context::{Context, Element},
-    error::{Error, Result, bail},
+    error::{Error, ErrorKind, Result, bail},
     eval::{Builder, Coercion, Evaluator},
     files::{Files, Object},
     source::Pos,
@@ -42,8 +42,8 @@ pub(super) const BUILTINS: &[Builtin] = &[
     }),
 ];
 
-fn unsupported<'e>(name: &str, pos: Pos) -> Result<Value<'e>> {
-    bail!(pos, "'{name}' is not supported")
+fn unsupported<'e>(what: &str, pos: Pos) -> Result<Value<'e>> {
+    Err(Error::new(ErrorKind::Unsupported, pos, format!("{what} is not supported")))
 }
 
 /// The text of an attribute of a derivation.
@@ -96,7 +96,7 @@ impl<'e> Evaluator<'e> {
         let ignore_nulls = flag(self, sym::IGNORE_NULLS)?;
         let structured = flag(self, sym::STRUCTURED_ATTRS)?;
         if flag(self, sym::CONTENT_ADDRESSED)? || flag(self, sym::IMPURE)? {
-            bail!(pos, "content-addressed and impure derivations are not supported");
+            return unsupported("a content-addressed or impure derivation", pos);
         }
 
         let mut derivation = Derivation {

@@ -8,6 +8,7 @@ mod files;
 mod json;
 mod lists;
 mod numbers;
+mod regex;
 mod strings;
 mod xml;
 
@@ -82,9 +83,12 @@ pub(crate) fn define(evaluator: &mut Evaluator<'_>) {
     ];
     let functions =
         tables.into_iter().flatten().map(|builtin| (builtin.name, Value::Builtin(builtin)));
-    let constants = [
+    let impure = [
         ("currentSystem", evaluator.str(evaluator.settings.system.as_bytes())),
         ("currentTime", Value::Int(control::current_time())),
+    ];
+    let impure = impure.into_iter().filter(|_| !evaluator.settings.is_pure);
+    let constants = [
         ("false", Value::Bool(false)),
         ("langVersion", Value::Int(6)),
         ("nixPath", evaluator.search_path()),
@@ -93,7 +97,7 @@ pub(crate) fn define(evaluator: &mut Evaluator<'_>) {
         ("storeDir", evaluator.str(store::STORE_DIR.as_bytes())),
         ("true", Value::Bool(true)),
     ];
-    for (name, value) in functions.chain(constants) {
+    for (name, value) in functions.chain(constants).chain(impure).collect::<Vec<_>>() {
         evaluator.define(name, evaluator.slot(value));
     }
     // The set is complete when the first expression is evaluated.

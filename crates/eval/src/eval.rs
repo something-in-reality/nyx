@@ -71,13 +71,13 @@ impl<'e> Evaluator<'e> {
     pub fn new(arena: &'e Bump, settings: Settings) -> Self {
         let mut evaluator = Self {
             arena,
+            files: Files::new(&settings),
             settings,
             symbols: Symbols::new(arena),
             contexts: Contexts::new(arena),
             sources: Sources::default(),
             code: Code::default(),
             globals: FxHashMap::default(),
-            files: Files::default(),
             imports: FxHashMap::default(),
             modulo: HashModulo::default(),
             regexes: Regexes::default(),
@@ -396,7 +396,12 @@ impl<'e> Evaluator<'e> {
         let ids =
             attributes.iter().map(|attribute| attribute.value).chain(set.sources.iter().copied());
         for (cell, id) in scope.0.as_slice().iter().zip(ids) {
-            cell.set(Some(self.delay(id, scope)));
+            cell.set(Some(if set.overrides().is_some() {
+                // What a variable refers to may change.
+                self.arena.alloc(Cell::new(State::Thunk(Closure { id, env: scope })))
+            } else {
+                self.delay(id, scope)
+            }));
         }
         scope
     }
@@ -411,7 +416,18 @@ impl<'e> Evaluator<'e> {
             let value = value.unwrap_or_else(|| self.delay(definition.value, scope));
             Attribute { name: definition.name, pos: definition.pos, value }
         };
-        let attrs = Attrs::from_fn(arena, set.attributes.len(), attribute);
+        let mut attrs = Attrs::from_fn(arena, set.attributes.len(), attribute);
+        if let Some(index) = set.overrides() {
+            // They replace the variables of the set as well as its attributes.
+            let overrides = scope.get(index).expect("all variables of the set are defined");
+            let overrides = self.force_attrs(overrides)?;
+            for (cell, definition) in scope.0.as_slice().iter().zip(set.attributes) {
+                if let Some(value) = overrides.get(definition.name) {
+                    cell.set(Some(value));
+                }
+            }
+            attrs = attrs.update(overrides, arena);
+        }
         if set.dynamic.is_empty() {
             return Ok(Value::Attrs(attrs));
         }

@@ -9,7 +9,7 @@
 //! use std::path::Path;
 //!
 //! let arena = Arena::new();
-//! let settings = Settings { system: "x86_64-linux".into(), search_path: Vec::new() };
+//! let settings = Settings { system: "x86_64-linux".into(), ..Settings::default() };
 //! let mut evaluator = Evaluator::new(&arena, settings);
 //! let thunk = evaluator.expression("map (x: x * 2) [ 1 2 ]", Path::new("/"))?;
 //! assert_eq!(evaluator.json(thunk)?, "[2,4]");
@@ -94,11 +94,7 @@
 //!   `flakeRefToString` are missing.
 //! - Import from derivation returns an error.
 //! - Content-addressed and impure derivations return an error.
-//! - A definition of `__sub`, `__lessThan` or a similar name does not change the operators, and `__overrides` in a
-//!   recursive set has no effect.
-//! - Where several alternatives of a regular expression match in `split`, the first is taken and not the longest.
-//!   Collating symbols such as `[[.a.]]` are an error.
-//! - A path in a context is not checked for existence, and `readFile` adds no references of the file to the context.
+//! - In a regular expression, collating symbols with a name such as `[[.hyphen.]]` are an error.
 //! - `trace` prints only the type of a value that is not a string.
 
 mod attrs;
@@ -124,18 +120,23 @@ pub use files::Object;
 
 use eval::Builder;
 use source::Pos;
-use std::{fmt::Write, path::Path};
-use store::StorePath;
+use std::{fmt::Write, path::Path, rc::Rc};
+use store::{Store, StorePath};
 use symbol::sym;
 use value::{Ref, Value};
 
 /// What an evaluation knows of the machine.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Settings {
     /// The system that `builtins.currentSystem` names, such as `x86_64-linux`.
     pub system: String,
     /// The entries of `builtins.nixPath`: a prefix of names in `<…>`, and the path that it stands for.
     pub search_path: Vec<(String, String)>,
+    /// The stores whose objects exist for the evaluation, besides those that it makes.
+    pub stores: Vec<Rc<Store>>,
+    /// Whether the result depends on nothing but the expression: there is no current system, time, environment or
+    /// search path, and only store objects that the evaluation makes or fetches can be read.
+    pub is_pure: bool,
 }
 
 /// A value of the language that is computed when it is needed.

@@ -30,6 +30,9 @@ pub(super) const BUILTINS: &[Builtin] = &[
     }),
     builtin("getEnv", 1, |evaluator, args, _| {
         let name = evaluator.force_text(args[0])?;
+        if evaluator.settings.is_pure {
+            return Ok(evaluator.str(b""));
+        }
         let value = std::env::var_os(crate::path::as_path(name)).unwrap_or_default();
         Ok(evaluator.str(value.as_encoded_bytes()))
     }),

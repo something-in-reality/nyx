@@ -4,10 +4,10 @@
 //! - `compare nixpkgs <nixpkgs>`: the tests of `lib`, and the derivation paths of some packages and a NixOS system.
 //! - `compare sample <nixpkgs> <count> [<seed>]`: the derivation paths of a random sample of the packages.
 //!
-//! Nix writes to a store of its own in the directory for temporary files. The program prints each difference, and fails
+//! Nix writes to a new store in the directory for temporary files. The program prints each difference, and fails
 //! if there is one.
 
-use eval::{Arena, Evaluator, Settings};
+use eval::{Arena, ErrorKind, Evaluator, Settings};
 use rand::{SeedableRng as _, rngs::StdRng, seq::index};
 use std::{
     fs,
@@ -33,33 +33,33 @@ fn main() -> ExitCode {
     if differences == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// The value of an expression as JSON, or none if the evaluation fails. The error goes to the standard error if the
-/// environment has `VERBOSE`.
-fn ours(expression: &str, directory: &Path) -> Option<String> {
+/// Why an evaluation fails: the kind, if it is known, and the first line of the message.
+#[derive(Debug)]
+struct Failure(Option<ErrorKind>, String);
+
+/// The value of an expression as JSON.
+fn ours(expression: &str, directory: &Path) -> Result<String, Failure> {
     let arena = Arena::new();
     let system =
         format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS.replace("macos", "darwin"));
-    let mut evaluator = Evaluator::new(&arena, Settings { system, search_path: Vec::new() });
-    let result =
-        evaluator.expression(expression, directory).and_then(|thunk| evaluator.json(thunk));
-    if let Err(error) = &result
-        && std::env::var_os("VERBOSE").is_some()
-    {
-        eprintln!("{}", evaluator.report(error));
-    }
-    result.ok()
+    let mut evaluator = Evaluator::new(&arena, Settings { system, ..Settings::default() });
+    let result = evaluator.expression(expression, directory);
+    result.and_then(|thunk| evaluator.json(thunk)).map_err(|error| {
+        let message = error.to_string();
+        Failure(Some(error.kind()), message.lines().next().unwrap_or_default().to_owned())
+    })
 }
 
 /// The same with Nix.
-fn theirs(expression: &str, directory: &Path) -> Option<String> {
+fn theirs(expression: &str, directory: &Path) -> Result<String, Failure> {
     let mut nix = Command::new("nix-instantiate")
         .args(["--eval", "--strict", "--json", "--read-write-mode", "-", "--store"])
-        .arg(std::env::temp_dir().join("compare-with-nix"))
+        .arg(std::env::temp_dir().join(format!("compare-with-nix-{}", std::process::id())))
         .current_dir(directory)
         .env("NIX_PATH", "")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("Nix is installed");
     nix.stdin
@@ -68,7 +68,12 @@ fn theirs(expression: &str, directory: &Path) -> Option<String> {
         .write_all(expression.as_bytes())
         .expect("Nix reads the expression");
     let output = nix.wait_with_output().expect("Nix runs");
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim_end().to_owned())
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_owned());
+    }
+    let errors = String::from_utf8_lossy(&output.stderr);
+    let mut message = errors.lines().filter_map(|line| line.trim_start().strip_prefix("error: "));
+    Err(Failure(None, message.next_back().unwrap_or_default().to_owned()))
 }
 
 /// A file has titles that start with `## `, and cases: an expression, then `=> ` and its value or `error`.
@@ -89,17 +94,13 @@ fn language(file: &Path) -> usize {
         } else if line.starts_with("=> ") {
             let source = expression.trim_start_matches('\n').trim_end_matches('\n');
             let (ours, theirs) = (ours(source, &directory), theirs(source, &directory));
-            if ours != theirs {
+            if ours.as_ref().ok() != theirs.as_ref().ok() {
                 differences += 1;
-                println!(
-                    "{source}\n  ours: {}\n  Nix:  {}",
-                    show(ours.as_ref()),
-                    show(theirs.as_ref())
-                );
+                println!("{source}\n  ours: {}\n  Nix:  {}", show(&ours), show(&theirs));
             }
             recorded.push_str(&expression);
             recorded.push_str("=> ");
-            recorded.push_str(show(theirs.as_ref()));
+            recorded.push_str(show(&theirs));
             recorded.push('\n');
             expression.clear();
             count += 1;
@@ -113,40 +114,51 @@ fn language(file: &Path) -> usize {
     differences
 }
 
-fn show(result: Option<&String>) -> &str {
-    result.map_or("error", String::as_str)
+fn show(result: &Result<String, Failure>) -> &str {
+    result.as_ref().map_or("error", String::as_str)
 }
 
 /// Compares the values of named expressions, and the time that they take.
 fn compare(expressions: impl IntoIterator<Item = (String, String)>) -> usize {
     let mut differences = 0;
-    let (mut equal, mut failed) = (0, 0);
+    let (mut equal, mut failed, mut unsupported) = (0, 0, 0);
     let mut times = [Duration::ZERO; 2];
     for (name, expression) in expressions {
-        let mut run = |index: usize, evaluate: fn(&str, &Path) -> Option<String>| {
+        let mut run = |index: usize, evaluate: fn(&str, &Path) -> Result<String, Failure>| {
             let start = Instant::now();
             let result = evaluate(&expression, Path::new("/"));
             times[index] += start.elapsed();
             result
         };
         match (run(0, ours), run(1, theirs)) {
-            (None, None) => failed += 1,
-            (ours, theirs) if ours == theirs => equal += 1,
+            (Ok(ours), Ok(theirs)) if ours == theirs => equal += 1,
+            (Err(Failure(Some(ErrorKind::Unsupported), message)), _) => {
+                unsupported += 1;
+                println!("{name}\n  not supported: {message}");
+            }
+            (Err(ours), Err(theirs)) if is_same_failure(&ours, &theirs.1) => failed += 1,
             (ours, theirs) => {
                 differences += 1;
-                println!(
-                    "{name}\n  ours: {}\n  Nix:  {}",
-                    show(ours.as_ref()),
-                    show(theirs.as_ref())
-                );
+                let show = |result: Result<String, Failure>| {
+                    result.unwrap_or_else(|Failure(_, message)| format!("error: {message}"))
+                };
+                println!("{name}\n  ours: {}\n  Nix:  {}", show(ours), show(theirs));
             }
         }
     }
     println!(
-        "{equal} equal values, {failed} errors with both; {:.1?} against {:.1?} of Nix",
+        "{equal} equal values, {failed} equal errors, {unsupported} not supported; {:.1?} against {:.1?} of Nix",
         times[0], times[1]
     );
     differences
+}
+
+/// Whether Nix gives its `message` for the same reason.
+fn is_same_failure(Failure(kind, ours): &Failure, message: &str) -> bool {
+    match kind {
+        Some(ErrorKind::Assertion) => message.starts_with("assertion '"),
+        _ => ours == message,
+    }
 }
 
 fn package(nixpkgs: &str, name: &str) -> (String, String) {

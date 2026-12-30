@@ -18,7 +18,7 @@ fn main() -> ExitCode {
     let arena = Arena::new();
     let system =
         format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS.replace("macos", "darwin"));
-    let mut evaluator = Evaluator::new(&arena, Settings { system, search_path: Vec::new() });
+    let mut evaluator = Evaluator::new(&arena, Settings { system, ..Settings::default() });
     let source = arguments.first().expect("an expression or a file");
     let loaded = if is_text {
         evaluator.expression(source, &directory)
