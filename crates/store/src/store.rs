@@ -240,7 +240,9 @@ pub enum Signatures {
 }
 
 /// Copies `paths` with their closures from one store to another, except for what is valid there.
-/// `log` receives an [`Event::Copying`] for each path.
+/// `log` receives an [`Event::Copying`] for each path that is copied.
+///
+/// If `paths` are valid in `to` already, nothing keeps them from garbage collection.
 ///
 /// # Errors
 ///
@@ -256,8 +258,6 @@ pub fn copy(
         return Ok(());
     }
     let mut objects = from.closure(paths)?;
-    let valid = to.valid(&objects.iter().map(|info| info.path.clone()).collect())?;
-    objects.retain(|info| !valid.contains(&info.path));
     for info in &mut objects {
         info.is_built_here = false;
     }

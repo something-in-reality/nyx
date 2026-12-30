@@ -14,8 +14,8 @@ use common::{fill, some};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use store::{
-    Error, GarbageOptions, LocalStore, Method, PathInfo, Signatures, Store as _, StorePath, copy,
-    nar, set_profile,
+    Error, Event, GarbageOptions, LocalStore, Method, PathInfo, Signatures, Store as _, StorePath,
+    copy, nar, set_profile,
 };
 
 /// Checks that each valid path has its files and its references.
@@ -112,6 +112,24 @@ fn paths_in_use_stay_during_collection() {
     check(&store);
     store.collect_garbage(GarbageOptions::default()).unwrap();
     assert!(store.paths().unwrap().is_empty());
+}
+
+/// A collection that runs while a path is copied keeps the references that were valid before.
+#[test]
+fn a_copy_keeps_its_closure_from_the_start() {
+    let [from, to] = [(), ()].map(|()| tempfile::tempdir().unwrap());
+    let source = LocalStore::open(from.path()).unwrap();
+    let reference = source.add_text("reference", b"", BTreeSet::new()).unwrap();
+    let path = source.add_text("path", b"", [reference].into()).unwrap();
+    LocalStore::open(to.path()).unwrap().add_text("reference", b"", BTreeSet::new()).unwrap();
+
+    let target = LocalStore::open(to.path()).unwrap();
+    let collect = |_: Event<'_>| {
+        let store = LocalStore::open(to.path()).unwrap();
+        assert_eq!(store.collect_garbage(GarbageOptions::default()).unwrap().paths, []);
+    };
+    copy(&source, &target, &[path.clone()].into(), Signatures::Checked, &collect).unwrap();
+    assert!(target.is_valid(&path).unwrap());
 }
 
 #[test]
