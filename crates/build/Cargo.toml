@@ -1,0 +1,33 @@
+[package]
+name = "build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bstr = { version = "1", features = ["serde"] }
+bzip2 = "0.6"
+liblzma = { version = "0.4", features = ["static"] }
+rustix = { version = "1", features = ["fs", "mount", "net", "process", "pty", "stdio", "system", "termios", "thread"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+store = { path = "../store" }
+thiserror = "2"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+nix = { version = "0.31", features = ["personality", "sched"] }
+seccompiler = "0.5"
+
+[dev-dependencies]
+proptest = "1"
+rand = "0.10"
+tempfile = "3"
+
+[[bin]]
+name = "nix-sandbox"
+path = "src/bin/sandbox.rs"
+
+[lints]
+workspace = true
