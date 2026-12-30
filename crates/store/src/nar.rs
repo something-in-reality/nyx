@@ -248,9 +248,13 @@ impl<R: Read> Restorer<R> {
                         _ => Err(malformed("data after the end")),
                     };
                 };
-                if self.text(5)? == b"entry" {
-                    path.push(OsStr::from_bytes(&self.name(directory)?));
-                    break;
+                match self.text(5)?.as_slice() {
+                    b"entry" => {
+                        path.push(OsStr::from_bytes(&self.name(directory)?));
+                        break;
+                    }
+                    b")" => {}
+                    _ => return Err(malformed("neither an entry nor the end of a directory")),
                 }
                 directories.pop();
                 if !directories.is_empty() {
@@ -474,6 +478,12 @@ mod tests {
             let result = restore(directory(entries).as_slice(), &target.path().join("a"));
             assert!(matches!(result, Err(Error::Archive(_))), "{result:?}");
         }
+        let open = texts(&["(", "type", "directory", "("]);
+        let target = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            restore(open.as_slice(), &target.path().join("a")),
+            Err(Error::Archive(_))
+        ));
         // The length of the contents is far more than there is.
         let mut huge = texts(&["(", "type", "regular", "contents"]);
         huge.extend(u64::MAX.to_le_bytes());
