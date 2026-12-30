@@ -1,8 +1,12 @@
 //! Interned names of variables and attributes.
 
+use crate::{
+    thin::Thin,
+    value::{Ref, State, Str, Value},
+};
 use bumpalo::Bump;
 use rustc_hash::FxHashMap;
-use std::fmt;
+use std::{cell::Cell, fmt};
 
 /// An interned name. The order of symbols is the order in which they were interned, not that of their text.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -18,7 +22,8 @@ impl fmt::Debug for Symbol {
 #[derive(Debug)]
 pub(crate) struct Symbols<'e> {
     arena: &'e Bump,
-    names: Vec<&'e [u8]>,
+    /// The text of each symbol, and a slot with the text as a value.
+    names: Vec<(Str<'e>, Ref<'e>)>,
     indices: FxHashMap<&'e [u8], Symbol>,
 }
 
@@ -36,9 +41,10 @@ impl<'e> Symbols<'e> {
             return symbol;
         }
         let symbol = Symbol(u32::try_from(self.names.len()).expect("fewer than 2^32 names"));
-        let name = &*self.arena.alloc_slice_copy(name);
-        self.names.push(name);
-        self.indices.insert(name, symbol);
+        let name = Thin::new(self.arena, None, name);
+        let slot = self.arena.alloc(Cell::new(State::Value(Value::String(name))));
+        self.names.push((name, slot));
+        self.indices.insert(name.as_slice(), symbol);
         symbol
     }
 
@@ -48,7 +54,12 @@ impl<'e> Symbols<'e> {
     }
 
     pub(crate) fn name(&self, symbol: Symbol) -> &'e [u8] {
-        self.names[symbol.0 as usize]
+        self.names[symbol.0 as usize].0.as_slice()
+    }
+
+    /// The name of `symbol` as a value.
+    pub(crate) fn slot(&self, symbol: Symbol) -> Ref<'e> {
+        self.names[symbol.0 as usize].1
     }
 
     /// The name of `symbol` for a message.

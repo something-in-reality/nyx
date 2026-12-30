@@ -1,6 +1,7 @@
 //! Compiles a syntax tree to [`Code`].
 
 use crate::{
+    attrs::Attrs,
     code::{
         Call, Code, Definition, Expr, ExprId, Formal, Formals, Lambda, LambdaId, Name, NameKind,
         Select, Set, WithVariable,
@@ -190,7 +191,7 @@ impl<'e> Compiler<'e, '_> {
             Kind::List([]) => self.constant(Value::List(Thin::new(self.arena, (), &[]))),
             Kind::List(elements) => Expr::List(self.slice(elements, Self::lazy)?),
             Kind::Set(syntax::Set { bindings: [], .. }) => {
-                self.constant(Value::Attrs(Thin::new(self.arena, (), &[])))
+                self.constant(Value::Attrs(Attrs::new(self.arena, &[])))
             }
             Kind::Set(set) => {
                 let mut entries = Entries::default();

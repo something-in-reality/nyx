@@ -97,7 +97,9 @@ fn language(file: &Path) -> usize {
                 );
             }
             recorded.push_str(&expression);
-            recorded.push_str(&format!("=> {}\n", show(theirs.as_ref())));
+            recorded.push_str("=> ");
+            recorded.push_str(show(theirs.as_ref()));
+            recorded.push('\n');
             expression.clear();
             count += 1;
         } else {
@@ -120,13 +122,13 @@ fn packages(nixpkgs: &str, names: &[&str]) -> usize {
     let mut times = [Duration::ZERO; 2];
     for name in names {
         let expression = format!("(import {nixpkgs} {{ }}).{name}.drvPath");
-        let mut timed = |index: usize, evaluate: fn(&str, &Path) -> Option<String>| {
+        let mut run = |index: usize, evaluate: fn(&str, &Path) -> Option<String>| {
             let start = Instant::now();
             let result = evaluate(&expression, Path::new("/"));
             times[index] += start.elapsed();
             result
         };
-        match (timed(0, ours), timed(1, theirs)) {
+        match (run(0, ours), run(1, theirs)) {
             (None, None) => failed += 1,
             (ours, theirs) if ours == theirs => equal += 1,
             (ours, theirs) => {

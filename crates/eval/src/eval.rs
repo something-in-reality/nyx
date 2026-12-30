@@ -2,6 +2,7 @@
 
 use crate::{
     Settings,
+    attrs::{Attribute, Attrs},
     builtins::{self, Regexes},
     code::{Call, Code, Expr, ExprId, Formals, Lambda, Name, NameKind, Select, Set, WithVariable},
     compile::compile,
@@ -14,7 +15,7 @@ use crate::{
     symbol::{Symbol, Symbols, sym},
     syntax::{self, Operator},
     thin::Thin,
-    value::{Attribute, Attrs, Closure, Env, List, Ref, State, Str, Value},
+    value::{Closure, Env, List, Ref, State, Str, Value},
 };
 use bumpalo::Bump;
 use rustc_hash::FxHashMap;
@@ -41,8 +42,6 @@ pub struct Evaluator<'e> {
     pub(crate) modulo: HashModulo,
     pub(crate) regexes: Regexes,
     depth: u32,
-    /// Reused by `update`.
-    attributes: Vec<Attribute<'e>>,
 }
 
 /// What to do when a value is converted to a string.
@@ -83,7 +82,6 @@ impl<'e> Evaluator<'e> {
             modulo: HashModulo::default(),
             regexes: Regexes::default(),
             depth: 0,
-            attributes: Vec::new(),
         };
         builtins::define(&mut evaluator);
         evaluator
@@ -117,7 +115,7 @@ impl<'e> Evaluator<'e> {
     /// A set of attributes with different names.
     pub(crate) fn attrs(&self, mut attributes: Vec<Attribute<'e>>) -> Value<'e> {
         attributes.sort_unstable_by_key(|attribute| attribute.name);
-        Value::Attrs(Thin::new(self.arena, (), &attributes))
+        Value::Attrs(Attrs::new(self.arena, &attributes))
     }
 
     /// A set of evaluated attributes without positions.
@@ -128,7 +126,7 @@ impl<'e> Evaluator<'e> {
 
     /// The attributes in the order of their names.
     pub(crate) fn sorted(&self, attrs: Attrs<'e>) -> Vec<Attribute<'e>> {
-        let mut attributes = attrs.to_vec();
+        let mut attributes = attrs.iter().copied().collect::<Vec<_>>();
         attributes.sort_unstable_by_key(|attribute| self.symbols.name(attribute.name));
         attributes
     }
@@ -137,7 +135,7 @@ impl<'e> Evaluator<'e> {
     pub(crate) fn load(
         &mut self,
         file: Option<&Path>,
-        text: Vec<u8>,
+        text: &[u8],
         directory: &Path,
         scope: Attrs<'e>,
     ) -> Result<Ref<'e>> {
@@ -145,11 +143,12 @@ impl<'e> Evaluator<'e> {
             bail!(Pos::NONE, "the sources are larger than 4 GB");
         };
         let tree = Bump::new();
-        let node = syntax::parse(&tree, &mut self.symbols, &source, directory)?;
-        let names = scope.as_slice().iter().map(|attribute| attribute.name);
+        let node = syntax::parse(&tree, &mut self.symbols, &source, text, directory)?;
+        let names = scope.iter().map(|attribute| attribute.name);
         let id = compile(self.arena, &mut self.code, &self.symbols, &self.globals, names, &node)?;
-        let env = Env(Thin::from_fn(self.arena, None, scope.len(), |index| {
-            Cell::new(Some(scope[index].value))
+        let mut attributes = scope.iter();
+        let env = Env(Thin::from_fn(self.arena, None, scope.len(), |_| {
+            Cell::new(attributes.next().map(|attribute| attribute.value))
         }));
         Ok(self.delay(id, env))
     }
@@ -412,11 +411,11 @@ impl<'e> Evaluator<'e> {
             let value = value.unwrap_or_else(|| self.delay(definition.value, scope));
             Attribute { name: definition.name, pos: definition.pos, value }
         };
-        let attrs = Thin::from_fn(arena, (), set.attributes.len(), attribute);
+        let attrs = Attrs::from_fn(arena, set.attributes.len(), attribute);
         if set.dynamic.is_empty() {
             return Ok(Value::Attrs(attrs));
         }
-        let mut attributes = attrs.to_vec();
+        let mut attributes = attrs.iter().copied().collect::<Vec<_>>();
         for (pos, name, value) in set.dynamic {
             let Some(name) = self.attribute_name(name, scope, *pos)? else { continue };
             if attributes.iter().any(|attribute| attribute.name == name) {
@@ -540,10 +539,10 @@ impl<'e> Evaluator<'e> {
                 );
             }
         }
-        if found < attrs.len() && !ellipsis {
+        if !ellipsis && found < attrs.len() {
             let is_formal =
                 |name| formals.binary_search_by_key(&name, |formal| formal.name).is_ok();
-            let unexpected = attrs.as_slice().iter().find(|attribute| !is_formal(attribute.name));
+            let unexpected = attrs.iter().find(|attribute| !is_formal(attribute.name));
             let name = unexpected.map_or(sym::NAME, |attribute| attribute.name);
             bail!(
                 lambda.pos,
@@ -575,7 +574,9 @@ impl<'e> Evaluator<'e> {
             Operator::LessOrEqual => Value::Bool(!self.less(right, left, pos)?),
             Operator::GreaterOrEqual => Value::Bool(!self.less(left, right, pos)?),
             Operator::Update => match (left, right) {
-                (Value::Attrs(left), Value::Attrs(right)) => Value::Attrs(self.update(left, right)),
+                (Value::Attrs(left), Value::Attrs(right)) => {
+                    Value::Attrs(left.update(right, self.arena))
+                }
                 (Value::Attrs(_), other) | (other, _) => {
                     bail!(pos, "expected two sets for `//`, found a {}", other.type_name())
                 }
@@ -602,29 +603,6 @@ impl<'e> Evaluator<'e> {
                 Thin::new(self.arena, (), &elements)
             }
         }
-    }
-
-    /// The attributes of both sets; those of `right` have precedence.
-    fn update(&mut self, left: Attrs<'e>, right: Attrs<'e>) -> Attrs<'e> {
-        if left.is_empty() || right.is_empty() {
-            return if right.is_empty() { left } else { right };
-        }
-        let mut merged = std::mem::take(&mut self.attributes);
-        merged.clear();
-        let mut left = left.as_slice();
-        for attribute in right.as_slice() {
-            let smaller = left.partition_point(|other| other.name < attribute.name);
-            merged.extend_from_slice(&left[..smaller]);
-            left = &left[smaller..];
-            if left.first().is_some_and(|other| other.name == attribute.name) {
-                left = &left[1..];
-            }
-            merged.push(*attribute);
-        }
-        merged.extend_from_slice(left);
-        let attrs = Thin::new(self.arena, (), &merged);
-        self.attributes = merged;
-        attrs
     }
 
     /// `left + right`
@@ -858,8 +836,8 @@ impl<'e> Evaluator<'e> {
         let text = self.files.read(&path)?;
         let file = as_path(&path);
         let directory = file.parent().unwrap_or(file);
-        let names = scope.unwrap_or_else(|| Thin::new(self.arena, (), &[]));
-        let slot = with_stack(|| self.load(Some(file), text, directory, names))?;
+        let names = scope.unwrap_or_else(|| Attrs::new(self.arena, &[]));
+        let slot = with_stack(|| self.load(Some(file), &text, directory, names))?;
         if scope.is_none() {
             self.imports.insert(path, slot);
         }

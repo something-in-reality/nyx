@@ -146,7 +146,7 @@ fn deep_force<'e>(
             }
         }
         Value::Attrs(attrs) if seen.insert(slot) => {
-            for attribute in attrs.as_slice() {
+            for attribute in attrs.iter() {
                 evaluator.nested(|evaluator| deep_force(evaluator, attribute.value, seen))?;
             }
         }

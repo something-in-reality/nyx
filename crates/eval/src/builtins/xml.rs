@@ -2,11 +2,12 @@
 
 use super::{Builtin, builtin};
 use crate::{
+    attrs::Attrs,
     code::Lambda,
     error::Result,
     eval::{Builder, Evaluator},
     symbol::sym,
-    value::{Attrs, Ref, Value},
+    value::{Ref, Value},
 };
 use rustc_hash::FxHashSet;
 use std::io::Write;

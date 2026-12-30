@@ -3,11 +3,10 @@
 //! All of them are `Copy` references into the arena of the evaluation.
 
 use crate::{
+    attrs::Attrs,
     builtins::Builtin,
     code::{ExprId, LambdaId},
     context::Context,
-    source::Pos,
-    symbol::Symbol,
     thin::Thin,
 };
 use std::cell::Cell;
@@ -57,7 +56,7 @@ pub(crate) struct Closure<'e> {
 }
 
 // Millions of slots exist at a time.
-const _: () = assert!(size_of::<Slot<'_>>() == 16 && size_of::<Attribute<'_>>() == 16);
+const _: () = assert!(size_of::<Slot<'_>>() == 16);
 
 /// The bytes of a string, after its context.
 pub(crate) type Str<'e> = Thin<'e, Context<'e>, u8>;
@@ -66,31 +65,6 @@ pub(crate) type List<'e> = Thin<'e, (), Ref<'e>>;
 
 /// Arguments, after a builtin that takes more.
 pub(crate) type Application<'e> = Thin<'e, &'static Builtin, Ref<'e>>;
-
-/// Attributes in the order of their symbols.
-pub(crate) type Attrs<'e> = Thin<'e, (), Attribute<'e>>;
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Attribute<'e> {
-    pub(crate) name: Symbol,
-    /// Where the attribute is defined.
-    pub(crate) pos: Pos,
-    pub(crate) value: Ref<'e>,
-}
-
-impl<'e> Attrs<'e> {
-    pub(crate) fn attribute(self, name: Symbol) -> Option<&'e Attribute<'e>> {
-        let attributes = self.as_slice();
-        attributes
-            .binary_search_by_key(&name, |attribute| attribute.name)
-            .ok()
-            .map(|index| &attributes[index])
-    }
-
-    pub(crate) fn get(self, name: Symbol) -> Option<Ref<'e>> {
-        self.attribute(name).map(|attribute| attribute.value)
-    }
-}
 
 /// The values of the variables of one scope, after the environment of the enclosing scope.
 ///

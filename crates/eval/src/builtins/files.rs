@@ -2,6 +2,7 @@
 
 use super::{Builtin, builtin};
 use crate::{
+    attrs::Attribute,
     context::Element,
     error::{Error, ErrorKind, Result, bail},
     eval::{Evaluator, PATH_TEXT},
@@ -9,7 +10,7 @@ use crate::{
     path::{as_path, normalize},
     source::Pos,
     symbol::sym,
-    value::{Attribute, Ref, Str, Value},
+    value::{Ref, Str, Value},
 };
 use rustc_hash::FxHashSet;
 use std::{collections::BTreeSet, os::unix::ffi::OsStrExt, path::Path};
@@ -241,7 +242,7 @@ fn path<'e>(evaluator: &mut Evaluator<'e>, args: &[Ref<'e>], pos: Pos) -> Result
     let Some(source) = attrs.get(sym::PATH) else { bail!(pos, "attribute 'path' missing") };
     let source = evaluator.path_argument(source, pos)?;
     let mut copy = Copy::new(&source);
-    for attribute in attrs.as_slice() {
+    for attribute in attrs.iter() {
         match attribute.name {
             sym::PATH => {}
             sym::NAME => copy.name = evaluator.force_text(attribute.value)?.to_vec(),

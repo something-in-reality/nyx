@@ -2,12 +2,13 @@
 
 use super::{Builtin, builtin};
 use crate::{
+    attrs::Attribute,
     error::{Result, bail},
     eval::Evaluator,
     source::Pos,
     symbol::sym,
     thin::Thin,
-    value::{Attribute, Ref, Value},
+    value::{Ref, Value},
 };
 use rustc_hash::FxHashMap;
 

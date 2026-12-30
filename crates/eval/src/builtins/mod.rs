@@ -15,13 +15,13 @@ pub(crate) use numbers::arithmetic;
 pub(crate) use strings::Regexes;
 
 use crate::{
+    attrs::{Attribute, Attrs},
     error::{Result, bail},
     eval::Evaluator,
     path::as_path,
     source::Pos,
     symbol::sym,
-    thin::Thin,
-    value::{Attribute, Attrs, List, Ref, State, Str, Value},
+    value::{List, Ref, State, Str, Value},
 };
 
 /// A builtin function.
@@ -99,8 +99,8 @@ pub(crate) fn define(evaluator: &mut Evaluator<'_>) {
     // The set is complete when the first expression is evaluated.
     let builtins = evaluator.slot(Value::Null);
     evaluator.define("builtins", builtins);
-    let text = include_bytes!("derivation.nix").to_vec();
-    let scope = Thin::new(evaluator.arena, (), &[]);
+    let text = include_bytes!("derivation.nix");
+    let scope = Attrs::new(evaluator.arena, &[]);
     let derivation = evaluator
         .load(None, text, as_path(b"/"), scope)
         .expect("`derivation.nix` is an expression");

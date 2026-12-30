@@ -1,5 +1,6 @@
 //! The Nix language.
 
+mod attrs;
 mod builtins;
 mod code;
 mod compile;
@@ -47,8 +48,8 @@ impl<'e> Evaluator<'e> {
     ///
     /// If the text is not an expression.
     pub fn expression(&mut self, text: &str, directory: &Path) -> Result<Thunk<'e>, Error> {
-        let scope = thin::Thin::new(self.arena, (), &[]);
-        self.load(None, text.into(), directory, scope).map(Thunk)
+        let scope = attrs::Attrs::new(self.arena, &[]);
+        self.load(None, text.as_bytes(), directory, scope).map(Thunk)
     }
 
     /// The value of the expression in the file `path`, or in `default.nix` in the directory `path`.

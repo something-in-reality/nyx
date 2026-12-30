@@ -14,14 +14,15 @@ use crate::{
 use bumpalo::Bump;
 use std::path::Path;
 
-/// Parses the text of `source`. Relative paths are resolved against `directory`.
+/// Parses `text`, which is that of `source`. Relative paths are resolved against `directory`.
 pub(crate) fn parse<'a>(
     arena: &'a Bump,
     symbols: &mut Symbols<'_>,
-    source: &'a Source,
+    source: &Source,
+    text: &'a [u8],
     directory: &Path,
 ) -> Result<Node<'a>> {
-    let lexer = Lexer::new(&source.text);
+    let lexer = Lexer::new(text);
     let mut parser =
         Parser { arena, symbols, source, directory, lexer, token: Token::End, start: 0, depth: 0 };
     parser.advance()?;
@@ -78,7 +79,7 @@ enum Piece<'a> {
 struct Parser<'a, 'p, 's> {
     arena: &'a Bump,
     symbols: &'p mut Symbols<'s>,
-    source: &'a Source,
+    source: &'p Source,
     directory: &'p Path,
     /// Reads what follows `token`.
     lexer: Lexer<'a>,
@@ -100,8 +101,7 @@ impl<'a> Parser<'a, '_, '_> {
     fn unexpected(&self, expected: &str) -> Error {
         let found = match self.token {
             Token::End => "the end of the text".into(),
-            _ => String::from_utf8_lossy(&self.source.text[self.start..self.lexer.offset])
-                .into_owned(),
+            _ => String::from_utf8_lossy(self.lexer.since(self.start)).into_owned(),
         };
         self.error(format!("syntax error: expected {expected}, found `{found}`"))
     }

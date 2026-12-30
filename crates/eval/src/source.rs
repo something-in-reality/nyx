@@ -1,6 +1,6 @@
-//! The text of the expressions of an evaluation, and positions in it.
+//! Positions in the texts of an evaluation.
 
-use std::{cell::OnceCell, fmt, path::Path, rc::Rc};
+use std::{fmt, path::Path, rc::Rc};
 
 /// A position in the text of an expression: an offset into the concatenation of all sources, or none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,9 +23,10 @@ pub(crate) struct Source {
     start: u32,
     /// The path of a file, or none for an expression given as a string.
     pub(crate) path: Option<Box<Path>>,
-    pub(crate) text: Box<[u8]>,
-    /// The offsets of the lines.
-    lines: OnceCell<Vec<u32>>,
+    /// The position after the last byte.
+    end: u32,
+    /// The positions of the first byte of each line.
+    lines: Vec<u32>,
 }
 
 /// A source, a line and a column, of which the first is 1.
@@ -37,19 +38,15 @@ pub(crate) struct Location {
 }
 
 impl Sources {
-    /// Adds a source. Returns none when the sources exceed 4 GB.
-    pub(crate) fn add(&mut self, path: Option<&Path>, text: Vec<u8>) -> Option<Rc<Source>> {
-        let start = self
-            .sources
-            .last()
-            .map_or(Some(1), |last| last.at(last.text.len()).0.checked_add(1))?;
-        u32::try_from(text.len()).ok()?.checked_add(start)?;
-        let source = Rc::new(Source {
-            start,
-            path: path.map(Into::into),
-            text: text.into(),
-            lines: OnceCell::new(),
-        });
+    /// Adds a source with the given text. Returns none when the sources exceed 4 GB.
+    pub(crate) fn add(&mut self, path: Option<&Path>, text: &[u8]) -> Option<Rc<Source>> {
+        let start = self.sources.last().map_or(0, |last| last.end).checked_add(1)?;
+        let end = start.checked_add(u32::try_from(text.len()).ok()?)?;
+        let ends = memchr::memchr_iter(b'\n', text).map(|end| end + 1);
+        let mut lines = vec![start];
+        #[expect(clippy::cast_possible_truncation, reason = "the length of the text is a `u32`")]
+        lines.extend(ends.map(|line| start + line as u32));
+        let source = Rc::new(Source { start, path: path.map(Into::into), end, lines });
         self.sources.push(Rc::clone(&source));
         Some(source)
     }
@@ -57,10 +54,8 @@ impl Sources {
     pub(crate) fn locate(&self, pos: Pos) -> Option<Location> {
         let index = self.sources.partition_point(|source| source.start <= pos.0).checked_sub(1)?;
         let source = Rc::clone(&self.sources[index]);
-        let offset = pos.0 - source.start;
-        let lines = source.lines();
-        let line = lines.partition_point(|&start| start <= offset);
-        let column = (offset - lines[line - 1]) as usize + 1;
+        let line = source.lines.partition_point(|&start| start <= pos.0);
+        let column = (pos.0 - source.lines[line - 1]) as usize + 1;
         Some(Location { source, line, column })
     }
 }
@@ -70,14 +65,6 @@ impl Source {
     #[expect(clippy::cast_possible_truncation, reason = "`Sources::add` limits the length")]
     pub(crate) fn at(&self, offset: usize) -> Pos {
         Pos(self.start + offset as u32)
-    }
-
-    #[expect(clippy::cast_possible_truncation, reason = "`Sources::add` limits the length")]
-    fn lines(&self) -> &[u32] {
-        self.lines.get_or_init(|| {
-            let ends = memchr::memchr_iter(b'\n', &self.text).map(|end| end as u32 + 1);
-            std::iter::once(0).chain(ends).collect()
-        })
     }
 }
 

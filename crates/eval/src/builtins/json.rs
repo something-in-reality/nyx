@@ -2,12 +2,13 @@
 
 use super::{Builtin, builtin};
 use crate::{
+    attrs::Attribute,
     context::Context,
     error::{Result, bail},
     eval::{Builder, Evaluator, INTERPOLATE},
     source::Pos,
     symbol::sym,
-    value::{Attribute, Ref, Value},
+    value::{Ref, Value},
 };
 use serde::de::{DeserializeSeed, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use std::{fmt, io::Write};

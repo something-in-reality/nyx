@@ -127,6 +127,11 @@ impl<'s> Lexer<'s> {
         Self { text, offset: 0 }
     }
 
+    /// The text from `start` to the offset.
+    pub(super) fn since(&self, start: usize) -> &'s [u8] {
+        &self.text[start..self.offset]
+    }
+
     fn rest(&self) -> &'s [u8] {
         &self.text[self.offset..]
     }

@@ -2,13 +2,14 @@
 
 use super::{Builtin, builtin};
 use crate::{
+    attrs::{Attribute, Attrs},
     context::{Context, Element},
     error::{Error, Result, bail},
     eval::{Builder, Coercion, Evaluator},
     files::{Files, Object},
     source::Pos,
     symbol::{Symbol, sym},
-    value::{Attribute, Attrs, Str, Value},
+    value::{Str, Value},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -177,7 +178,7 @@ impl<'e> Evaluator<'e> {
             context = self.contexts.union(context, json.context);
             derivation.environment.insert(b"__json".into(), json.text.into());
         }
-        if derivation.name.ends_with(".drv") {
+        if derivation.name.as_bytes().ends_with(b".drv") {
             bail!(pos, "the name of a derivation cannot end in '.drv'");
         }
         if derivation.builder.is_empty() {

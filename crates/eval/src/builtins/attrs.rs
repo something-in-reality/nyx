@@ -2,21 +2,19 @@
 
 use super::{Builtin, builtin};
 use crate::{
+    attrs::{Attribute, Attrs},
     error::{Result, bail},
     eval::Evaluator,
     source::Pos,
     symbol::{Symbol, sym},
-    thin::Thin,
-    value::{Attribute, Ref, Value},
+    value::{Ref, Value},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(super) const BUILTINS: &[Builtin] = &[
     builtin("attrNames", 1, |evaluator, args, _| {
         let attrs = evaluator.force_attrs(args[0])?;
-        let name = |attribute: Attribute<'_>| {
-            evaluator.slot(evaluator.str(evaluator.symbols.name(attribute.name)))
-        };
+        let name = |attribute: Attribute<'_>| evaluator.symbols.slot(attribute.name);
         let names: Vec<_> = evaluator.sorted(attrs).into_iter().map(name).collect();
         Ok(evaluator.list(&names))
     }),
@@ -98,7 +96,7 @@ fn function_args<'e>(
         pos: formals[index].pos,
         value: evaluator.slot(Value::Bool(formals[index].default.is_some())),
     };
-    Ok(Value::Attrs(Thin::from_fn(evaluator.arena, (), formals.len(), attribute)))
+    Ok(Value::Attrs(Attrs::from_fn(evaluator.arena, formals.len(), attribute)))
 }
 
 fn intersect_attrs<'e>(
@@ -113,7 +111,7 @@ fn intersect_attrs<'e>(
     } else {
         values.iter().filter(|attribute| names.get(attribute.name).is_some()).copied().collect()
     };
-    Ok(Value::Attrs(Thin::new(evaluator.arena, (), &common)))
+    Ok(Value::Attrs(Attrs::new(evaluator.arena, &common)))
 }
 
 fn list_to_attrs<'e>(
@@ -134,18 +132,19 @@ fn list_to_attrs<'e>(
     // The first of several attributes with the same name counts.
     attributes.sort_by_key(|attribute| attribute.name);
     attributes.dedup_by_key(|attribute| attribute.name);
-    Ok(Value::Attrs(Thin::new(evaluator.arena, (), &attributes)))
+    Ok(Value::Attrs(Attrs::new(evaluator.arena, &attributes)))
 }
 
 fn map_attrs<'e>(evaluator: &mut Evaluator<'e>, args: &[Ref<'e>], _: Pos) -> Result<Value<'e>> {
     let attrs = evaluator.force_attrs(args[1])?;
-    let attribute = |index: usize| {
-        let attribute = attrs[index];
-        let name = evaluator.slot(evaluator.str(evaluator.symbols.name(attribute.name)));
+    let mut attributes = attrs.iter();
+    let attribute = |_| {
+        let attribute = attributes.next().expect("one of those counted");
+        let name = evaluator.symbols.slot(attribute.name);
         let value = evaluator.lazy_call(args[0], &[name, attribute.value]);
         Attribute { name: attribute.name, pos: Pos::NONE, value }
     };
-    Ok(Value::Attrs(Thin::from_fn(evaluator.arena, (), attrs.len(), attribute)))
+    Ok(Value::Attrs(Attrs::from_fn(evaluator.arena, attrs.len(), attribute)))
 }
 
 fn remove_attrs<'e>(evaluator: &mut Evaluator<'e>, args: &[Ref<'e>], _: Pos) -> Result<Value<'e>> {
@@ -157,7 +156,7 @@ fn remove_attrs<'e>(evaluator: &mut Evaluator<'e>, args: &[Ref<'e>], _: Pos) -> 
     }
     let kept: Vec<_> =
         attrs.iter().filter(|attribute| !names.contains(&attribute.name)).copied().collect();
-    Ok(Value::Attrs(Thin::new(evaluator.arena, (), &kept)))
+    Ok(Value::Attrs(Attrs::new(evaluator.arena, &kept)))
 }
 
 /// Calls the function with each name and the list of its values in all sets.
@@ -169,15 +168,12 @@ fn zip_attrs_with<'e>(
     evaluator.force_function(args[0])?;
     let mut values = FxHashMap::<Symbol, Vec<Ref<'e>>>::default();
     for element in evaluator.force_list(args[1])?.as_slice() {
-        for attribute in evaluator.force_attrs(element)?.as_slice() {
+        for attribute in evaluator.force_attrs(element)?.iter() {
             values.entry(attribute.name).or_default().push(attribute.value);
         }
     }
     let attribute = |(name, values): (Symbol, Vec<_>)| {
-        let arguments = [
-            evaluator.slot(evaluator.str(evaluator.symbols.name(name))),
-            evaluator.slot(evaluator.list(&values)),
-        ];
+        let arguments = [evaluator.symbols.slot(name), evaluator.slot(evaluator.list(&values))];
         Attribute { name, pos: Pos::NONE, value: evaluator.lazy_call(args[0], &arguments) }
     };
     Ok(evaluator.attrs(values.into_iter().map(attribute).collect()))

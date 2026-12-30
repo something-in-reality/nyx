@@ -2,12 +2,13 @@
 
 use super::{Builtin, builtin};
 use crate::{
+    attrs::Attribute,
     context::{Context, Element},
     error::{Result, bail},
     eval::{Evaluator, INTERPOLATE},
     source::Pos,
     symbol::sym,
-    value::{Attribute, Ref, Value},
+    value::{Ref, Value},
 };
 use std::{collections::BTreeMap, rc::Rc};
 use store::StorePath;
@@ -97,7 +98,7 @@ fn append_context<'e>(
 ) -> Result<Value<'e>> {
     let string = evaluator.force_string(args[0])?;
     let mut elements = Vec::new();
-    for attribute in evaluator.force_attrs(args[1])?.as_slice() {
+    for attribute in evaluator.force_attrs(args[1])?.iter() {
         let path: StorePath =
             String::from_utf8_lossy(evaluator.symbols.name(attribute.name)).parse()?;
         let need = evaluator.force_attrs(attribute.value)?;
