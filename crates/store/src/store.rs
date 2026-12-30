@@ -1,9 +1,11 @@
 //! What a store does, wherever it is.
 
 use std::collections::{BTreeSet, HashSet};
-use std::fmt;
-use std::io::Write;
+use std::io::{self, PipeReader, Write};
+use std::panic::resume_unwind;
 use std::path::Path;
+use std::sync::mpsc;
+use std::{fmt, thread};
 
 use crate::{
     Algorithm, ContentAddress, Derivation, Error, Hash, Hasher, Method, PathInfo, Result,
@@ -181,6 +183,40 @@ pub trait Store: fmt::Debug + Send + Sync {
 
 /// Writes the archive of an object.
 pub type WriteArchive<'a> = dyn FnMut(&PathInfo, &mut (dyn Write + Send)) -> Result<()> + Send + 'a;
+
+/// Calls `read` with the archives of `objects`, in this order, which `write` writes in another
+/// thread. `read` may leave an archive before its end.
+///
+/// # Errors
+///
+/// If `write` or `read` fails.
+pub fn with_archives(
+    objects: &[PathInfo],
+    write: &mut WriteArchive<'_>,
+    read: impl FnOnce(mpsc::IntoIter<PipeReader>) -> Result<()>,
+) -> Result<()> {
+    let (sender, archives) = mpsc::sync_channel(0);
+    let write_all = move || {
+        for info in objects {
+            let (reader, mut writer) = io::pipe().map_err(Error::Stream)?;
+            if sender.send(reader).is_err() {
+                break;
+            }
+            match write(info, &mut writer) {
+                Err(Error::Stream(error) | Error::Io { source: error, .. })
+                    if error.kind() == io::ErrorKind::BrokenPipe => {}
+                result => result?,
+            }
+        }
+        Ok(())
+    };
+    thread::scope(|scope| {
+        let written = scope.spawn(write_all);
+        let read = read(archives.into_iter());
+        // An error of `write` is the cause of that of `read`.
+        written.join().unwrap_or_else(|panic| resume_unwind(panic)).and(read)
+    })
+}
 
 /// What a store requires of objects whose paths do not follow from their contents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,0 +1,21 @@
+[package]
+name = "daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+harmonia-protocol = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" }
+harmonia-store-derivation = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" }
+harmonia-store-remote = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" }
+store = { path = "../store" }
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "net", "rt"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

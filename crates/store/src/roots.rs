@@ -286,7 +286,11 @@ pub(crate) fn add(state: &Path, link: &Path, path: &StorePath) -> Result<()> {
 }
 
 /// Makes `link` a link to `target`, in place of another link if there is one.
-fn replace_link(target: &Path, link: &Path) -> Result<()> {
+///
+/// # Errors
+///
+/// If something other than a link is at `link`, or writing fails.
+pub fn replace_link(target: &Path, link: &Path) -> Result<()> {
     if link.symlink_metadata().is_ok_and(|metadata| !metadata.is_symlink()) {
         return Err(Error::Io { path: link.to_owned(), source: ErrorKind::AlreadyExists.into() });
     }

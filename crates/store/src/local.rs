@@ -3,10 +3,8 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::panic::resume_unwind;
 use std::path::{self, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::thread;
 
 use crate::database::Database;
 use crate::derivation::HashModulo;
@@ -15,7 +13,7 @@ use crate::lock::{self, LockFile};
 use crate::roots::{self, TempRoots};
 use crate::{
     Algorithm, ContentAddress, Error, Hash, Hasher, Method, Outputs, PathInfo, PublicKey, Result,
-    STORE_DIR, Signatures, Store, StorePath, WriteArchive, nar, tree,
+    STORE_DIR, Signatures, Store, StorePath, WriteArchive, nar, tree, with_archives,
 };
 
 /// The version of the database that Nix 2.35 writes.
@@ -306,25 +304,18 @@ impl Store for LocalStore {
     ) -> Result<()> {
         for info in objects {
             self.add_temp_root(&info.path)?;
-            if self.is_valid(&info.path)? {
-                continue;
-            }
-            if signatures == Signatures::Checked && !info.is_trusted(&self.keys) {
-                return Err(Error::Untrusted(info.path.clone()));
-            }
-            let (reader, writer) = io::pipe().map_err(Error::Stream)?;
-            let (written, added) = thread::scope(|scope| {
-                let written = scope.spawn(|| write(info, &mut { writer }));
-                let added = self.add(info, reader);
-                (written.join().unwrap_or_else(|panic| resume_unwind(panic)), added)
-            });
-            match written {
-                // The archive ends early because of this error.
-                Err(error) if added.is_err() && !is_broken_pipe(&error) => return Err(error),
-                _ => added?,
-            }
         }
-        Ok(())
+        let valid = self.valid(&objects.iter().map(|info| info.path.clone()).collect())?;
+        let new: Vec<_> =
+            objects.iter().filter(|info| !valid.contains(&info.path)).cloned().collect();
+        let is_refused =
+            |info: &&PathInfo| signatures == Signatures::Checked && !info.is_trusted(&self.keys);
+        if let Some(info) = new.iter().find(is_refused) {
+            return Err(Error::Untrusted(info.path.clone()));
+        }
+        with_archives(&new, write, |archives| {
+            new.iter().zip(archives).try_for_each(|(info, archive)| self.add(info, archive))
+        })
     }
 
     fn add_root(&self, link: &Path, path: &StorePath) -> Result<()> {
@@ -334,12 +325,6 @@ impl Store for LocalStore {
         }
         roots::add(&self.state, link, path)
     }
-}
-
-/// Whether nobody reads what is written.
-fn is_broken_pipe(error: &Error) -> bool {
-    matches!(error, Error::Stream(error) | Error::Io { source: error, .. }
-        if error.kind() == io::ErrorKind::BrokenPipe)
 }
 
 /// The directories of the store paths and of the state.

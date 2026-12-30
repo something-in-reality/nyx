@@ -1,0 +1,148 @@
+//! Uses of the daemon of the installed Nix, which has a store of its own here.
+//!
+//! They run on request: `cargo test -p daemon -- --ignored --nocapture`.
+
+#![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use daemon::Daemon;
+use store::{
+    Build as _, Derivation, DerivingPath, Event, HashModulo, LocalStore, Log, Outputs, PathInfo,
+    Signatures, Store, StorePath, copy,
+};
+
+fn nix_daemon(root: &Path) -> Command {
+    let mut command = Command::new("nix-daemon");
+    command.arg("--store").arg(root);
+    command.env("NIX_CONFIG", "sandbox = false\nbuild-users-group =\nsubstituters =");
+    command.env("NIX_DAEMON_SOCKET_PATH", socket(root));
+    command
+}
+
+fn socket(root: &Path) -> std::path::PathBuf {
+    root.join("socket")
+}
+
+/// Ends the process when it is dropped.
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+/// Adds a derivation with one output, which refers to its source, and returns both paths.
+fn add_derivation(store: &dyn Store, script: &str) -> (StorePath, StorePath) {
+    let text = store.add_text("text", b"contents", BTreeSet::new()).unwrap();
+    let source = store.add_text("source", b"text", [text].into()).unwrap();
+    let mut derivation = Derivation {
+        name: "output".to_owned(),
+        outputs: Outputs::InputAddressed(BTreeMap::new()),
+        input_derivations: BTreeMap::new(),
+        input_sources: [source.clone()].into(),
+        platform: format!("{}-linux", std::env::consts::ARCH).into(),
+        builder: "/bin/sh".into(),
+        arguments: vec!["-c".into(), script.into()],
+        environment: [("source".into(), source.to_string().into())].into(),
+    };
+    let paths = HashModulo::default()
+        .output_paths(&derivation, ["out"], |path| store.derivation(path))
+        .unwrap();
+    derivation.set_outputs(Outputs::InputAddressed(paths.clone())).unwrap();
+    (store.add_derivation(&derivation).unwrap(), paths["out"].clone())
+}
+
+fn output(derivation: &StorePath) -> BTreeSet<DerivingPath> {
+    [DerivingPath::Output { derivation: derivation.clone(), output: "out".to_owned() }].into()
+}
+
+/// A log that keeps the events as text.
+fn recorder() -> (Arc<Mutex<Vec<String>>>, Log) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let log = events.clone();
+    let log = move |event: Event<'_>| {
+        log.lock().unwrap().push(match event {
+            Event::Output(path, output) => format!("{path}: {}", String::from_utf8_lossy(output)),
+            event => format!("{event:?}"),
+        });
+    };
+    (events, Box::new(log))
+}
+
+/// Builds in the store of a daemon what is described in another store, and copies it back.
+fn build_elsewhere(root: &Path, remote: &Daemon, events: &Mutex<Vec<String>>) {
+    let local = LocalStore::open(root.join("local")).unwrap();
+    let (derivation, path) = add_derivation(&local, "echo log; echo $source > $out");
+    let derivations = BTreeSet::from([derivation.clone()]);
+    copy(&local, remote, &derivations, Signatures::Checked).unwrap();
+    assert_eq!(remote.closure(&derivations).unwrap(), local.closure(&derivations).unwrap());
+    assert!(!remote.is_valid(&path).unwrap());
+    assert_eq!(remote.info(&path).unwrap(), None);
+
+    remote.realise(&output(&derivation)).unwrap();
+    assert!(events.lock().unwrap().contains(&format!("{derivation}: log\n")));
+    let paths = BTreeSet::from([path.clone()]);
+    // The output has no signature.
+    assert!(copy(remote, &local, &paths, Signatures::Checked).is_err());
+    copy(remote, &local, &paths, Signatures::Ignored).unwrap();
+    let info = remote.info(&path).unwrap().unwrap();
+    assert!(info.is_built_here && info.references.len() == 1);
+    assert_eq!(local.info(&path).unwrap(), Some(PathInfo { is_built_here: false, ..info }));
+
+    // An operation that fails leaves the connection usable.
+    let (failing, _) = add_derivation(remote, "echo reason; exit 3");
+    let error = remote.realise(&output(&failing)).unwrap_err().to_string();
+    assert!(error.contains("exit code 3") && error.contains("reason"), "{error}");
+    assert!(remote.is_valid(&failing).unwrap());
+}
+
+#[tokio::test]
+#[ignore = "runs nix"]
+async fn program_in_an_asynchronous_runtime() {
+    let root = tempfile::tempdir().unwrap();
+    let mut command = nix_daemon(&root.path().join("remote"));
+    command.arg("--stdio");
+    let (events, log) = recorder();
+    let remote = Daemon::spawn(command, log).unwrap();
+    assert_eq!(remote.directory(), None);
+    build_elsewhere(root.path(), &remote, &events);
+}
+
+#[test]
+#[ignore = "runs nix"]
+fn socket_of_a_daemon() {
+    let root = tempfile::tempdir().unwrap();
+    let remote = root.path().join("remote");
+    std::fs::create_dir(&remote).unwrap();
+    let _process = Process(nix_daemon(&remote).spawn().unwrap());
+    while UnixStream::connect(socket(&remote)).is_err() {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let (events, log) = recorder();
+    let daemon = Daemon::connect(socket(&remote), log).unwrap();
+    build_elsewhere(root.path(), &daemon, &events);
+
+    let (_, path) = add_derivation(&daemon, "echo log; echo $source > $out");
+    let link = root.path().join("result");
+    daemon.add_root(&link, &path).unwrap();
+    assert_eq!(std::fs::read_link(link).unwrap().to_str().unwrap(), path.to_string());
+    let store = LocalStore::open(&remote).unwrap();
+    assert!(store.roots().unwrap().iter().any(|(root, _)| *root == path));
+}
+
+#[test]
+fn programs_that_are_no_daemon() {
+    for program in ["true", "yes", "/nonexistent"] {
+        let result = Daemon::spawn(Command::new(program), Box::new(|_| {}));
+        println!("{}", result.unwrap_err());
+    }
+}

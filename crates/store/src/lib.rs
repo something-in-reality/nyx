@@ -26,5 +26,8 @@ pub use info::{Compression, NarInfo, PathInfo, PublicKey, SecretKey, Signature};
 pub use local::LocalStore;
 pub use lock::LockFile;
 pub use path::{ContentAddress, Method, STORE_DIR, StorePath};
-pub use store::{Build, DerivingPath, Event, Log, Signatures, Store, WriteArchive, copy};
+pub use roots::replace_link;
+pub use store::{
+    Build, DerivingPath, Event, Log, Signatures, Store, WriteArchive, copy, with_archives,
+};
 pub use tree::{canonicalize, remove};
