@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use liblzma::read::XzDecoder;
 use liblzma::stream::{CONCATENATED, Stream};
+use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::{
     Compression, Error, Event, LocalStore, NarInfo, PublicKey, Result, Store as _, StorePath,
@@ -33,8 +34,10 @@ impl BinaryCache {
     /// address are copied.
     #[must_use]
     pub fn new(url: &str, keys: Vec<PublicKey>) -> Self {
+        let roots = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
         let configuration = ureq::Agent::config_builder()
             .user_agent("nix")
+            .tls_config(roots)
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_mins(1)))
             .timeout_recv_body(Some(Duration::from_hours(1)))
@@ -61,6 +64,21 @@ impl BinaryCache {
             return Err(Error::NarInfo(format!("it is about {}, not {path}", info.info.path)));
         }
         Ok(Some(info))
+    }
+
+    /// Those of `paths` that the cache has.
+    ///
+    /// # Errors
+    ///
+    /// If a request fails, or an answer is malformed.
+    pub fn valid(&self, paths: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+        let paths: Vec<_> = paths.iter().collect();
+        let answers = parallel(&paths, |path| self.info(path));
+        let valid = paths
+            .into_iter()
+            .zip(answers)
+            .filter_map(|(path, answer)| answer.map(|info| info.map(|_| path.clone())).transpose());
+        valid.collect()
     }
 
     /// The archive of a path of the cache, decompressed.

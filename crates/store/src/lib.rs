@@ -14,6 +14,7 @@ mod local;
 mod lock;
 pub mod nar;
 mod path;
+mod profile;
 mod roots;
 mod store;
 mod tree;
@@ -28,6 +29,7 @@ pub use info::{Compression, NarInfo, PathInfo, PublicKey, SecretKey, Signature};
 pub use local::LocalStore;
 pub use lock::LockFile;
 pub use path::{ContentAddress, Method, STORE_DIR, StorePath};
+pub use profile::set_profile;
 pub use roots::replace_link;
 pub use store::{
     Build, DerivingPath, Event, Log, Signatures, Store, WriteArchive, copy, with_archives,

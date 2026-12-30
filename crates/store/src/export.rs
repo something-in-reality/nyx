@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 
 use crate::nar::{Reader, malformed, restore_next, write_text};
+use crate::store::sorted;
 use crate::{Error, PathInfo, Result, Signatures, Store, StorePath, nar};
 
 const MAGIC: u64 = 0x4558_494e;
@@ -26,7 +27,7 @@ pub fn export(
     paths: &BTreeSet<StorePath>,
     out: &mut (dyn Write + Send),
 ) -> Result<()> {
-    for info in store.closure(paths)?.iter().filter(|info| paths.contains(&info.path)) {
+    for info in sorted(paths, |path| store.info(path), |path| paths.contains(path))? {
         number(out, 1)?;
         store.archive(&info.path, out)?;
         number(out, MAGIC)?;

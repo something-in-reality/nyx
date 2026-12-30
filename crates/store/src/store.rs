@@ -82,26 +82,7 @@ pub trait Store: fmt::Debug + Send + Sync {
     ///
     /// If one of the paths is not valid, or the store cannot be read.
     fn closure(&self, paths: &BTreeSet<StorePath>) -> Result<Vec<PathInfo>> {
-        enum Step {
-            Enter(StorePath),
-            Leave(Box<PathInfo>),
-        }
-        let mut closure = Vec::new();
-        let mut seen = HashSet::new();
-        let mut steps: Vec<_> = paths.iter().rev().cloned().map(Step::Enter).collect();
-        while let Some(step) = steps.pop() {
-            match step {
-                Step::Enter(path) if seen.insert(path.clone()) => {
-                    let info = self.info(&path)?.ok_or(Error::NotValid(path))?;
-                    let references: Vec<_> = info.references.iter().cloned().collect();
-                    steps.push(Step::Leave(Box::new(info)));
-                    steps.extend(references.into_iter().map(Step::Enter));
-                }
-                Step::Enter(_) => {}
-                Step::Leave(info) => closure.push(*info),
-            }
-        }
-        Ok(closure)
+        sorted(paths, |path| self.info(path), |_| true)
     }
 
     /// The derivation at `path`.
@@ -179,6 +160,36 @@ pub trait Store: fmt::Debug + Send + Sync {
         })?;
         Ok(info.path)
     }
+}
+
+/// The paths and the references among them that `is_included` accepts, and so on, each after those
+/// that it refers to.
+pub(crate) fn sorted(
+    paths: &BTreeSet<StorePath>,
+    info: impl Fn(&StorePath) -> Result<Option<PathInfo>>,
+    is_included: impl Fn(&StorePath) -> bool,
+) -> Result<Vec<PathInfo>> {
+    enum Step {
+        Enter(StorePath),
+        Leave(Box<PathInfo>),
+    }
+    let mut closure = Vec::new();
+    let mut seen = HashSet::new();
+    let mut steps: Vec<_> = paths.iter().rev().cloned().map(Step::Enter).collect();
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Enter(path) if seen.insert(path.clone()) => {
+                let info = info(&path)?.ok_or(Error::NotValid(path))?;
+                let references: Vec<_> =
+                    info.references.iter().filter(|path| is_included(path)).cloned().collect();
+                steps.push(Step::Leave(Box::new(info)));
+                steps.extend(references.into_iter().map(Step::Enter));
+            }
+            Step::Enter(_) => {}
+            Step::Leave(info) => closure.push(*info),
+        }
+    }
+    Ok(closure)
 }
 
 /// Writes the archive of an object.

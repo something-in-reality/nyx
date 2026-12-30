@@ -333,6 +333,9 @@ fn binary_cache() {
             [shell.clone()].into()
         );
         let trusted = BinaryCache::new(&url, vec![public.clone()]);
+        let mut asked = paths.clone();
+        asked.insert("/nix/store/00000000000000000000000000000000-a".parse().unwrap());
+        assert_eq!(trusted.valid(&asked).unwrap(), paths.iter().cloned().collect());
         assert!(
             to.substitute(std::slice::from_ref(&trusted), [shell.clone()], &|_| {})
                 .unwrap()

@@ -2,6 +2,8 @@
 
 use std::{fs::File, io::Read, time::Duration};
 
+use ureq::tls::{RootCerts, TlsConfig};
+
 use crate::{Error, Result, error::IoContext as _, url::Url};
 
 #[derive(Debug)]
@@ -9,8 +11,10 @@ pub(crate) struct Client(ureq::Agent);
 
 impl Client {
     pub(crate) fn new() -> Self {
+        let roots = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
         let configuration = ureq::Agent::config_builder()
             .user_agent("nix")
+            .tls_config(roots)
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_mins(1)))
             .timeout_recv_body(Some(Duration::from_hours(1)))

@@ -15,7 +15,7 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use store::{
     Error, GarbageOptions, LocalStore, Method, PathInfo, Signatures, Store as _, StorePath, copy,
-    nar,
+    nar, set_profile,
 };
 
 /// Checks that each valid path has its files and its references.
@@ -121,6 +121,27 @@ fn a_relative_root_becomes_absolute() {
         LocalStore::open(directory.path().strip_prefix(".").unwrap_or(directory.path())).unwrap();
     let path = store.add_text("text", b"", BTreeSet::new()).unwrap();
     assert!(store.real_path(&path).is_absolute());
+}
+
+#[test]
+fn a_profile_has_a_generation_for_each_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = LocalStore::open(directory.path()).unwrap();
+    let paths = ["a", "b"].map(|name| store.add_text(name, b"", BTreeSet::new()).unwrap());
+    let profile = directory.path().join("profiles/system");
+    let links = [(0, 1), (0, 1), (1, 2), (0, 3)];
+    for (path, number) in links {
+        set_profile(&store, &profile, &paths[path]).unwrap();
+        let generation = fs::read_link(&profile).unwrap();
+        assert_eq!(generation.to_str().unwrap(), format!("system-{number}-link"));
+        let target = fs::read_link(profile.with_file_name(generation)).unwrap();
+        assert_eq!(target.to_str().unwrap(), paths[path].to_string());
+    }
+    let missing = "/nix/store/00000000000000000000000000000000-a".parse().unwrap();
+    set_profile(&store, &profile, &missing).unwrap_err();
+    assert_eq!(fs::read_link(&profile).unwrap().to_str().unwrap(), "system-3-link");
+    // It has neither a fourth generation nor the file of the lock.
+    assert_eq!(fs::read_dir(directory.path().join("profiles")).unwrap().count(), 4);
 }
 
 #[test]

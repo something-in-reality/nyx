@@ -16,7 +16,7 @@ sha1 = "0.11"
 sha2 = "0.11"
 tempfile = "3"
 thiserror = "2"
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq = { version = "3", default-features = false, features = ["platform-verifier", "rustls"] }
 zstd = { version = "0.14", default-features = false }
 
 [dev-dependencies]
