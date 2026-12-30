@@ -2,13 +2,24 @@
 //!
 //! The formats are those of Nix 2.35, and the store directory is `/nix/store`.
 
+mod database;
 mod derivation;
 mod error;
+mod garbage;
 mod hash;
+mod info;
+mod lock;
 pub mod nar;
 mod path;
+mod roots;
+mod store;
+mod tree;
 
 pub use derivation::{Derivation, HashModulo, Outputs, placeholder};
 pub use error::{Error, Result};
+pub use garbage::{Garbage, GarbageOptions};
 pub use hash::{Algorithm, Encoding, Hash, Hasher};
+pub use info::{Compression, NarInfo, PathInfo, PublicKey, SecretKey, Signature};
 pub use path::{ContentAddress, Method, STORE_DIR, StorePath};
+pub use store::Store;
+pub use tree::canonicalize;

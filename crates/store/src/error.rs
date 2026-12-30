@@ -1,6 +1,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::StorePath;
+
 /// The result of an operation of this crate.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -25,6 +27,24 @@ pub enum Error {
         /// What is wrong with it.
         reason: String,
     },
+    /// A text is not a signature or a key.
+    #[error("invalid signature or key `{0}`")]
+    Signature(String),
+    /// A `.narinfo` file is malformed.
+    #[error("invalid narinfo: {0}")]
+    NarInfo(String),
+    /// A path is not valid in the store.
+    #[error("{0} is not valid")]
+    NotValid(StorePath),
+    /// The contents of a path are not those that are recorded or that its name requires.
+    #[error("{0} has other contents than expected")]
+    Contents(StorePath),
+    /// The store has another version.
+    #[error("the version of the store is `{0}`, not 10")]
+    Schema(String),
+    /// The database cannot be read or written.
+    #[error("cannot access the database: {0}")]
+    Database(#[from] rusqlite::Error),
     /// An archive is malformed, or an object cannot be archived.
     #[error("invalid archive: {0}")]
     Archive(String),
