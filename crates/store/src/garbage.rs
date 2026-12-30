@@ -9,9 +9,9 @@ use std::os::unix::fs::MetadataExt as _;
 use crate::database::Relation;
 use crate::error::IoContext as _;
 use crate::roots::{self, Requests};
-use crate::{Result, Store, StorePath, lock, tree};
+use crate::{LocalStore, Result, Store as _, StorePath, lock, tree};
 
-/// What [`Store::collect_garbage`] keeps apart from the closure of the roots.
+/// What [`LocalStore::collect_garbage`] keeps apart from the closure of the roots.
 #[derive(Clone, Copy, Debug)]
 pub struct GarbageOptions {
     /// Keep the derivation that a kept path was built from.
@@ -30,7 +30,7 @@ impl Default for GarbageOptions {
     }
 }
 
-/// What [`Store::collect_garbage`] removed.
+/// What [`LocalStore::collect_garbage`] removed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Garbage {
     /// The paths, in the order of their removal.
@@ -43,7 +43,7 @@ pub struct Garbage {
 ///
 /// A file in the store directory belongs to the path with the same hash part, such as its lock.
 struct Live<'a> {
-    store: &'a Store,
+    store: &'a LocalStore,
     options: GarbageOptions,
     hash_parts: HashSet<String>,
 }
@@ -72,8 +72,8 @@ impl Live<'_> {
     }
 }
 
-impl Store {
-    /// The valid paths that [`Store::collect_garbage`] would remove.
+impl LocalStore {
+    /// The valid paths that [`LocalStore::collect_garbage`] would remove.
     ///
     /// # Errors
     ///
@@ -96,7 +96,7 @@ impl Store {
     /// Removes the paths that no root needs, and the files that belong to no valid path.
     ///
     /// Other processes may use the store meanwhile. A path stays once a process has registered it
-    /// with [`Store::add_temp_root`].
+    /// with [`LocalStore::add_temp_root`].
     ///
     /// # Errors
     ///

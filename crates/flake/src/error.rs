@@ -104,6 +104,9 @@ pub enum Error {
     /// An operation of the store failed.
     #[error(transparent)]
     Store(#[from] store::Error),
+    /// The store of a [`Flakes`](crate::Flakes) is on another machine.
+    #[error("the store for sources is on another machine")]
+    RemoteStore,
     /// An evaluation failed.
     #[error(transparent)]
     Eval(#[from] eval::Error),

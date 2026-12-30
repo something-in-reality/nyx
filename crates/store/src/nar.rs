@@ -79,6 +79,22 @@ pub fn of_file(contents: &[u8]) -> Vec<u8> {
     archive
 }
 
+/// The contents of the file in an archive that [`of_file`] returned.
+///
+/// # Errors
+///
+/// If the archive is another one.
+pub fn contents(archive: &[u8]) -> Result<&[u8]> {
+    let empty = of_file(&[]);
+    // After the header follow the length of the contents and `)` as a text.
+    let (header, _) = empty.split_at(empty.len() - 24);
+    archive
+        .strip_prefix(header)
+        .and_then(|rest| rest.split_first_chunk())
+        .and_then(|(length, rest)| rest.get(..usize::try_from(u64::from_le_bytes(*length)).ok()?))
+        .ok_or_else(|| malformed("more than a file that is not executable"))
+}
+
 /// Creates the object of `archive` at `path`, where nothing exists.
 ///
 /// Reads `archive` to its end. After an error, part of the object may exist.

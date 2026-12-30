@@ -42,7 +42,8 @@ fn ours(expression: &str, directory: &Path) -> Result<String, Failure> {
     let arena = Arena::new();
     let system =
         format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS.replace("macos", "darwin"));
-    let mut evaluator = Evaluator::new(&arena, Settings { system, ..Settings::default() });
+    let mut evaluator =
+        Evaluator::new(&arena, Settings { system, ..Settings::default() }).expect("valid settings");
     let result = evaluator.expression(expression, directory);
     result.and_then(|thunk| evaluator.json(thunk)).map_err(|error| {
         let message = error.to_string();

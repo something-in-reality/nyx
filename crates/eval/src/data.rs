@@ -12,11 +12,7 @@ use crate::{
     stack,
     value::{Closure, Ref, State, Value},
 };
-use rustc_hash::FxHashSet;
-use std::{
-    fmt,
-    path::{Path, PathBuf},
-};
+use std::{fmt, path::PathBuf};
 use store::StorePath;
 
 /// A value of the language that is computed when it is needed.
@@ -150,11 +146,9 @@ impl<'e> Evaluator<'e> {
         Thunk(self.lazy_call(function.0, &[argument.0]))
     }
 
-    /// A string with the store path of a source, whose contents are at `files`, a path without a symbolic link. The
-    /// evaluation may read it, also if it is pure.
-    pub fn source(&mut self, path: &StorePath, files: &Path) -> Thunk<'e> {
-        let object = Object::Copy { source: files.to_owned(), excluded: FxHashSet::default() };
-        self.files.objects.entry(path.clone()).or_insert(object);
+    /// A string with the path of a source, which is in the store. The evaluation may read it, also if it is pure.
+    pub fn source(&mut self, path: &StorePath) -> Thunk<'e> {
+        self.files.add(path.clone(), Object::Stored);
         let context = self.contexts.of([Element::Path(path.clone())]);
         Thunk(self.slot(self.str_with(path.to_string().as_bytes(), context)))
     }

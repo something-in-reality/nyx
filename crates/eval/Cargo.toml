@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 bumpalo = "3"
+indexmap = "2"
 memchr = "2"
 rustc-hash = "2"
 serde = "1"
@@ -17,6 +18,7 @@ toml = "1"
 
 [dev-dependencies]
 rand = "0.10"
+tempfile = "3"
 
 [lints]
 workspace = true

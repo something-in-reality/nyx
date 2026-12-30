@@ -139,7 +139,7 @@ impl Flakes {
         if hash.is_none() && evaluator.is_pure() {
             return Err(Error::Unlocked(url));
         }
-        let (path, files) = if is_archive {
+        let path = if is_archive {
             let mut attributes = BTreeMap::from([
                 ("type".to_owned(), "tarball".into()),
                 ("url".to_owned(), Attribute::String(url)),
@@ -151,12 +151,12 @@ impl Flakes {
                 attributes.insert("__final".to_owned(), Attribute::Bool(true));
             }
             let source = self.fetcher.fetch(&Reference::from_attributes(attributes)?)?;
-            (source.path, source.files)
+            source.path
         } else {
             let base = url.rsplit('/').next().unwrap_or_default().to_owned();
             self.fetcher.fetch_file(&url, &name.unwrap_or(base), hash)?
         };
-        Ok(evaluator.source(&path, &files))
+        Ok(evaluator.source(&path))
     }
 }
 
@@ -183,7 +183,7 @@ pub(crate) fn source_info<'e>(evaluator: &mut Evaluator<'e>, source: &Source) ->
     let attributes = attributes.into_iter();
     let mut attributes: Vec<_> =
         attributes.map(|(name, value)| (name.to_owned(), to_thunk(evaluator, &value))).collect();
-    attributes.push(("outPath".to_owned(), evaluator.source(&source.path, &source.files)));
+    attributes.push(("outPath".to_owned(), evaluator.source(&source.path)));
     evaluator.thunk(Data::Attributes(attributes))
 }
 

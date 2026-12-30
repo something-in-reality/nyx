@@ -6,7 +6,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::thread;
 use std::time::Duration;
 
-use store::Store;
+use store::LocalStore;
 
 use crate::Result;
 use crate::error::IoContext as _;
@@ -20,7 +20,7 @@ pub(crate) struct User {
 
 impl User {
     /// Waits for one of `ids`. Nix locks the same files.
-    pub(crate) fn acquire(store: &Store, ids: Range<u32>) -> Result<Self> {
+    pub(crate) fn acquire(store: &LocalStore, ids: Range<u32>) -> Result<Self> {
         let directory = store.state_dir().join("userpool");
         fs::create_dir_all(&directory).at(&directory)?;
         loop {

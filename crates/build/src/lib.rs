@@ -1,8 +1,8 @@
 //! Building derivations.
 //!
-//! [`Builder::realise`] makes outputs of derivations valid in a [`Store`](store::Store): it copies
-//! what a binary cache has, and builds the rest. A builder runs in a sandbox that has only its
-//! inputs, as the manual of Nix specifies.
+//! A [`Builder`] implements [`Build`](store::Build) for a [`LocalStore`](store::LocalStore): it
+//! copies what a binary cache has, and builds the rest. A builder runs in a sandbox that has only
+//! its inputs, as the manual of Nix specifies.
 //!
 //! The sandbox is set up by the program `nix-sandbox` of this crate, which is installed beside the
 //! program that builds; [`Options::sandbox`] names it.

@@ -6,15 +6,15 @@
 //! ```no_run
 //! use eval::{Arena, Evaluator, Settings};
 //! use flake::{Flakes, LockOptions, Reference};
-//! use std::rc::Rc;
-//! use store::Store;
+//! use std::{rc::Rc, sync::Arc};
+//! use store::LocalStore;
 //!
-//! let store = Rc::new(Store::open("/tmp/root")?);
-//! let flakes = Rc::new(Flakes::new(store.clone(), Vec::new(), "/tmp/cache".into()));
+//! let store = Arc::new(LocalStore::open("/tmp/root")?);
+//! let flakes = Rc::new(Flakes::new(store.clone(), "/tmp/cache".into())?);
 //! let arena = Arena::new();
 //! let settings =
-//!     Settings { stores: vec![store], sources: Some(flakes.clone()), ..Settings::default() };
-//! let mut evaluator = Evaluator::new(&arena, settings);
+//!     Settings { store: Some(store), sources: Some(flakes.clone()), ..Settings::default() };
+//! let mut evaluator = Evaluator::new(&arena, settings)?;
 //! let reference = Reference::parse("github:NixOS/nixpkgs")?;
 //! let flake = flakes.get(&mut evaluator, &reference, &LockOptions::default())?;
 //! println!("{}", flake.lock);
@@ -37,7 +37,7 @@
 //!
 //! A [`Reference`] is a set of attributes. Fetching it adds a source to the store and gives a reference with the
 //! attributes `narHash`, `rev`, `lastModified` and others, which leads to this source only. The hash determines the
-//! store path, so a source in a lock file is not fetched if a store has it, and nothing else has to remember what was
+//! store path, so a source in a lock file is not fetched if the store has it, and nothing else has to remember what was
 //! fetched.
 //!
 //! The program `git` reads repositories. Those of other machines are copied to bare repositories in the cache
@@ -84,7 +84,7 @@ pub use lock::{InputPath, LockFile};
 pub use reference::{Attribute, Reference};
 pub use update::LockOptions;
 
-use std::{path::PathBuf, rc::Rc};
+use std::{path::PathBuf, sync::Arc};
 
 use eval::{Data, Evaluator, Thunk};
 use store::Store;
@@ -113,11 +113,13 @@ pub struct LockedFlake<'e> {
 }
 
 impl Flakes {
-    /// Fetches sources to `store`, unless it or one of `others` has them. Git repositories are kept in the directory
-    /// `cache`.
-    #[must_use]
-    pub fn new(store: Rc<Store>, others: Vec<Rc<Store>>, cache: PathBuf) -> Self {
-        Self { fetcher: Fetcher::new(store, others, cache) }
+    /// Fetches sources to `store`, unless it has them. Git repositories are kept in the directory `cache`.
+    ///
+    /// # Errors
+    ///
+    /// If the store is on another machine.
+    pub fn new(store: Arc<dyn Store>, cache: PathBuf) -> Result<Self> {
+        Ok(Self { fetcher: Fetcher::new(store, cache)? })
     }
 
     /// Fetches a flake and the inputs that its lock file does not have. No lock file is written.

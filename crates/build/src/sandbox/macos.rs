@@ -17,7 +17,7 @@ use nix::unistd::Pid;
 use rustix::process::ioctl_tiocsctty;
 use rustix::stdio::stdout;
 use serde::{Deserialize, Serialize};
-use store::{Store, StorePath};
+use store::{LocalStore, Store as _, StorePath};
 
 use crate::error::IoContext as _;
 use crate::{Error, Result};
@@ -74,7 +74,7 @@ impl Sandbox {
     /// The builder may read `inputs`, and use the values of `paths`. The caller has the outputs of
     /// the derivation locked.
     pub(crate) fn new(
-        store: &Store,
+        store: &LocalStore,
         path: &StorePath,
         user: Option<u32>,
         inputs: &BTreeSet<StorePath>,

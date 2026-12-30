@@ -7,14 +7,13 @@ use crate::{
     context::{Context, Element},
     error::{Error, ErrorKind, Result, bail},
     eval::{Builder, Coercion, Evaluator},
-    files::{Files, Object},
+    files::Object,
     source::Pos,
     symbol::{Symbol, sym},
     value::{Ref, Str, Value},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     rc::Rc,
 };
 use store::{Algorithm, ContentAddress, Derivation, Hash, Method, Outputs, StorePath};
@@ -229,7 +228,7 @@ impl<'e> Evaluator<'e> {
             if !seen.insert(path.clone()) {
                 continue;
             }
-            let input = read_derivation(&self.files, &path)?;
+            let input = self.files.derivation(&path)?;
             let outputs = input.output_paths()?.into_keys().map(str::to_owned);
             derivation.input_derivations.entry(path.clone()).or_default().extend(outputs);
             derivation.input_sources.insert(path);
@@ -254,7 +253,7 @@ impl<'e> Evaluator<'e> {
             bail!(pos, "an output name is used twice or reserved");
         }
         let files = &self.files;
-        let read = |path: &StorePath| read_derivation(files, path);
+        let read = |path: &StorePath| files.derivation(path);
         if let Some(hash) = attributes.hash {
             if names != ["out"] {
                 bail!(pos, "a derivation with a fixed output has no other output than 'out'");
@@ -284,7 +283,7 @@ impl<'e> Evaluator<'e> {
         }
         let context = self.contexts.of([Element::Closure(path.clone())]);
         fields.push(("drvPath".to_owned(), self.str_with(path.to_string().as_bytes(), context)));
-        self.files.objects.entry(path).or_insert_with(|| Object::Derivation(Box::new(derivation)));
+        self.files.add(path, Object::Derivation(Box::new(derivation)));
         let mut attributes = Vec::new();
         for (name, value) in fields {
             let name = self.symbols.intern(name.as_bytes());
@@ -292,15 +291,4 @@ impl<'e> Evaluator<'e> {
         }
         Ok(self.attrs(attributes))
     }
-}
-
-/// The derivation at `path`, which the evaluation made or the store has.
-fn read_derivation(files: &Files, path: &StorePath) -> store::Result<Derivation> {
-    if let Some(Object::Derivation(derivation)) = files.objects.get(path) {
-        return Ok((**derivation).clone());
-    }
-    let file = path.to_string();
-    let contents =
-        fs::read(&file).map_err(|source| store::Error::Io { path: file.into(), source })?;
-    Derivation::parse(path.derivation_name().unwrap_or_default(), &contents)
 }

@@ -39,6 +39,9 @@ pub enum Error {
     /// The contents of a path are not those that are recorded or that its name requires.
     #[error("{0} has other contents than expected")]
     Contents(StorePath),
+    /// A path that is added has neither a content address nor a signature by a trusted key.
+    #[error("{0} lacks a signature by a trusted key")]
+    Untrusted(StorePath),
     /// The store has another version.
     #[error("the version of the store is `{0}`, not 10")]
     Schema(String),
@@ -65,6 +68,9 @@ pub enum Error {
     /// Reading or writing a stream failed.
     #[error("cannot transfer data: {0}")]
     Stream(#[source] io::Error),
+    /// Another implementation of [`Store`](crate::Store) or [`Build`](crate::Build) failed.
+    #[error("{0}")]
+    Other(Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// Names the file of an I/O error.

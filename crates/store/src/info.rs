@@ -7,7 +7,7 @@ use std::str::FromStr;
 use data_encoding::BASE64;
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
 
-use crate::{Algorithm, ContentAddress, Error, Hash, Result, StorePath};
+use crate::{Algorithm, ContentAddress, Error, Hash, Method, Result, StorePath, nar};
 
 /// What a store knows about a valid path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +52,20 @@ impl PathInfo {
             content_address: Some(address),
             is_built_here: false,
         })
+    }
+
+    /// The information about a regular file that is not executable, whose path follows from its
+    /// contents and references.
+    ///
+    /// # Errors
+    ///
+    /// If `name` is not valid.
+    pub fn of_text(name: &str, contents: &[u8], references: BTreeSet<StorePath>) -> Result<Self> {
+        let archive = nar::of_file(contents);
+        let nar = (Hash::of(Algorithm::Sha256, &archive), archive.len() as u64);
+        let address =
+            ContentAddress { method: Method::Text, hash: Hash::of(Algorithm::Sha256, contents) };
+        Self::from_contents(name, address, references, nar)
     }
 
     /// The text that signatures cover: the path, and the hash, size and references of its archive.
@@ -328,7 +342,7 @@ Sig: cache.nixos.org-1:oJrIzoubSNB0hSIJLxx1PIXYMpoN+/fGi7CLoGKS/0NBLfl10WvORyM6W
     #[test]
     fn content_addresses_need_no_signature() {
         let hash = Hash::of(Algorithm::Sha256, "a");
-        let address = ContentAddress { method: crate::Method::Text, hash };
+        let address = ContentAddress { method: Method::Text, hash };
         let mut info = PathInfo::from_contents("a", address, BTreeSet::new(), (hash, 120)).unwrap();
         assert!(info.is_trusted(&[]));
         info.references.insert(info.path.clone());

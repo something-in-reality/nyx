@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{self, Write as _},
     path::{Path, PathBuf},
-    rc::Rc,
+    sync::Arc,
 };
 
 use store::{ContentAddress, Encoding, Hash, Method, PathInfo, Store, StorePath};
@@ -23,9 +23,9 @@ use crate::{
 /// Fetches sources to a store.
 #[derive(Debug)]
 pub(crate) struct Fetcher {
-    store: Rc<Store>,
-    /// Other stores that may have a source already.
-    others: Vec<Rc<Store>>,
+    store: Arc<dyn Store>,
+    /// Where the files of the store are.
+    directory: PathBuf,
     /// Where git repositories and unpacked archives are.
     cache: PathBuf,
     client: Client,
@@ -37,18 +37,22 @@ pub(crate) struct Fetcher {
 #[derive(Clone, Debug)]
 pub(crate) struct Source {
     pub(crate) path: StorePath,
-    /// Where its files are.
-    pub(crate) files: PathBuf,
     /// The reference that leads to this source only, with all that is known about it.
     pub(crate) locked: Reference,
 }
 
 impl Fetcher {
-    pub(crate) fn new(store: Rc<Store>, others: Vec<Rc<Store>>, cache: PathBuf) -> Self {
-        Self { store, others, cache, client: Client::new(), fetched: RefCell::default() }
+    pub(crate) fn new(store: Arc<dyn Store>, cache: PathBuf) -> Result<Self> {
+        let directory = store.directory().ok_or(Error::RemoteStore)?.to_owned();
+        Ok(Self { store, directory, cache, client: Client::new(), fetched: RefCell::default() })
     }
 
-    /// Fetches a source, unless the reference is from a lock file and a store has it.
+    /// Where the files of a source are.
+    pub(crate) fn files(&self, source: &Source) -> PathBuf {
+        self.directory.join(source.path.base_name())
+    }
+
+    /// Fetches a source, unless the reference is from a lock file and the store has it.
     pub(crate) fn fetch(&self, reference: &Reference) -> Result<Source> {
         let name = reference.text("name").unwrap_or("source");
         let expected = reference.nar_hash()?;
@@ -56,8 +60,8 @@ impl Fetcher {
             && reference.flag("__final")
         {
             let path = fixed_path(name, Method::Nar, hash)?;
-            if let Some(files) = self.find(&path)? {
-                return Ok(Source { path, files, locked: reference.clone() });
+            if self.store.is_valid(&path)? {
+                return Ok(Source { path, locked: reference.clone() });
             }
         }
         if let Some(source) = self.fetched.borrow().get(reference) {
@@ -79,23 +83,8 @@ impl Fetcher {
         Ok(source)
     }
 
-    /// Where the files of a path are, if a store has it.
-    pub(crate) fn find(&self, path: &StorePath) -> Result<Option<PathBuf>> {
-        for store in [&self.store].into_iter().chain(&self.others) {
-            if store.is_valid(path)? {
-                return Ok(Some(store.real_path(path)));
-            }
-        }
-        Ok(None)
-    }
-
     fn info(&self, path: &StorePath) -> Result<PathInfo> {
-        for store in [&self.store].into_iter().chain(&self.others) {
-            if let Some(info) = store.info(path)? {
-                return Ok(info);
-            }
-        }
-        Err(store::Error::NotValid(path.clone()).into())
+        Ok(self.store.info(path)?.ok_or_else(|| store::Error::NotValid(path.clone()))?)
     }
 
     fn fetch_new(&self, reference: &Reference, name: &str) -> Result<Source> {
@@ -131,7 +120,7 @@ impl Fetcher {
             "file" => {
                 let url = reference.text("url").unwrap_or_default();
                 let path = self.add_file(url, name, Method::Nar)?;
-                self.source(path, reference.clone())
+                Ok(Source { path, locked: reference.clone() })
             }
             kind => Err(Error::Unsupported(format!("fetching a source of type '{kind}'"))),
         }
@@ -154,10 +143,10 @@ impl Fetcher {
         let mut locked = reference.clone();
         if let Some(text) = path.to_str()
             && let Ok((object, "")) = StorePath::split(text)
-            && self.find(&object)?.is_some()
+            && self.store.is_valid(&object)?
         {
             locked.0.entry("lastModified".to_owned()).or_insert(Attribute::Int(0));
-            return self.source(object, locked);
+            return Ok(Source { path: object, locked });
         }
         // A symbolic link at the end is the source itself.
         let files = match (path.parent(), path.file_name()) {
@@ -178,16 +167,9 @@ impl Fetcher {
         included: Option<&HashSet<PathBuf>>,
         locked: Reference,
     ) -> Result<Source> {
-        let filter = |path: &Path, _| {
-            Ok::<_, Error>(included.is_none_or(|included| included.contains(path)))
-        };
-        let path = self.store.add_files(name, path, Method::Nar, filter)?;
-        self.source(path, locked)
-    }
-
-    fn source(&self, path: StorePath, locked: Reference) -> Result<Source> {
-        let files = self.find(&path)?.ok_or_else(|| store::Error::NotValid(path.clone()))?;
-        Ok(Source { path, files, locked })
+        let filter = |path: &Path| included.is_none_or(|included| included.contains(path));
+        let path = self.store.add_files(name, path, Method::Nar, &filter)?;
+        Ok(Source { path, locked })
     }
 
     fn cache(&self) -> Result<&Path> {
@@ -199,31 +181,27 @@ impl Fetcher {
         TempDir::new_in(self.cache()?).at(&self.cache)
     }
 
-    /// Fetches a file, unless a store has it. Returns its store path and where it is.
+    /// Fetches a file, unless the store has it, and returns its store path.
     pub(crate) fn fetch_file(
         &self,
         url: &str,
         name: &str,
         expected: Option<Hash>,
-    ) -> Result<(StorePath, PathBuf)> {
+    ) -> Result<StorePath> {
         if let Some(hash) = expected {
             let path = fixed_path(name, Method::Flat, hash)?;
-            if let Some(files) = self.find(&path)? {
-                return Ok((path, files));
+            if self.store.is_valid(&path)? {
+                return Ok(path);
             }
         }
         let path = self.add_file(url, name, Method::Flat)?;
-        let info = self.info(&path)?;
-        match (expected, info.content_address) {
+        match (expected, self.info(&path)?.content_address) {
             (Some(expected), Some(address)) if address.hash != expected => Err(Error::Hash {
                 reference: url.to_owned(),
                 expected: expected.encode(Encoding::Sri),
                 actual: address.hash.encode(Encoding::Sri),
             }),
-            _ => {
-                let source = self.source(path, Reference::default())?;
-                Ok((source.path, source.files))
-            }
+            _ => Ok(path),
         }
     }
 
@@ -231,7 +209,7 @@ impl Fetcher {
         let mut file = tempfile::NamedTempFile::new_in(self.cache()?).at(&self.cache)?;
         io::copy(&mut self.client.get(url)?, &mut file).at(url)?;
         file.flush().at(file.path())?;
-        self.store.add_files(name, file.path(), method, |_, _| Ok(true))
+        Ok(self.store.add_files(name, file.path(), method, &|_| true)?)
     }
 }
 

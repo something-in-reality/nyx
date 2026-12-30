@@ -14,7 +14,9 @@ use crate::{
 };
 use rustc_hash::FxHashSet;
 use std::{collections::BTreeSet, os::unix::ffi::OsStrExt, path::Path};
-use store::{Algorithm, ContentAddress, Hash, Hasher, Method, StorePath, nar};
+use store::{
+    Algorithm, ContentAddress, DerivingPath, Hash, Hasher, Method, PathInfo, StorePath, nar,
+};
 
 pub(super) const BUILTINS: &[Builtin] = &[
     builtin("baseNameOf", 1, |evaluator, args, pos| {
@@ -155,20 +157,33 @@ impl<'e> Evaluator<'e> {
         self.list(&self.settings.search_path.iter().map(entry).collect::<Vec<_>>())
     }
 
-    /// The path that `text` gives, unless it is in an output that is not built.
-    fn readable_path(&self, text: Str<'e>, pos: Pos) -> Result<Vec<u8>> {
+    /// The path that `text` gives. If it is in an output of a derivation in the context of `text`, the output is built.
+    fn readable_path(&mut self, text: Str<'e>, pos: Pos) -> Result<Vec<u8>> {
         let path = absolute(text, pos)?;
-        let from_derivation = self
+        let outputs: BTreeSet<_> = self
             .contexts
             .elements(*text.header())
-            .any(|element| matches!(element, Element::Output(..)));
-        if from_derivation
+            .filter_map(|element| match element {
+                Element::Output(derivation, output) => Some(DerivingPath::Output {
+                    derivation: derivation.clone(),
+                    output: output.to_string(),
+                }),
+                _ => None,
+            })
+            .collect();
+        if !outputs.is_empty()
             && let Ok((output, _)) = store_path(&path)
-            && !self.files.is_valid(&output)?
+            && !self.files.is_known(&output)
         {
-            let message =
-                format!("'{output}' is not built, and import from derivation is not supported");
-            return Err(Error::new(ErrorKind::Unsupported, pos, message));
+            if !self.files.is_valid(&output)? {
+                let Some(builder) = self.settings.builder.clone() else {
+                    let message = format!("'{output}' is not built, and there is no builder");
+                    return Err(Error::new(ErrorKind::Unsupported, pos, message));
+                };
+                self.files.write()?;
+                builder.realise(&outputs)?;
+            }
+            self.files.add_stored(output)?;
         }
         Ok(path)
     }
@@ -199,24 +214,24 @@ impl<'e> Evaluator<'e> {
         let Ok(name) = str::from_utf8(&copy.name) else {
             bail!(pos, "'{}' is no name of a store path", String::from_utf8_lossy(&copy.name));
         };
-        let algorithm = copy.hash.map_or(Algorithm::Sha256, |hash| hash.algorithm());
-        let files = match self.files.place(&source)? {
-            Place::Disk(files) => files.into_owned(),
-            Place::Memory(contents) => {
-                // A file that the evaluation made.
-                let hash = match copy.method {
-                    Method::Nar => Hash::of(algorithm, nar::of_file(&contents)),
-                    _ => Hash::of(algorithm, &contents),
-                };
-                let object =
-                    Object::Text { contents: contents.into_owned(), references: BTreeSet::new() };
-                return self.finish_copy(copy, name, hash, object, pos);
+        let info = |hash: Hash, nar| {
+            if copy.hash.is_some_and(|expected| expected != hash) {
+                bail!(
+                    pos,
+                    "the copy of '{}' has the hash {hash}",
+                    String::from_utf8_lossy(copy.source)
+                );
             }
-            _ => bail!(pos, "'{}' cannot be read", String::from_utf8_lossy(copy.source)),
+            let address = ContentAddress { method: copy.method, hash };
+            Ok(PathInfo::from_contents(name, address, BTreeSet::new(), nar)?)
         };
-        let mut excluded = FxHashSet::default();
-        let hash = if copy.method == Method::Nar {
-            let mut hasher = Hasher::new(algorithm);
+        let files = match self.files.place(&source)? {
+            Place::Disk(files) if copy.method == Method::Nar => Some(files.into_owned()),
+            _ => None,
+        };
+        let (path, object) = if let Some(files) = files {
+            let mut excluded = FxHashSet::default();
+            let mut archive = Hasher::new(Algorithm::Sha256);
             let filter = |file: &Path, file_type| -> Result<bool> {
                 let inner = file.strip_prefix(&files).unwrap_or(file).as_os_str().as_bytes();
                 if matches!(self.files.place(&[&*source, b"/", inner].concat())?, Place::Nowhere) {
@@ -233,33 +248,23 @@ impl<'e> Evaluator<'e> {
                 }
                 Ok(keep)
             };
-            nar::dump_filtered(&files, filter, &mut hasher)?;
-            hasher.finish()
+            nar::dump_filtered(&files, filter, &mut archive)?;
+            let size = archive.written();
+            let hash = archive.finish();
+            let info = info(hash, (hash, size))?;
+            (info.path.clone(), Object::Copy { info, source: files, excluded })
         } else {
-            Hash::of(algorithm, self.files.read(copy.source)?)
+            let contents = self.files.read(copy.source)?;
+            let archive = nar::of_file(&contents);
+            let nar_hash = Hash::of(Algorithm::Sha256, &archive);
+            let hash = match copy.method {
+                Method::Nar => nar_hash,
+                Method::Flat | Method::Text => Hash::of(Algorithm::Sha256, &contents),
+            };
+            let info = info(hash, (nar_hash, archive.len() as u64))?;
+            (info.path.clone(), Object::File { info, contents })
         };
-        self.finish_copy(copy, name, hash, Object::Copy { source: files, excluded }, pos)
-    }
-
-    /// Adds a copy with the given hash to the objects.
-    fn finish_copy(
-        &mut self,
-        copy: &Copy<'_, 'e>,
-        name: &str,
-        hash: Hash,
-        object: Object,
-        pos: Pos,
-    ) -> Result<StorePath> {
-        if copy.hash.is_some_and(|expected| expected != hash) {
-            bail!(
-                pos,
-                "the copy of '{}' has the hash {hash}",
-                String::from_utf8_lossy(copy.source)
-            );
-        }
-        let address = ContentAddress { method: copy.method, hash };
-        let path = StorePath::from_contents(name, &address, &BTreeSet::new())?;
-        self.files.objects.entry(path.clone()).or_insert(object);
+        self.files.add(path.clone(), object);
         Ok(path)
     }
 
@@ -319,11 +324,9 @@ fn to_file<'e>(evaluator: &mut Evaluator<'e>, args: &[Ref<'e>], pos: Pos) -> Res
             }
         };
     }
-    let address =
-        ContentAddress { method: Method::Text, hash: Hash::of(Algorithm::Sha256, &*contents) };
-    let path = StorePath::from_contents(&name, &address, &references)?;
-    let object = Object::Text { contents: contents.to_vec(), references };
-    evaluator.files.objects.entry(path.clone()).or_insert(object);
+    let info = PathInfo::of_text(&name, &contents, references)?;
+    let path = info.path.clone();
+    evaluator.files.add(path.clone(), Object::File { info, contents: contents.to_vec() });
     Ok(evaluator.store_path_value(path))
 }
 

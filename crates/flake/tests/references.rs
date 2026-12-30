@@ -2,14 +2,14 @@
 
 use eval::{Arena, Evaluator, Settings};
 use flake::Flakes;
-use std::{path::Path, rc::Rc};
-use store::Store;
+use std::{path::Path, rc::Rc, sync::Arc};
+use store::LocalStore;
 
 #[test]
 fn references_have_the_results_of_nix() {
     let directory = tempfile::tempdir().unwrap();
-    let store = Rc::new(Store::open(directory.path().join("store")).unwrap());
-    let flakes = Rc::new(Flakes::new(store, Vec::new(), directory.path().join("cache")));
+    let store = Arc::new(LocalStore::open(directory.path().join("store")).unwrap());
+    let flakes = Rc::new(Flakes::new(store, directory.path().join("cache")).unwrap());
     let mut expression = String::new();
     let mut differences = Vec::new();
     for line in include_str!("references.txt").lines().filter(|line| !line.starts_with("## ")) {
@@ -19,7 +19,7 @@ fn references_have_the_results_of_nix() {
         };
         let arena = Arena::new();
         let settings = Settings { sources: Some(flakes.clone()), ..Settings::default() };
-        let mut evaluator = Evaluator::new(&arena, settings);
+        let mut evaluator = Evaluator::new(&arena, settings).unwrap();
         let result = evaluator
             .expression(&expression, Path::new("/"))
             .and_then(|thunk| evaluator.json(thunk));

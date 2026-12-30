@@ -10,7 +10,9 @@ use std::time::Duration;
 use liblzma::read::XzDecoder;
 use liblzma::stream::{CONCATENATED, Stream};
 
-use crate::{Compression, Error, NarInfo, PublicKey, Result, Store, StorePath};
+use crate::{
+    Compression, Error, Event, LocalStore, NarInfo, PublicKey, Result, Store as _, StorePath,
+};
 
 /// The number of requests at a time.
 const CONNECTIONS: usize = 16;
@@ -84,10 +86,11 @@ impl BinaryCache {
     }
 }
 
-impl Store {
+impl LocalStore {
     /// Makes `paths` valid with their closures, as far as `caches` have them.
     ///
-    /// Each path comes from the first cache that has it with a trusted signature. Returns those of
+    /// Each path comes from the first cache that has it with a trusted signature, and `log` is
+    /// called with it, from several threads. Returns those of
     /// `paths` that are not valid, because no cache has them or a path that they need.
     ///
     /// # Errors
@@ -98,6 +101,7 @@ impl Store {
         &self,
         caches: &[BinaryCache],
         paths: impl IntoIterator<Item = StorePath>,
+        log: &(dyn Fn(Event<'_>) + Sync),
     ) -> Result<BTreeSet<StorePath>> {
         let mut wanted: BTreeSet<_> = paths.into_iter().collect();
         for path in &wanted {
@@ -134,7 +138,7 @@ impl Store {
         }
         order.retain(|path| needed.contains(*path));
 
-        self.copy(caches, &found, order, valid)?;
+        self.copy(caches, &found, order, valid, log)?;
         Ok(missing)
     }
 
@@ -187,6 +191,7 @@ impl Store {
         found: &BTreeMap<StorePath, (usize, NarInfo)>,
         order: Vec<&StorePath>,
         valid: BTreeSet<StorePath>,
+        log: &(dyn Fn(Event<'_>) + Sync),
     ) -> Result<()> {
         struct Progress<'a> {
             waiting: Vec<&'a StorePath>,
@@ -205,6 +210,7 @@ impl Store {
                 };
                 let path = state.waiting.remove(i);
                 drop(state);
+                log(Event::Copying(path));
                 let (cache, info) = &found[path];
                 let result =
                     caches[*cache].archive(info).and_then(|archive| self.add(&info.info, archive));

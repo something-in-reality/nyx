@@ -6,16 +6,20 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use common::{fill, some};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use store::{Error, GarbageOptions, Method, PathInfo, Store, nar};
+use store::{
+    Error, GarbageOptions, LocalStore, Method, PathInfo, Signatures, Store as _, StorePath, copy,
+    nar,
+};
 
 /// Checks that each valid path has its files and its references.
-fn check(store: &Store) {
+fn check(store: &LocalStore) {
     for path in store.paths().unwrap() {
         let PathInfo { nar_hash, nar_size, references, .. } = store.info(&path).unwrap().unwrap();
         assert_eq!(nar::hash(&store.real_path(&path)).unwrap(), (nar_hash, nar_size));
@@ -30,8 +34,8 @@ fn garbage_is_what_no_root_needs() {
         let mut random = StdRng::seed_from_u64(seed);
         let directory = tempfile::tempdir().unwrap();
         // The paths are kept until the store that added them is closed.
-        let paths = fill(&Store::open(directory.path()).unwrap(), &mut random, 40);
-        let store = Store::open(directory.path()).unwrap();
+        let paths = fill(&LocalStore::open(directory.path()).unwrap(), &mut random, 40);
+        let store = LocalStore::open(directory.path()).unwrap();
         let roots = some(&mut random, &paths, 4);
         for (i, path) in roots.iter().enumerate() {
             store.add_root(&directory.path().join(format!("root-{i}")), path).unwrap();
@@ -61,7 +65,7 @@ fn garbage_is_what_no_root_needs() {
             fs::remove_file(directory.path().join(format!("root-{i}"))).unwrap();
         }
         drop(store);
-        let store = Store::open(directory.path()).unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
         store.collect_garbage(options).unwrap();
         assert!(store.paths().unwrap().is_empty());
     }
@@ -81,7 +85,7 @@ fn paths_in_use_stay_during_collection() {
                     for round in 0..10 {
                         // Two users have the same paths, so they also add them at the same time.
                         let mut random = StdRng::seed_from_u64(seed + user / 2 + 10 * round);
-                        let store = Store::open(directory).unwrap();
+                        let store = LocalStore::open(directory).unwrap();
                         let paths = fill(&store, &mut random, 20);
                         for path in &paths {
                             assert!(store.is_valid(path).unwrap(), "{path}");
@@ -92,7 +96,7 @@ fn paths_in_use_stay_during_collection() {
             })
             .collect();
         let collector = scope.spawn(|| {
-            let store = Store::open(directory.path()).unwrap();
+            let store = LocalStore::open(directory.path()).unwrap();
             let mut count = 0;
             while !is_done.load(Ordering::Relaxed) {
                 count += store.collect_garbage(GarbageOptions::default()).unwrap().paths.len();
@@ -104,7 +108,7 @@ fn paths_in_use_stay_during_collection() {
         println!("{} paths collected meanwhile", collector.join().unwrap());
         assert!(results.iter().all(Result::is_ok));
     });
-    let store = Store::open(directory.path()).unwrap();
+    let store = LocalStore::open(directory.path()).unwrap();
     check(&store);
     store.collect_garbage(GarbageOptions::default()).unwrap();
     assert!(store.paths().unwrap().is_empty());
@@ -114,7 +118,7 @@ fn paths_in_use_stay_during_collection() {
 fn a_relative_root_becomes_absolute() {
     let directory = tempfile::tempdir_in(".").unwrap();
     let store =
-        Store::open(directory.path().strip_prefix(".").unwrap_or(directory.path())).unwrap();
+        LocalStore::open(directory.path().strip_prefix(".").unwrap_or(directory.path())).unwrap();
     let path = store.add_text("text", b"", BTreeSet::new()).unwrap();
     assert!(store.real_path(&path).is_absolute());
 }
@@ -122,7 +126,7 @@ fn a_relative_root_becomes_absolute() {
 #[test]
 fn what_is_added_is_checked() {
     let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
+    let store = LocalStore::open(directory.path()).unwrap();
     let path = store.add_text("a", b"contents", BTreeSet::new()).unwrap();
     let info = store.info(&path).unwrap().unwrap();
     assert_eq!(store.find(path.hash_part()).unwrap(), Some(path.clone()));
@@ -130,7 +134,7 @@ fn what_is_added_is_checked() {
     drop(store);
 
     let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
+    let store = LocalStore::open(directory.path()).unwrap();
     let add = |info: &PathInfo, contents: &[u8]| store.add(info, nar::of_file(contents).as_slice());
     assert!(matches!(add(&info, b"CONTENTS"), Err(Error::Contents(_))));
     assert!(matches!(add(&info, b"longer contents"), Err(Error::Contents(_) | Error::Stream(_))));
@@ -159,24 +163,43 @@ fn files_are_added_with_a_filter() {
     fs::create_dir_all(source.join("kept")).unwrap();
     fs::write(source.join("kept/file"), vec![0; 1 << 20]).unwrap();
     fs::write(source.join("left out"), "").unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    let mut calls = 0;
-    let mut add = || {
-        store.add_files("source", &source, Method::Nar, |path, _| {
-            calls += 1;
-            Ok::<_, Error>(!path.ends_with("left out"))
-        })
-    };
-    let path = add().unwrap();
-    assert_eq!(add().unwrap(), path);
-    assert_eq!(calls, 6);
+    let store = LocalStore::open(directory.path()).unwrap();
+    let filter = |path: &Path| !path.ends_with("left out");
+    let path = store.add_files("source", &source, Method::Nar, &filter).unwrap();
+    assert_eq!(store.add_files("source", &source, Method::Nar, &filter).unwrap(), path);
     let files = fs::read_dir(store.real_path(&path)).unwrap();
     let names: Vec<_> = files.map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(names, ["kept"]);
     check(&store);
 
-    let all = |_: &std::path::Path, _| Ok::<_, Error>(true);
-    let file = store.add_files("file", &source.join("kept/file"), Method::Flat, all).unwrap();
+    let file = store.add_files("file", &source.join("kept/file"), Method::Flat, &filter).unwrap();
     assert!(store.info(&file).unwrap().unwrap().is_trusted(&[]));
-    assert!(store.add_files("directory", &source, Method::Flat, all).is_err());
+    assert!(store.add_files("directory", &source, Method::Flat, &filter).is_err());
+}
+
+#[test]
+fn copies_have_their_closure_and_their_signatures() {
+    let directory = tempfile::tempdir().unwrap();
+    let [from, to] =
+        ["from", "to"].map(|name| LocalStore::open(directory.path().join(name)).unwrap());
+    let mut random = StdRng::seed_from_u64(1);
+    let paths = fill(&from, &mut random, 40);
+    for path in &paths {
+        let paths = BTreeSet::from([path.clone()]);
+        let closure = from.closure(&paths).unwrap();
+        for (i, info) in closure.iter().enumerate() {
+            let earlier = &closure[..=i];
+            let is_earlier = |path: &StorePath| earlier.iter().any(|info| info.path == *path);
+            assert!(info.references.iter().all(is_earlier));
+        }
+        let is_trusted =
+            closure.iter().all(|info| info.is_trusted(&[]) || to.is_valid(&info.path).unwrap());
+        assert_eq!(copy(&from, &to, &paths, Signatures::Checked).is_ok(), is_trusted);
+        copy(&from, &to, &paths, Signatures::Ignored).unwrap();
+        for info in closure {
+            let expected = PathInfo { is_built_here: false, ..info };
+            assert_eq!(to.info(&expected.path).unwrap(), Some(expected));
+        }
+    }
+    check(&to);
 }

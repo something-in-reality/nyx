@@ -69,12 +69,17 @@ impl Derivation {
     /// If the name is not valid, or the derivation cannot have its fixed output.
     pub fn path(&self) -> Result<StorePath> {
         let hash = Hash::of(Algorithm::Sha256, self.to_bytes()?);
-        let references = self.input_derivations.keys().chain(&self.input_sources).cloned();
         StorePath::from_contents(
             &format!("{}.drv", self.name),
             &ContentAddress { method: Method::Text, hash },
-            &references.collect(),
+            &self.references(),
         )
+    }
+
+    /// The store paths that the `.drv` file refers to: the inputs.
+    #[must_use]
+    pub fn references(&self) -> BTreeSet<StorePath> {
+        self.input_derivations.keys().chain(&self.input_sources).cloned().collect()
     }
 
     /// The path of each output.

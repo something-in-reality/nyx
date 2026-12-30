@@ -31,7 +31,7 @@ use rustix::thread::{
     set_capabilities,
 };
 use serde::{Deserialize, Serialize};
-use store::{STORE_DIR, Store, StorePath};
+use store::{LocalStore, STORE_DIR, StorePath};
 
 use super::seccomp;
 use crate::error::IoContext as _;
@@ -87,7 +87,7 @@ impl Sandbox {
     /// The builder sees `inputs`, and `paths`, each at its key. The caller has the outputs of the
     /// derivation locked.
     pub(crate) fn new(
-        store: &Store,
+        store: &LocalStore,
         path: &StorePath,
         user: Option<u32>,
         inputs: &BTreeSet<StorePath>,
@@ -177,7 +177,7 @@ impl Sandbox {
     }
 
     /// Lets the builder read a store path.
-    fn show_input(&mut self, store: &Store, input: &StorePath) -> Result<()> {
+    fn show_input(&mut self, store: &LocalStore, input: &StorePath) -> Result<()> {
         let source = store.real_path(input);
         let place = self.output(input);
         let metadata = source.symlink_metadata().at(&source)?;

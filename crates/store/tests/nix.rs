@@ -24,8 +24,8 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use serde_json::Value;
 use store::{
-    BinaryCache, Derivation, Encoding, GarbageOptions, HashModulo, NarInfo, Outputs, PublicKey,
-    STORE_DIR, SecretKey, Store, StorePath, nar,
+    BinaryCache, Derivation, Encoding, GarbageOptions, HashModulo, LocalStore, NarInfo, Outputs,
+    PublicKey, STORE_DIR, SecretKey, Signatures, Store as _, StorePath, copy, nar,
 };
 
 /// Calls `check` with each item, on all cores, and panics if any check fails.
@@ -49,8 +49,8 @@ fn compare<T: Sync>(what: &str, items: &[T], check: impl Fn(&T) -> Result<(), St
 }
 
 /// The store of the system.
-fn system() -> Store {
-    Store::open_read_only("/").unwrap()
+fn system() -> LocalStore {
+    LocalStore::open_read_only("/").unwrap()
 }
 
 /// The path that the link at `link` leads to.
@@ -58,11 +58,17 @@ fn installed(link: &str) -> StorePath {
     StorePath::split(fs::canonicalize(link).unwrap().to_str().unwrap()).unwrap().0
 }
 
+/// The closure of `path`.
+fn closure(store: &LocalStore, path: StorePath) -> BTreeSet<StorePath> {
+    let closure = store.closure(&BTreeSet::from([path])).unwrap();
+    closure.into_iter().map(|info| info.path).collect()
+}
+
 /// The derivation of a path that the system needs.
-fn derivation(store: &Store) -> StorePath {
-    let system = store.closure([installed("/run/current-system")]).unwrap();
-    let deriver = system.iter().find_map(|path| {
-        let deriver = store.info(path).unwrap().unwrap().deriver?;
+fn derivation(store: &LocalStore) -> StorePath {
+    let system = BTreeSet::from([installed("/run/current-system")]);
+    let deriver = store.closure(&system).unwrap().into_iter().find_map(|info| {
+        let deriver = info.deriver?;
         store.is_valid(&deriver).unwrap().then_some(deriver)
     });
     deriver.unwrap()
@@ -86,24 +92,6 @@ fn verify(root: &Path) {
     nix("nix-store", &["--store", root, "--verify", "--check-contents"]);
 }
 
-/// Copies `paths`, which refer to no other paths, to `store`.
-fn copy(from: &Store, paths: &BTreeSet<StorePath>, to: &Store) {
-    let mut remaining: Vec<_> = paths.iter().cloned().collect();
-    while let Some(path) = remaining.pop() {
-        let info = from.info(&path).unwrap().unwrap();
-        let missing = |path: &&StorePath| **path != info.path && !to.is_valid(path).unwrap();
-        let missing: Vec<_> = info.references.iter().filter(missing).cloned().collect();
-        if missing.is_empty() {
-            let mut archive = Vec::new();
-            nar::dump(&from.real_path(&path), &mut archive).unwrap();
-            to.add(&info, archive.as_slice()).unwrap();
-        } else {
-            remaining.push(path);
-            remaining.extend(missing);
-        }
-    }
-}
-
 /// What `nix path-info` says about all paths of a store, without the times of registration.
 fn path_infos(store: &str) -> BTreeMap<String, Value> {
     let output =
@@ -120,12 +108,12 @@ fn path_infos(store: &str) -> BTreeMap<String, Value> {
 fn archives() {
     let store = system();
     let system = installed("/run/current-system");
-    let closure = store.closure([system.clone()]).unwrap();
+    let paths = closure(&store, system.clone());
     let requisites = nix("nix-store", &["--query", "--requisites", &system.to_string()]);
     let requisites = requisites.lines().map(|line| line.parse().unwrap()).collect();
-    assert_eq!(closure, requisites);
+    assert_eq!(paths, requisites);
 
-    let paths: Vec<_> = closure.into_iter().collect();
+    let paths: Vec<_> = paths.into_iter().collect();
     compare("hashes and sizes of archives", &paths, |path| {
         let info = store.info(path).unwrap().unwrap();
         let actual = nar::hash(&store.real_path(path)).unwrap();
@@ -206,11 +194,11 @@ fn derivations() {
 #[ignore = "runs nix"]
 fn copies() {
     let from = system();
-    let mut paths = from.closure([installed("/run/current-system/sw/bin/bash")]).unwrap();
-    paths.extend(from.closure([derivation(&from)]).unwrap());
+    let roots = [installed("/run/current-system/sw/bin/bash"), derivation(&from)];
+    let paths: BTreeSet<_> = roots.iter().flat_map(|root| closure(&from, root.clone())).collect();
     let directory = tempfile::tempdir().unwrap();
-    let to = Store::open(directory.path()).unwrap();
-    copy(&from, &paths, &to);
+    let to = LocalStore::open(directory.path()).unwrap();
+    copy(&from, &to, &roots.into(), Signatures::Ignored).unwrap();
     verify(directory.path());
 
     // Nix copies the paths again, and both stores are equal.
@@ -226,7 +214,7 @@ fn copies() {
             assert!(key == "ultimate" || theirs[path][key] == *value, "{path}: {key}");
         }
     }
-    let nix_store = Store::open_read_only(again.path()).unwrap();
+    let nix_store = LocalStore::open_read_only(again.path()).unwrap();
     let mut files = 0;
     for path in &paths {
         let mut pairs = vec![(nix_store.real_path(path), to.real_path(path))];
@@ -283,7 +271,7 @@ fn serve(directory: PathBuf) -> String {
 fn binary_cache() {
     let from = system();
     let shell = installed("/run/current-system/sw/bin/bash");
-    let paths = from.closure([shell.clone()]).unwrap();
+    let paths = closure(&from, shell.clone());
     let directory = tempfile::tempdir().unwrap();
     let [secret, public] = ["secret", "public"].map(|name| directory.path().join(name));
     let files = [&secret, &public].map(|path| path.to_str().unwrap());
@@ -311,21 +299,31 @@ fn binary_cache() {
 
         let url = serve(cache.clone());
         let store = directory.path().join(format!("store-{compression}"));
-        let to = Store::open(&store).unwrap();
+        let to = LocalStore::open(&store).unwrap();
         // The paths of the system may have a content address or another signature, so one without
         // either shows that the key is needed.
         let untrusted = BinaryCache::new(&url, Vec::new());
-        assert_eq!(to.substitute(&[untrusted], [shell.clone()]).unwrap(), [shell.clone()].into());
+        assert_eq!(
+            to.substitute(&[untrusted], [shell.clone()], &|_| {}).unwrap(),
+            [shell.clone()].into()
+        );
         let trusted = BinaryCache::new(&url, vec![public.clone()]);
-        assert!(to.substitute(std::slice::from_ref(&trusted), [shell.clone()]).unwrap().is_empty());
+        assert!(
+            to.substitute(std::slice::from_ref(&trusted), [shell.clone()], &|_| {})
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(to.paths().unwrap(), paths);
         verify(&store);
 
         // A closure that is not complete in the cache is not copied.
         let missing = paths.iter().find(|path| **path != shell).unwrap();
         fs::remove_file(cache.join(format!("{}.narinfo", missing.hash_part()))).unwrap();
-        let to = Store::open(directory.path().join(format!("partial-{compression}"))).unwrap();
-        assert_eq!(to.substitute(&[trusted], [shell.clone()]).unwrap(), [shell.clone()].into());
+        let to = LocalStore::open(directory.path().join(format!("partial-{compression}"))).unwrap();
+        assert_eq!(
+            to.substitute(&[trusted], [shell.clone()], &|_| {}).unwrap(),
+            [shell.clone()].into()
+        );
         assert!(to.paths().unwrap().is_empty());
     }
     println!("binary caches: {} paths compared three times, 0 differ", paths.len());
@@ -337,10 +335,10 @@ fn public_cache() {
     let key = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=".parse().unwrap();
     let cache = BinaryCache::new("https://cache.nixos.org", vec![key]);
     let shell = installed("/run/current-system/sw/bin/bash");
-    let paths = system().closure([shell.clone()]).unwrap();
+    let paths = closure(&system(), shell.clone());
     let directory = tempfile::tempdir().unwrap();
-    let to = Store::open(directory.path()).unwrap();
-    assert!(to.substitute(&[cache], [shell]).unwrap().is_empty());
+    let to = LocalStore::open(directory.path()).unwrap();
+    assert!(to.substitute(&[cache], [shell], &|_| {}).unwrap().is_empty());
     assert_eq!(to.paths().unwrap(), paths);
     verify(directory.path());
     println!("cache.nixos.org: {} paths copied", paths.len());
@@ -354,13 +352,13 @@ fn garbage() {
         println!("seed {seed}");
         let mut random = StdRng::seed_from_u64(seed);
         let directory = tempfile::tempdir().unwrap();
-        let paths = fill(&Store::open(directory.path()).unwrap(), &mut random, 40);
-        let store = Store::open(directory.path()).unwrap();
+        let paths = fill(&LocalStore::open(directory.path()).unwrap(), &mut random, 40);
+        let store = LocalStore::open(directory.path()).unwrap();
         for (i, path) in some(&mut random, &paths, 3).iter().enumerate() {
             store.add_root(&directory.path().join(format!("root-{i}")), path).unwrap();
         }
         drop(store);
-        let store = Store::open(directory.path()).unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
         for path in some(&mut random, &paths, 2) {
             store.add_temp_root(&path).unwrap();
         }
@@ -401,9 +399,9 @@ fn garbage() {
 fn garbage_while_nix_adds() {
     // No process has files of derivations open, which would keep them.
     let derivation = derivation(&system());
-    let paths = system().closure([derivation.clone()]).unwrap();
+    let paths = closure(&system(), derivation.clone());
     let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
+    let store = LocalStore::open(directory.path()).unwrap();
     let copy = || {
         let to = directory.path().to_str().unwrap();
         nix("nix", &["copy", "--no-check-sigs", "--to", to, &derivation.to_string()]);

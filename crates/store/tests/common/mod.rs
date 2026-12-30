@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom as _;
 use rand::{Rng as _, RngExt as _};
-use store::{Algorithm, Derivation, Hash, HashModulo, Outputs, PathInfo, Store, StorePath, nar};
+use store::{
+    Algorithm, Derivation, Hash, HashModulo, LocalStore, Outputs, PathInfo, Store as _, StorePath,
+    nar,
+};
 
 /// A few of `paths`.
 pub(crate) fn some(random: &mut StdRng, paths: &[StorePath], most: usize) -> BTreeSet<StorePath> {
@@ -14,7 +17,7 @@ pub(crate) fn some(random: &mut StdRng, paths: &[StorePath], most: usize) -> BTr
 }
 
 /// Adds files, derivations and some of their outputs, which refer to each other, to `store`.
-pub(crate) fn fill(store: &Store, random: &mut StdRng, count: usize) -> Vec<StorePath> {
+pub(crate) fn fill(store: &LocalStore, random: &mut StdRng, count: usize) -> Vec<StorePath> {
     let mut modulo = HashModulo::default();
     let mut paths = Vec::new();
     while paths.len() < count {

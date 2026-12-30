@@ -1,7 +1,7 @@
 //! The files that an evaluation reads, and the store objects that it makes.
 //!
-//! Evaluation writes nothing. The objects are kept in memory, and a path into one of them is read from there or from
-//! the file that it was copied from.
+//! The objects are kept in memory until they are written to the store, and a path into one of them is read from there or
+//! from the file that it was copied from.
 
 use crate::{
     Settings,
@@ -9,39 +9,39 @@ use crate::{
     path::as_path,
     source::Pos,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use indexmap::IndexMap;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs::{self, FileType},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
-    rc::Rc,
+    ptr,
+    sync::Arc,
 };
-use store::{Derivation, Store, StorePath};
+use store::{Derivation, PathInfo, STORE_DIR, Signatures, Store, StorePath, nar};
 
 /// The path of `<nix/fetchurl.nix>`, which no file can have.
 pub(crate) const FETCHURL: &[u8] = b"/<nix>/fetchurl.nix";
 
-/// A store object that an evaluation made.
+/// A store object that the evaluation can read.
 #[derive(Debug)]
-pub enum Object {
-    /// The file of a derivation.
+pub(crate) enum Object {
+    /// The file of a derivation that the evaluation made.
     Derivation(Box<Derivation>),
-    /// A file of `toFile`.
-    Text {
-        /// The contents of the file.
-        contents: Vec<u8>,
-        /// The store paths that it refers to.
-        references: BTreeSet<StorePath>,
-    },
+    /// A file with these contents.
+    File { info: PathInfo, contents: Vec<u8> },
     /// A copy of a file or directory.
     Copy {
+        info: PathInfo,
         /// What to copy, without a symbolic link in its path.
         source: PathBuf,
         /// The files in `source` that are left out.
         excluded: FxHashSet<PathBuf>,
     },
+    /// An object that is in the store.
+    Stored,
 }
 
 /// The type of a file, as `readFileType` returns it.
@@ -78,12 +78,15 @@ impl From<FileType> for Kind {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Files {
-    pub(crate) objects: BTreeMap<StorePath, Object>,
+    /// The objects by their paths, each after those that it refers to.
+    objects: IndexMap<StorePath, Object, FxBuildHasher>,
     /// The copies of whole files and directories by their source.
     pub(crate) copies: FxHashMap<Vec<u8>, StorePath>,
-    stores: Vec<Rc<Store>>,
+    store: Option<Arc<dyn Store>>,
+    /// Where the files of the store are.
+    directory: PathBuf,
     is_pure: bool,
 }
 
@@ -96,41 +99,123 @@ pub(crate) enum Place<'f> {
     Forbidden,
 }
 
-impl Files {
-    pub(crate) fn new(settings: &Settings) -> Self {
-        Self { stores: settings.stores.clone(), is_pure: settings.is_pure, ..Self::default() }
+impl Object {
+    /// What the store has to know about the object at `path`.
+    fn info(&self, path: &StorePath) -> store::Result<PathInfo> {
+        match self {
+            Self::Derivation(derivation) => {
+                PathInfo::of_text(path.name(), &derivation.to_bytes()?, derivation.references())
+            }
+            Self::File { info, .. } | Self::Copy { info, .. } => Ok(info.clone()),
+            Self::Stored => Err(store::Error::NotValid(path.clone())),
+        }
     }
 
-    /// Whether the evaluation has made `path`, or a store has it.
-    pub(crate) fn is_valid(&self, path: &StorePath) -> Result<bool> {
-        if self.objects.contains_key(path) {
-            return Ok(true);
+    /// Writes the archive of an object that is not stored.
+    fn write(&self, writer: &mut dyn Write) -> store::Result<()> {
+        let contents = match self {
+            Self::Derivation(derivation) => &derivation.to_bytes()?,
+            Self::File { contents, .. } => contents,
+            Self::Copy { source, excluded, .. } => {
+                return nar::dump_filtered(source, |path, _| Ok(!excluded.contains(path)), writer);
+            }
+            Self::Stored => return Ok(()),
+        };
+        writer.write_all(&nar::of_file(contents)).map_err(store::Error::Stream)
+    }
+}
+
+impl Files {
+    pub(crate) fn new(settings: &Settings) -> Result<Self> {
+        let store = settings.store.clone();
+        let directory = match &store {
+            None => Path::new(STORE_DIR),
+            Some(store) => {
+                let Some(directory) = store.directory() else {
+                    bail!(Pos::NONE, "the store of an evaluation is not on another machine");
+                };
+                directory
+            }
+        };
+        if let Some(builder) = &settings.builder
+            && !store
+                .as_ref()
+                .is_some_and(|store| ptr::addr_eq(&raw const **store, builder.store()))
+        {
+            bail!(Pos::NONE, "the store of an evaluation is that of its builder");
         }
-        for store in &self.stores {
-            if store.is_valid(path)? {
-                return Ok(true);
+        Ok(Self {
+            objects: IndexMap::default(),
+            copies: FxHashMap::default(),
+            directory: directory.to_owned(),
+            store,
+            is_pure: settings.is_pure,
+        })
+    }
+
+    /// Adds an object that refers to nothing but earlier ones and valid paths.
+    pub(crate) fn add(&mut self, path: StorePath, object: Object) {
+        self.objects.entry(path).or_insert(object);
+    }
+
+    /// Lets a pure evaluation read a path of the store and what it refers to.
+    pub(crate) fn add_stored(&mut self, path: StorePath) -> Result<()> {
+        if let Some(store) = &self.store {
+            for info in store.closure(&BTreeSet::from([path]))? {
+                self.objects.entry(info.path).or_insert(Object::Stored);
             }
         }
-        Ok(false)
+        Ok(())
+    }
+
+    pub(crate) fn is_known(&self, path: &StorePath) -> bool {
+        self.objects.contains_key(path)
+    }
+
+    /// Whether the evaluation has made `path`, or the store has it.
+    pub(crate) fn is_valid(&self, path: &StorePath) -> Result<bool> {
+        Ok(self.is_known(path)
+            || self.store.as_ref().map_or(Ok(false), |store| store.is_valid(path))?)
     }
 
     /// The store paths that `path` refers to.
     fn references(&self, path: &StorePath) -> Result<BTreeSet<StorePath>> {
-        match self.objects.get(path) {
-            Some(Object::Derivation(derivation)) => {
-                let inputs = derivation.input_derivations.keys().chain(&derivation.input_sources);
-                return Ok(inputs.cloned().collect());
+        Ok(match self.objects.get(path) {
+            Some(Object::Derivation(derivation)) => derivation.references(),
+            Some(Object::File { info, .. } | Object::Copy { info, .. }) => info.references.clone(),
+            Some(Object::Stored) | None => {
+                let info = self.store.as_ref().map_or(Ok(None), |store| store.info(path))?;
+                info.map_or_default(|info| info.references)
             }
-            Some(Object::Text { references, .. }) => return Ok(references.clone()),
-            Some(Object::Copy { .. }) => return Ok(BTreeSet::new()),
-            None => {}
+        })
+    }
+
+    /// The derivation at `path`, which the evaluation made or the store has.
+    pub(crate) fn derivation(&self, path: &StorePath) -> store::Result<Derivation> {
+        match (self.objects.get(path), &self.store) {
+            (Some(Object::Derivation(derivation)), _) => Ok((**derivation).clone()),
+            (_, Some(store)) => store.derivation(path),
+            (_, None) => Err(store::Error::NotValid(path.clone())),
         }
-        for store in &self.stores {
-            if let Some(info) = store.info(path)? {
-                return Ok(info.references);
+    }
+
+    /// Adds the objects to the store.
+    pub(crate) fn write(&mut self) -> store::Result<()> {
+        let Some(store) = &self.store else { return Ok(()) };
+        let is_new = |(_, object): &(&StorePath, &Object)| !matches!(object, Object::Stored);
+        let new = self.objects.iter().filter(is_new).map(|(path, _)| path.clone()).collect();
+        let valid = store.valid(&new)?;
+        let mut infos = Vec::new();
+        for (path, object) in &self.objects {
+            if new.contains(path) && !valid.contains(path) {
+                infos.push(object.info(path)?);
             }
         }
-        Ok(BTreeSet::new())
+        store.add_all(&infos, Signatures::Checked, &mut |info, writer| {
+            self.objects[&info.path].write(writer)
+        })?;
+        self.objects.values_mut().for_each(|object| *object = Object::Stored);
+        Ok(())
     }
 
     /// The references of the store object with the file `path` that occur in its `contents`.
@@ -147,22 +232,21 @@ impl Files {
         if path == FETCHURL {
             return Ok(Place::Memory(Cow::Borrowed(include_bytes!("builtins/fetchurl.nix"))));
         }
-        let disk =
-            if self.is_pure { Place::Forbidden } else { Place::Disk(Cow::Borrowed(as_path(path))) };
-        if self.objects.is_empty() || !path.starts_with(store::STORE_DIR.as_bytes()) {
-            return Ok(disk);
-        }
-        let Some((object, rest)) =
-            str::from_utf8(path).ok().and_then(|path| StorePath::split(path).ok())
-        else {
-            return Ok(disk);
+        let is_in_store = path.starts_with(STORE_DIR.as_bytes());
+        let Some((object, rest)) = (if is_in_store { store_path(path).ok() } else { None }) else {
+            return Ok(if self.is_pure {
+                Place::Forbidden
+            } else {
+                Place::Disk(Cow::Borrowed(as_path(path)))
+            });
         };
         Ok(match self.objects.get(&object) {
-            None => disk,
+            None if self.is_pure => Place::Forbidden,
+            None | Some(Object::Stored) => Place::Disk(self.in_directory(path)),
             Some(Object::Copy { source, .. }) if rest.is_empty() => {
                 Place::Disk(Cow::Borrowed(source))
             }
-            Some(Object::Copy { source, excluded }) => {
+            Some(Object::Copy { source, excluded, .. }) => {
                 let file = source.join(rest.trim_start_matches('/'));
                 if file.ancestors().any(|file| excluded.contains(file)) {
                     Place::Nowhere
@@ -171,7 +255,7 @@ impl Files {
                 }
             }
             Some(_) if !rest.is_empty() => Place::Nowhere,
-            Some(Object::Text { contents, .. }) => Place::Memory(Cow::Borrowed(contents)),
+            Some(Object::File { contents, .. }) => Place::Memory(Cow::Borrowed(contents)),
             Some(Object::Derivation(derivation)) => {
                 Place::Memory(Cow::Owned(derivation.to_bytes()?))
             }
@@ -257,16 +341,29 @@ impl Files {
         }
     }
 
-    /// The store path of `found`, if `path` is in a copy and `found` in its source.
+    /// Where the store has the file with the store path `path`.
+    fn in_directory<'f>(&self, path: &'f [u8]) -> Cow<'f, Path> {
+        let path = as_path(path);
+        match path.strip_prefix(STORE_DIR) {
+            Ok(rest) if self.directory != Path::new(STORE_DIR) => {
+                Cow::Owned(self.directory.join(rest))
+            }
+            _ => Cow::Borrowed(path),
+        }
+    }
+
+    /// The path in the evaluation of the file `found`, to which a symbolic link leads from `path`.
     fn in_store(&self, path: &[u8], found: &Path) -> PathBuf {
-        if !self.objects.is_empty()
-            && let Ok((object, _)) = store_path(path)
+        if let Ok((object, _)) = store_path(path)
             && let Some(Object::Copy { source, .. }) = self.objects.get(&object)
             && let Ok(rest) = found.strip_prefix(source)
         {
             return Path::new(&object.to_string()).components().chain(rest.components()).collect();
         }
-        found.to_owned()
+        match found.strip_prefix(&self.directory) {
+            Ok(rest) => Path::new(STORE_DIR).join(rest),
+            Err(_) => found.to_owned(),
+        }
     }
 
     /// The file that `import path` evaluates.

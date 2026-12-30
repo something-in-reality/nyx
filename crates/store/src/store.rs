@@ -1,188 +1,102 @@
-//! The store directory with its database.
+//! What a store does, wherever it is.
 
 use std::collections::{BTreeSet, HashSet};
-use std::fs::{self, File, FileType};
-use std::io::{self, Read};
-use std::path::{self, Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::fmt;
+use std::io::Write;
+use std::path::Path;
 
-use crate::database::{Database, Relation};
-use crate::derivation::HashModulo;
-use crate::error::IoContext as _;
-use crate::lock::{self, LockFile};
-use crate::roots::{self, TempRoots};
 use crate::{
-    Algorithm, ContentAddress, Derivation, Error, Hash, Hasher, Method, Outputs, PathInfo, Result,
-    STORE_DIR, StorePath, nar, tree,
+    Algorithm, ContentAddress, Derivation, Error, Hash, Hasher, Method, PathInfo, Result,
+    StorePath, nar,
 };
 
-/// The version of the database that Nix 2.35 writes.
-const SCHEMA: &str = "10";
-
-/// A store: a directory of store paths and a database of those that are valid.
+/// Valid store paths with their files.
 ///
-/// Other processes, Nix among them, may use the same store at the same time.
-#[derive(Debug)]
-pub struct Store {
-    directory: PathBuf,
-    state: PathBuf,
-    database: Mutex<Database>,
-    temp_roots: Mutex<Option<TempRoots>>,
-    /// The hashes of the valid derivations that were added or read.
-    modulo: Mutex<HashModulo>,
-    /// Holds off a change of the database's schema.
-    _big_lock: File,
-}
+/// Other processes may use the store at the same time, and garbage collection by one of them removes
+/// paths that no root needs. An operation then fails because a path is not valid; valid paths always
+/// have their references.
+pub trait Store: fmt::Debug + Send + Sync {
+    /// The directory with the files of the store paths, or `None` if it is on another machine.
+    fn directory(&self) -> Option<&Path>;
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl Store {
-    /// Opens the store below `root`, which is `/` for that of the system, and creates it if it
-    /// does not exist.
-    ///
-    /// Its store paths are the same for every root.
+    /// Those of `paths` that are valid.
     ///
     /// # Errors
     ///
-    /// If the store cannot be created or read, or has another version.
-    pub fn open(root: impl AsRef<Path>) -> Result<Self> {
-        let (directory, state) = directories(root.as_ref())?;
-        let links = directory.join(".links");
-        let state_dirs = ["db", "gc-socket", "gcroots/auto", "profiles", "temproots"];
-        for directory in state_dirs.map(|name| state.join(name)).iter().chain([&links]) {
-            fs::create_dir_all(directory).at(directory)?;
-        }
-        let big_lock = lock::open(&state.join("db/big-lock"))?;
-        let schema = state.join("db/schema");
-        while !schema.try_exists().at(&schema)? {
-            if big_lock.try_lock().is_err() {
-                // Another process creates the store.
-                big_lock.lock_shared().at(&schema)?;
-                big_lock.unlock().at(&schema)?;
-            } else if !schema.try_exists().at(&schema)? {
-                Database::create(&state.join("db/db.sqlite"))?;
-                fs::write(&schema, SCHEMA).at(&schema)?;
-            }
-        }
-        Self::open_existing(directory, state, big_lock, false)
-    }
-
-    /// Opens the store below `root` to read it. Operations that change it fail.
-    ///
-    /// # Errors
-    ///
-    /// If the store cannot be read, or has another version.
-    pub fn open_read_only(root: impl AsRef<Path>) -> Result<Self> {
-        let (directory, state) = directories(root.as_ref())?;
-        let path = state.join("db/big-lock");
-        let big_lock = File::open(&path).at(&path)?;
-        Self::open_existing(directory, state, big_lock, true)
-    }
-
-    fn open_existing(
-        directory: PathBuf,
-        state: PathBuf,
-        big_lock: File,
-        is_read_only: bool,
-    ) -> Result<Self> {
-        let schema = state.join("db/schema");
-        big_lock.lock_shared().at(&schema)?;
-        let version = fs::read_to_string(&schema).at(&schema)?;
-        if version != SCHEMA {
-            return Err(Error::Schema(version));
-        }
-        Ok(Self {
-            database: Mutex::new(Database::open(&state.join("db/db.sqlite"), is_read_only)?),
-            directory,
-            state,
-            temp_roots: Mutex::default(),
-            modulo: Mutex::default(),
-            _big_lock: big_lock,
-        })
-    }
-
-    pub(crate) fn database(&self) -> MutexGuard<'_, Database> {
-        lock(&self.database)
-    }
-
-    pub(crate) fn store_dir(&self) -> &Path {
-        &self.directory
-    }
-
-    /// The directory of the database, the roots and the files with which processes agree:
-    /// `nix/var/nix` below the root.
-    #[must_use]
-    pub fn state_dir(&self) -> &Path {
-        &self.state
-    }
-
-    /// Where the files of `path` are. It differs from `path` if the root is not `/`.
-    #[must_use]
-    pub fn real_path(&self, path: &StorePath) -> PathBuf {
-        self.directory.join(path.base_name())
-    }
-
-    /// Whether `path` is complete and has its references.
-    ///
-    /// # Errors
-    ///
-    /// If the database cannot be read.
-    pub fn is_valid(&self, path: &StorePath) -> Result<bool> {
-        self.database().is_valid(path)
-    }
+    /// If the store cannot be read.
+    fn valid(&self, paths: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>>;
 
     /// What is known about `path`, or `None` if it is not valid.
     ///
     /// # Errors
     ///
-    /// If the database cannot be read.
-    pub fn info(&self, path: &StorePath) -> Result<Option<PathInfo>> {
-        self.database().info(path)
-    }
+    /// If the store cannot be read.
+    fn info(&self, path: &StorePath) -> Result<Option<PathInfo>>;
 
-    /// The valid path with the given [`StorePath::hash_part`].
+    /// Writes the archive of `path` to `writer`.
     ///
     /// # Errors
     ///
-    /// If the database cannot be read.
-    pub fn find(&self, hash_part: &str) -> Result<Option<StorePath>> {
-        self.database().find(hash_part)
-    }
+    /// If `path` is not valid, or reading or writing fails.
+    fn archive(&self, path: &StorePath, writer: &mut (dyn Write + Send)) -> Result<()>;
 
-    /// All valid paths.
+    /// Adds the objects that are not valid. Each comes after those of `objects` that it refers to.
+    ///
+    /// `write` is called with each object that is added and writes its archive.
     ///
     /// # Errors
     ///
-    /// If the database cannot be read.
-    pub fn paths(&self) -> Result<BTreeSet<StorePath>> {
-        self.database().valid_paths()
-    }
-
-    /// The paths, those that they refer to, those that these refer to, and so on.
-    ///
-    /// # Errors
-    ///
-    /// If one of the paths is not valid, or the database cannot be read.
-    pub fn closure(
+    /// If an object lacks a signature, an archive does not have the hash, the size and the content
+    /// address of its object, a reference is not valid, or writing fails. The objects that were
+    /// added before stay.
+    fn add_all(
         &self,
-        paths: impl IntoIterator<Item = StorePath>,
-    ) -> Result<BTreeSet<StorePath>> {
-        let database = self.database();
-        let mut remaining = Vec::new();
-        for path in paths {
-            if !database.is_valid(&path)? {
-                return Err(Error::NotValid(path));
-            }
-            remaining.push(path);
+        objects: &[PathInfo],
+        signatures: Signatures,
+        write: &mut WriteArchive<'_>,
+    ) -> Result<()>;
+
+    /// Makes `link` a link to `path`, which stays valid while the link exists.
+    ///
+    /// # Errors
+    ///
+    /// If `path` is not valid, something other than a link is at `link`, the store is on another
+    /// machine, or writing fails.
+    fn add_root(&self, link: &Path, path: &StorePath) -> Result<()>;
+
+    /// Whether `path` is complete and has its references.
+    ///
+    /// # Errors
+    ///
+    /// If the store cannot be read.
+    fn is_valid(&self, path: &StorePath) -> Result<bool> {
+        Ok(!self.valid(&BTreeSet::from([path.clone()]))?.is_empty())
+    }
+
+    /// The paths, those that they refer to, those that these refer to, and so on, each after those
+    /// that it refers to.
+    ///
+    /// # Errors
+    ///
+    /// If one of the paths is not valid, or the store cannot be read.
+    fn closure(&self, paths: &BTreeSet<StorePath>) -> Result<Vec<PathInfo>> {
+        enum Step {
+            Enter(StorePath),
+            Leave(Box<PathInfo>),
         }
-        let mut closure = BTreeSet::new();
-        while let Some(path) = remaining.pop() {
-            if !closure.contains(&path) {
-                remaining.extend(database.related(&path, Relation::Reference)?);
-                closure.insert(path);
+        let mut closure = Vec::new();
+        let mut seen = HashSet::new();
+        let mut steps: Vec<_> = paths.iter().rev().cloned().map(Step::Enter).collect();
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Enter(path) if seen.insert(path.clone()) => {
+                    let info = self.info(&path)?.ok_or(Error::NotValid(path))?;
+                    let references: Vec<_> = info.references.iter().cloned().collect();
+                    steps.push(Step::Leave(Box::new(info)));
+                    steps.extend(references.into_iter().map(Step::Enter));
+                }
+                Step::Enter(_) => {}
+                Step::Leave(info) => closure.push(*info),
             }
         }
         Ok(closure)
@@ -193,50 +107,11 @@ impl Store {
     /// # Errors
     ///
     /// If `path` is not a derivation, or cannot be read.
-    pub fn derivation(&self, path: &StorePath) -> Result<Derivation> {
+    fn derivation(&self, path: &StorePath) -> Result<Derivation> {
         let name = path.derivation_name().ok_or_else(|| Error::Path(path.to_string()))?;
-        let file = self.real_path(path);
-        Derivation::parse(name, &fs::read(&file).at(&file)?)
-    }
-
-    /// Waits until no other process or thread creates the files of `path`, and keeps others from it
-    /// while the result exists.
-    ///
-    /// # Errors
-    ///
-    /// If the lock file cannot be created.
-    pub fn lock(&self, path: &StorePath) -> Result<LockFile> {
-        LockFile::acquire(self.directory.join(format!("{}.lock", path.base_name())))
-    }
-
-    /// Adds an object with the given contents. Does nothing if its path is valid.
-    ///
-    /// Like every method that adds a path, it keeps the path as [`Store::add_temp_root`] does.
-    ///
-    /// # Errors
-    ///
-    /// If `archive` does not have the hash, the size and the content address of `info`, a
-    /// reference is not valid, or writing fails.
-    pub fn add(&self, info: &PathInfo, archive: impl Read) -> Result<()> {
-        self.add_temp_root(&info.path)?;
-        if self.is_valid(&info.path)? {
-            return Ok(());
-        }
-        let path = self.real_path(&info.path);
-        let _lock = self.lock(&info.path)?;
-        if self.is_valid(&info.path)? {
-            return Ok(());
-        }
-        tree::remove(&path)?;
-        let mut hasher = Hasher::new(Algorithm::Sha256);
-        let archive =
-            Tee { reader: archive.take(info.nar_size.saturating_add(1)), hasher: &mut hasher };
-        nar::restore(archive, &path)?;
-        if hasher.written() != info.nar_size || hasher.finish() != info.nar_hash {
-            return Err(Error::Contents(info.path.clone()));
-        }
-        tree::canonicalize(&path)?;
-        self.register(info)
+        let mut archive = Vec::new();
+        self.archive(path, &mut archive)?;
+        Derivation::parse(name, nar::contents(&archive)?)
     }
 
     /// Adds a regular file that is not executable, and returns its path.
@@ -244,18 +119,17 @@ impl Store {
     /// # Errors
     ///
     /// If `name` is not valid, a reference is not valid, or writing fails.
-    pub fn add_text(
+    fn add_text(
         &self,
         name: &str,
         contents: &[u8],
         references: BTreeSet<StorePath>,
     ) -> Result<StorePath> {
         let archive = nar::of_file(contents);
-        let nar = (Hash::of(Algorithm::Sha256, &archive), archive.len() as u64);
-        let hash = Hash::of(Algorithm::Sha256, contents);
-        let address = ContentAddress { method: Method::Text, hash };
-        let info = PathInfo::from_contents(name, address, references, nar)?;
-        self.add(&info, archive.as_slice())?;
+        let info = PathInfo::of_text(name, contents, references)?;
+        self.add_all(std::slice::from_ref(&info), Signatures::Checked, &mut |_, writer| {
+            writer.write_all(&archive).map_err(Error::Stream)
+        })?;
         Ok(info.path)
     }
 
@@ -264,181 +138,123 @@ impl Store {
     /// # Errors
     ///
     /// If an input is not valid, an output does not have the right path, or writing fails.
-    pub fn add_derivation(&self, derivation: &Derivation) -> Result<StorePath> {
-        let inputs = derivation.input_derivations.keys().chain(&derivation.input_sources);
+    fn add_derivation(&self, derivation: &Derivation) -> Result<StorePath> {
         let name = format!("{}.drv", derivation.name);
-        self.add_text(&name, &derivation.to_bytes()?, inputs.cloned().collect())
+        self.add_text(&name, &derivation.to_bytes()?, derivation.references())
     }
 
-    /// Adds a copy of the files at `source`, without those inside it for which `filter` returns
-    /// `false`, and returns its path, which has no references.
+    /// Adds a copy of the files at `source` with those inside it that `filter` includes, and returns
+    /// its path, which has no references.
     ///
     /// The path follows from the SHA-256 hash of what `method` says. The files do not change
-    /// meanwhile, and `filter` is called once for each.
+    /// meanwhile.
     ///
     /// # Errors
     ///
-    /// If `name` is not valid, `filter` fails, or reading or writing fails.
-    pub fn add_files<E: From<Error>>(
+    /// If `name` is not valid, or reading or writing fails.
+    fn add_files(
         &self,
         name: &str,
         source: &Path,
         method: Method,
-        mut filter: impl FnMut(&Path, FileType) -> Result<bool, E>,
-    ) -> Result<StorePath, E> {
-        let mut excluded = HashSet::new();
-        let mut hasher = Hasher::new(Algorithm::Sha256);
-        let recorded = |path: &Path, kind| {
-            let is_included = filter(path, kind)?;
-            if !is_included {
-                excluded.insert(path.to_owned());
-            }
-            Ok::<_, E>(is_included)
+        filter: &(dyn Fn(&Path) -> bool + Sync),
+    ) -> Result<StorePath> {
+        let dump = |writer: &mut dyn Write| {
+            nar::dump_filtered(source, |path, _| Ok::<_, Error>(filter(path)), writer)
         };
-        nar::dump_filtered(source, recorded, &mut hasher)?;
+        let mut hasher = Hasher::new(Algorithm::Sha256);
+        dump(&mut hasher)?;
         let size = hasher.written();
         let nar_hash = hasher.finish();
         let hash = match method {
             Method::Nar => nar_hash,
-            Method::Flat | Method::Text => hash_file(source, Algorithm::Sha256)?,
+            Method::Flat | Method::Text => Hash::of_file(Algorithm::Sha256, source)?,
         };
         let address = ContentAddress { method, hash };
         let info = PathInfo::from_contents(name, address, BTreeSet::new(), (nar_hash, size))?;
-
-        let (reader, writer) = io::pipe().map_err(Error::Stream)?;
-        thread::scope(|scope| {
-            // It ends early if the path is valid, and then nobody needs the archive.
-            scope.spawn(|| {
-                nar::dump_filtered(
-                    source,
-                    |path, _| Ok::<_, Error>(!excluded.contains(path)),
-                    writer,
-                )
-            });
-            self.add(&info, reader)
+        self.add_all(std::slice::from_ref(&info), Signatures::Checked, &mut |_, writer| {
+            dump(writer)
         })?;
         Ok(info.path)
     }
+}
 
-    /// Makes a path valid whose files are in the store with their final metadata; see
-    /// [`canonicalize`](crate::canonicalize). Does nothing if it is valid.
-    ///
-    /// The caller has registered the path with [`Store::add_temp_root`] and locked it with
-    /// [`Store::lock`] before the files existed, and `info` has the hash and the size of their
-    /// archive.
+/// Writes the archive of an object.
+pub type WriteArchive<'a> = dyn FnMut(&PathInfo, &mut (dyn Write + Send)) -> Result<()> + Send + 'a;
+
+/// What a store requires of objects whose paths do not follow from their contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signatures {
+    /// They have a signature by a key that the store trusts.
+    Checked,
+    /// The caller vouches for them. A daemon accepts this only from users that it trusts, and checks
+    /// the signatures otherwise.
+    Ignored,
+}
+
+/// Copies `paths` with their closures from one store to another, except for what is valid there.
+///
+/// # Errors
+///
+/// If one of the paths is not valid in `from`, or adding fails as in [`Store::add_all`].
+pub fn copy(
+    from: &dyn Store,
+    to: &dyn Store,
+    paths: &BTreeSet<StorePath>,
+    signatures: Signatures,
+) -> Result<()> {
+    if to.valid(paths)?.len() == paths.len() {
+        return Ok(());
+    }
+    let mut objects = from.closure(paths)?;
+    let valid = to.valid(&objects.iter().map(|info| info.path.clone()).collect())?;
+    objects.retain(|info| !valid.contains(&info.path));
+    for info in &mut objects {
+        info.is_built_here = false;
+    }
+    to.add_all(&objects, signatures, &mut |info, writer| from.archive(&info.path, writer))
+}
+
+/// Makes paths valid.
+pub trait Build: fmt::Debug + Send + Sync {
+    /// The store in which the paths become valid.
+    fn store(&self) -> &dyn Store;
+
+    /// Makes `paths` valid: copies what is available elsewhere, and builds the rest.
     ///
     /// # Errors
     ///
-    /// If the files do not have the content address of `info`, a reference is not valid, or the
-    /// path is a derivation and an output does not have the right path.
-    pub fn register(&self, info: &PathInfo) -> Result<()> {
-        if let Some(address) = &info.content_address
-            && !self.has_content_address(info, address)?
-        {
-            return Err(Error::Contents(info.path.clone()));
-        }
-        let mut outputs = Vec::new();
-        if info.path.derivation_name().is_some() {
-            let derivation = self.derivation(&info.path)?;
-            let mut modulo = lock(&self.modulo);
-            if let Outputs::InputAddressed(paths) = &derivation.outputs {
-                let names = paths.keys().map(String::as_str);
-                let expected =
-                    modulo.output_paths(&derivation, names, |path| self.derivation(path))?;
-                if *paths != expected {
-                    return Err(Error::Contents(info.path.clone()));
-                }
-            }
-            modulo.insert(&derivation, |path| self.derivation(path))?;
-            let paths = derivation.output_paths()?;
-            outputs = paths.into_iter().map(|(name, path)| (name.to_owned(), path)).collect();
-        }
-        self.database().register(info, &outputs)
-    }
-
-    fn has_content_address(&self, info: &PathInfo, address: &ContentAddress) -> Result<bool> {
-        let path = StorePath::from_contents(info.path.name(), address, &info.references)?;
-        let file = self.real_path(&info.path);
-        let hash = match (address.method, address.hash.algorithm()) {
-            (Method::Nar, Algorithm::Sha256) => info.nar_hash,
-            (Method::Nar, algorithm) => {
-                let mut hasher = Hasher::new(algorithm);
-                nar::dump(&file, &mut hasher)?;
-                hasher.finish()
-            }
-            (Method::Flat | Method::Text, algorithm) => hash_file(&file, algorithm)?,
-        };
-        Ok(path == info.path && hash == address.hash)
-    }
-
-    /// Keeps `path` from garbage collection until this store is closed, whether it is valid or
-    /// not.
-    ///
-    /// A path that is valid after the call stays valid.
-    ///
-    /// # Errors
-    ///
-    /// If the files with which processes agree on this cannot be written.
-    pub fn add_temp_root(&self, path: &StorePath) -> Result<()> {
-        let mut temp_roots = lock(&self.temp_roots);
-        match &mut *temp_roots {
-            Some(temp_roots) => temp_roots.add(path),
-            None => temp_roots.insert(TempRoots::new(&self.state)?).add(path),
-        }
-    }
-
-    /// Makes `link` a link to `path`, which stays valid while the link exists.
-    ///
-    /// # Errors
-    ///
-    /// If `path` is not valid, something other than a link is at `link`, or writing fails.
-    pub fn add_root(&self, link: &Path, path: &StorePath) -> Result<()> {
-        self.add_temp_root(path)?;
-        if !self.is_valid(path)? {
-            return Err(Error::NotValid(path.clone()));
-        }
-        roots::add(&self.state, link, path)
-    }
-
-    /// The valid paths that something outside the store uses, each with a file that shows it.
-    ///
-    /// # Errors
-    ///
-    /// If the links, the files of the processes or the database cannot be read.
-    pub fn roots(&self) -> Result<BTreeSet<(StorePath, PathBuf)>> {
-        let mut roots = roots::find(&self.state)?;
-        let valid = self.paths()?;
-        roots.retain(|(path, _)| valid.contains(path));
-        Ok(roots)
-    }
+    /// If a derivation is not valid, a builder fails, a path is not available, or an operation on
+    /// the store fails.
+    fn realise(&self, paths: &BTreeSet<DerivingPath>) -> Result<()>;
 }
 
-/// The directories of the store paths and of the state.
-fn directories(root: &Path) -> Result<(PathBuf, PathBuf)> {
-    let root = path::absolute(root).at(root)?;
-    Ok((root.join(STORE_DIR.trim_start_matches('/')), root.join("nix/var/nix")))
+/// A store path, or an output of a derivation that may not be built yet.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DerivingPath {
+    /// The path itself.
+    Constant(StorePath),
+    /// An output.
+    Output {
+        /// The derivation.
+        derivation: StorePath,
+        /// The name of the output.
+        output: String,
+    },
 }
 
-/// The hash of a file, which is regular.
-fn hash_file(path: &Path, algorithm: Algorithm) -> Result<Hash> {
-    if !path.symlink_metadata().at(path)?.is_file() {
-        return Err(Error::FileType(path.to_owned()));
-    }
-    let mut hasher = Hasher::new(algorithm);
-    io::copy(&mut File::open(path).at(path)?, &mut hasher).at(path)?;
-    Ok(hasher.finish())
+/// What happens while paths are made valid.
+#[derive(Clone, Copy, Debug)]
+pub enum Event<'a> {
+    /// A path is copied from elsewhere.
+    Copying(&'a StorePath),
+    /// The builder of a derivation starts.
+    Building(&'a StorePath),
+    /// The builder of a derivation has written this.
+    Output(&'a StorePath, &'a [u8]),
+    /// A message for the user.
+    Message(&'a str),
 }
 
-/// Hashes what is read.
-struct Tee<'a, R> {
-    reader: R,
-    hasher: &'a mut Hasher,
-}
-
-impl<R: Read> Read for Tee<'_, R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let length = self.reader.read(buffer)?;
-        self.hasher.update(&buffer[..length]);
-        Ok(length)
-    }
-}
+/// Receives the events, from several threads.
+pub type Log = Box<dyn Fn(Event<'_>) + Send + Sync>;

@@ -5,10 +5,13 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use build::{Builder, Options};
-use store::{BinaryCache, Derivation, HashModulo, Outputs, Store, StorePath};
+use store::{
+    BinaryCache, Build as _, Derivation, DerivingPath, Event, HashModulo, LocalStore, Outputs,
+    Store as _, StorePath,
+};
 use tempfile::TempDir;
 
 const SANDBOX: &str = "nix-sandbox";
@@ -75,7 +78,7 @@ pub(crate) fn cache() -> BinaryCache {
 /// Adds a derivation with one output to `store`, and returns its path. `out` in the environment is
 /// the path of the output.
 pub(crate) fn add_derivation(
-    store: &Store,
+    store: &LocalStore,
     builder: &str,
     arguments: &[&str],
     environment: &[(&str, String)],
@@ -107,6 +110,20 @@ pub(crate) fn add_derivation(
 /// The names of the outputs of what [`add_derivation`] adds.
 pub(crate) fn all_outputs() -> BTreeSet<String> {
     BTreeSet::from(["out".to_owned()])
+}
+
+/// All outputs of the derivation at `path`.
+pub(crate) fn outputs_of(store: &LocalStore, path: &StorePath) -> BTreeSet<DerivingPath> {
+    let derivation = store.derivation(path).unwrap();
+    let names = derivation.output_paths().unwrap().into_keys();
+    let output =
+        |name: &str| DerivingPath::Output { derivation: path.clone(), output: name.to_owned() };
+    names.map(output).collect()
+}
+
+/// A builder that prints nothing.
+pub(crate) fn silent_builder(store: &Arc<LocalStore>, options: Options) -> Builder {
+    Builder::new(store.clone(), options, Box::new(|_| {}))
 }
 
 /// A command that builds derivations in the store at `root` one after the other, as `root` of a user
@@ -145,22 +162,22 @@ pub(crate) const RESULT: &str = "result: ";
 #[ignore = "other tests run it in a process of its own"]
 fn build() {
     let Some(root) = std::env::var_os("TEST_ROOT") else { return };
-    let store = Store::open(&root).unwrap();
+    let store = Arc::new(LocalStore::open(&root).unwrap());
     let mut options = options();
     options.sandbox = Path::new(&root).join(SANDBOX);
     if std::env::var_os("TEST_CACHE").is_some() {
         options.caches.push(cache());
     }
-    let builder = Builder::new(&store, options);
-    for path in std::env::var("TEST_PATHS").unwrap().split(' ') {
-        let path: StorePath = path.parse().unwrap();
-        let derivation = store.derivation(&path).unwrap();
-        let names = derivation.output_paths().unwrap().into_keys().map(str::to_owned).collect();
-        let result = builder.realise(&BTreeMap::from([(path, names)]), |path, output| {
+    let log = |event: Event<'_>| {
+        if let Event::Output(path, output) = event {
             println!("{path}: {}", String::from_utf8_lossy(output));
-        });
+        }
+    };
+    let builder = Builder::new(store.clone(), options, Box::new(log));
+    for path in std::env::var("TEST_PATHS").unwrap().split(' ') {
+        let result = builder.realise(&outputs_of(&store, &path.parse().unwrap()));
         match result {
-            Ok(_) => println!("\n{RESULT}built"),
+            Ok(()) => println!("\n{RESULT}built"),
             Err(error) => println!("\n{RESULT}{error}"),
         }
     }

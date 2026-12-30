@@ -8,12 +8,11 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use store::{
-    Algorithm, ContentAddress, Derivation, Hash, Hasher, Method, Outputs, PathInfo, Store,
-    StorePath, canonicalize, nar,
+    Algorithm, ContentAddress, Derivation, Hash, Hasher, LocalStore, Method, Outputs, PathInfo,
+    Store as _, StorePath, canonicalize, nar,
 };
 
 use crate::attributes::{Attributes, Checks};
-use crate::environment::total_size;
 use crate::error::IoContext as _;
 use crate::references::Scanner;
 use crate::sandbox::Sandbox;
@@ -30,7 +29,7 @@ pub(crate) struct Output {
 ///
 /// `inputs` are the paths that the builder could read.
 pub(crate) fn collect(
-    store: &Store,
+    store: &LocalStore,
     path: &StorePath,
     derivation: &Derivation,
     attributes: &Attributes<'_>,
@@ -86,8 +85,8 @@ pub(crate) fn collect(
 
 /// Makes `outputs` valid, apart from those that are.
 ///
-/// The caller has them locked, and has registered them with [`Store::add_temp_root`].
-pub(crate) fn register(store: &Store, mut outputs: BTreeMap<StorePath, Output>) -> Result<()> {
+/// The caller has them locked, and has registered them with [`LocalStore::add_temp_root`].
+pub(crate) fn register(store: &LocalStore, mut outputs: BTreeMap<StorePath, Output>) -> Result<()> {
     // Each output becomes valid after those that it refers to.
     while !outputs.is_empty() {
         let is_ready = |output: &Output| {
@@ -181,7 +180,7 @@ fn check_address(
 
 /// Checks the references, the closure and the size of an output.
 fn check_references(
-    store: &Store,
+    store: &LocalStore,
     outputs: &BTreeMap<StorePath, Output>,
     output: &StorePath,
     checks: &Checks,
@@ -217,9 +216,10 @@ fn check_references(
             None => _ = others.insert(path),
         }
     }
-    let others = store.closure(others)?;
-    size += total_size(store, &others)?;
-    requisites.extend(others);
+    for info in store.closure(&others)? {
+        size += info.nar_size;
+        requisites.insert(info.path);
+    }
     if !checks.requires_itself || !info.references.contains(output) {
         requisites.remove(output);
     }

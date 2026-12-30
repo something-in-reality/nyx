@@ -1,8 +1,8 @@
 //! The Nix language: a parser, a lazy evaluator and the builtin functions.
 //!
 //! An [`Evaluator`] turns expressions into [`Thunk`]s, and a thunk into JSON or the path of a derivation. The behaviour
-//! is that of Nix 2.35. Evaluation writes nothing: the derivations and files that it adds to the store
-//! are in [`Evaluator::objects`].
+//! is that of Nix 2.35. The derivations and files that an evaluation adds to the store are in memory until
+//! [`Evaluator::write`] is called, or until the evaluation reads the output of a derivation that has to be built.
 //!
 //! ```
 //! use eval::{Arena, Evaluator, Settings};
@@ -10,7 +10,7 @@
 //!
 //! let arena = Arena::new();
 //! let settings = Settings { system: "x86_64-linux".into(), ..Settings::default() };
-//! let mut evaluator = Evaluator::new(&arena, settings);
+//! let mut evaluator = Evaluator::new(&arena, settings)?;
 //! let thunk = evaluator.expression("map (x: x * 2) [ 1 2 ]", Path::new("/"))?;
 //! assert_eq!(evaluator.json(thunk)?, "[2,4]");
 //! # Ok::<(), eval::Error>(())
@@ -93,7 +93,6 @@
 //!
 //! - The fetchers and `getFlake` need [`Settings::sources`], which the crate `flake` implements. `fetchMercurial`
 //!   returns an error.
-//! - Import from derivation returns an error.
 //! - Content-addressed and impure derivations return an error.
 //! - In a regular expression, collating symbols with a name such as `[[.hyphen.]]` are an error.
 //! - `trace` prints only the type of a value that is not a string.
@@ -119,12 +118,11 @@ pub use bumpalo::Bump as Arena;
 pub use data::{Data, Sources, Thunk};
 pub use error::{Error, ErrorKind};
 pub use eval::Evaluator;
-pub use files::Object;
 
 use eval::Builder;
 use source::Pos;
-use std::{fmt::Write, path::Path, rc::Rc};
-use store::{Store, StorePath};
+use std::{fmt::Write, path::Path, rc::Rc, sync::Arc};
+use store::{Build, Store, StorePath};
 use symbol::sym;
 use value::{Ref, Value};
 
@@ -135,8 +133,12 @@ pub struct Settings {
     pub system: String,
     /// The entries of `builtins.nixPath`: a prefix of names in `<…>`, and the path that it stands for.
     pub search_path: Vec<(String, String)>,
-    /// The stores whose objects exist for the evaluation, besides those that it makes.
-    pub stores: Vec<Rc<Store>>,
+    /// The store whose objects the evaluation can use, and to which [`Evaluator::write`] adds. It is on this machine,
+    /// as the evaluation reads its files. Without it, only store objects that the evaluation makes exist.
+    pub store: Option<Arc<dyn Store>>,
+    /// What builds a derivation if the evaluation reads its output (import from derivation). Its
+    /// [`Build::store`] is `store` itself. Without it, reading an output that is not valid is an error.
+    pub builder: Option<Arc<dyn Build>>,
     /// Whether the result depends on nothing but the expression: there is no current system, time, environment or
     /// search path, and only store objects that the evaluation makes or fetches can be read.
     pub is_pure: bool,
@@ -209,7 +211,7 @@ impl<'e> Evaluator<'e> {
         })
     }
 
-    /// The path of a derivation, which [`Self::objects`] has with all others that it needs.
+    /// The path of a derivation. It is valid after [`Self::write`].
     ///
     /// # Errors
     ///
@@ -225,9 +227,13 @@ impl<'e> Evaluator<'e> {
         })
     }
 
-    /// The store objects that the evaluation has made so far. None of them is written to the store.
-    pub fn objects(&self) -> impl Iterator<Item = (&StorePath, &Object)> {
-        self.files.objects.iter()
+    /// Adds the derivations and files that the evaluation has made so far to the store, if it has one.
+    ///
+    /// # Errors
+    ///
+    /// If a file that the evaluation copied has changed since, or writing fails.
+    pub fn write(&mut self) -> Result<(), Error> {
+        Ok(self.files.write()?)
     }
 
     /// The message of `error`, with what led to it and the positions.

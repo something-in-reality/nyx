@@ -10,7 +10,10 @@ use bstr::{BString, ByteSlice as _};
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::value::{RawValue, to_raw_value};
-use store::{Algorithm, Derivation, Encoding, Hash, Outputs, STORE_DIR, Store, StorePath};
+use store::{
+    Algorithm, Derivation, Encoding, Hash, LocalStore, Outputs, PathInfo, STORE_DIR, Store as _,
+    StorePath,
+};
 
 use crate::Result;
 use crate::attributes::{Attributes, JSON};
@@ -27,7 +30,7 @@ impl Environment {
     /// The environment of a derivation without placeholders, whose build directory is `top` and
     /// whose builder may read `inputs`.
     pub(crate) fn new(
-        store: &Store,
+        store: &LocalStore,
         derivation: &Derivation,
         attributes: &Attributes<'_>,
         inputs: &BTreeSet<StorePath>,
@@ -69,7 +72,7 @@ impl Environment {
     /// Adds the attributes as variables, or as files if `passAsFile` names them.
     fn add_flat(
         &mut self,
-        store: &Store,
+        store: &LocalStore,
         derivation: &Derivation,
         attributes: &Attributes<'_>,
         inputs: &BTreeSet<StorePath>,
@@ -88,8 +91,7 @@ impl Environment {
         }
         for (name, paths) in graphs(attributes, inputs)? {
             let mut graph = String::new();
-            for path in closure(store, paths)? {
-                let info = store.info(&path)?.ok_or(store::Error::NotValid(path))?;
+            for info in closure(store, paths)?.into_values() {
                 let _ = writeln!(graph, "{}\n\n{}", info.path, info.references.len());
                 for reference in info.references {
                     let _ = writeln!(graph, "{reference}");
@@ -103,7 +105,7 @@ impl Environment {
     /// Adds the files with the structured attributes.
     fn add_structured(
         &mut self,
-        store: &Store,
+        store: &LocalStore,
         derivation: &Derivation,
         attributes: &Attributes<'_>,
         inputs: &BTreeSet<StorePath>,
@@ -123,8 +125,8 @@ impl Environment {
         );
         for (name, paths) in graphs(attributes, inputs)? {
             let graph = closure(store, paths)?
-                .into_iter()
-                .map(|path| Node::new(store, path))
+                .values()
+                .map(|info| Node::new(store, info))
                 .collect::<Result<Vec<_>>>()?;
             texts.insert(name, raw(&graph));
         }
@@ -167,11 +169,11 @@ struct Node {
 }
 
 impl Node {
-    fn new(store: &Store, path: StorePath) -> Result<Self> {
-        let info = store.info(&path)?.ok_or_else(|| store::Error::NotValid(path.clone()))?;
+    fn new(store: &LocalStore, info: &PathInfo) -> Result<Self> {
+        let closure = store.closure(&BTreeSet::from([info.path.clone()]))?;
         Ok(Self {
             ca: info.content_address.map(|address| address.to_string()),
-            closure_size: total_size(store, &store.closure([path])?)?,
+            closure_size: closure.iter().map(|info| info.nar_size).sum(),
             nar_hash: info.nar_hash.to_string(),
             nar_size: info.nar_size,
             path: info.path.to_string(),
@@ -179,15 +181,6 @@ impl Node {
             valid: true,
         })
     }
-}
-
-/// The size of the archives of `paths`.
-pub(crate) fn total_size(store: &Store, paths: &BTreeSet<StorePath>) -> Result<u64> {
-    let mut size = 0;
-    for path in paths {
-        size += store.info(path)?.map_or(0, |info| info.nar_size);
-    }
-    Ok(size)
 }
 
 /// The graphs of `exportReferencesGraph`, which are about `inputs`.
@@ -209,18 +202,14 @@ fn graphs(
 }
 
 /// The closure of `paths`, and that of the valid outputs of the derivations in it.
-fn closure(store: &Store, paths: Vec<StorePath>) -> Result<BTreeSet<StorePath>> {
-    let mut closure = store.closure(paths)?;
-    let mut outputs = Vec::new();
-    for path in closure.iter().filter(|path| path.derivation_name().is_some()) {
-        for output in store.derivation(path)?.output_paths()?.into_values() {
-            if store.is_valid(&output)? {
-                outputs.push(output);
-            }
-        }
+fn closure(store: &LocalStore, paths: Vec<StorePath>) -> Result<BTreeMap<StorePath, PathInfo>> {
+    let mut closure = store.closure(&paths.into_iter().collect())?;
+    let mut outputs = BTreeSet::new();
+    for info in closure.iter().filter(|info| info.path.derivation_name().is_some()) {
+        outputs.extend(store.derivation(&info.path)?.output_paths()?.into_values());
     }
-    closure.extend(store.closure(outputs)?);
-    Ok(closure)
+    closure.extend(store.closure(&store.valid(&outputs)?)?);
+    Ok(closure.into_iter().map(|info| (info.path.clone(), info)).collect())
 }
 
 /// Declares the variable `name` of Bash, if there can be one with this name and value.

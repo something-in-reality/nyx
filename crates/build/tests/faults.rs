@@ -8,24 +8,28 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
 use std::process::Command;
 use std::slice;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use build::{Builder, Error};
-use common::{RESULT, Root, add_derivation, all_outputs, build_command, options};
+use build::Error;
+use common::{RESULT, Root, add_derivation, build_command, options, outputs_of, silent_builder};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use rustix::process::{Pid, Signal, kill_process};
-use store::{Algorithm, ContentAddress, Hash, Method, Outputs, Store, StorePath, nar};
+use store::{
+    Algorithm, Build as _, ContentAddress, Hash, LocalStore, Method, Outputs, Store as _,
+    StorePath, nar,
+};
 
 /// Adds a derivation whose builder is a script of the shell.
-fn add_script(store: &Store, script: &str, inputs: BTreeSet<StorePath>) -> StorePath {
+fn add_script(store: &LocalStore, script: &str, inputs: BTreeSet<StorePath>) -> StorePath {
     add_derivation(store, "/bin/sh", &["-c", script], &[], inputs)
 }
 
@@ -55,7 +59,7 @@ fn check(root: &Path) {
         assert!(Instant::now() < end, "processes remain");
         thread::sleep(Duration::from_millis(10));
     }
-    let store = Store::open(root).unwrap();
+    let store = LocalStore::open(root).unwrap();
     for path in store.paths().unwrap() {
         let info = store.info(&path).unwrap().unwrap();
         assert_eq!(nar::hash(&store.real_path(&path)).unwrap(), (info.nar_hash, info.nar_size));
@@ -65,7 +69,7 @@ fn check(root: &Path) {
     }
 }
 
-fn outputs(store: &Store, path: &StorePath) -> Vec<StorePath> {
+fn outputs(store: &LocalStore, path: &StorePath) -> Vec<StorePath> {
     store.derivation(path).unwrap().output_paths().unwrap().into_values().collect()
 }
 
@@ -81,7 +85,7 @@ enum Victim {
 #[ignore = "runs builders"]
 fn killed() {
     let root = Root::new();
-    let store = Store::open(root.path()).unwrap();
+    let store = LocalStore::open(root.path()).unwrap();
     // It shows the processes of the builder. Reading from the terminal never ends.
     let marker = format!("marker-{}", std::process::id());
     let script = format!(
@@ -133,7 +137,7 @@ fn killed() {
 }
 
 /// Derivations of which each needs the one before.
-fn chain(store: &Store, length: usize, script: &str) -> Vec<StorePath> {
+fn chain(store: &LocalStore, length: usize, script: &str) -> Vec<StorePath> {
     let mut paths: Vec<StorePath> = Vec::new();
     for number in 0..length {
         let inputs = paths.last().cloned().into_iter().collect();
@@ -149,7 +153,7 @@ fn killed_at_random_times() {
     println!("SEED={seed}");
     let mut random = StdRng::seed_from_u64(seed);
     let root = Root::new();
-    let store = Store::open(root.path()).unwrap();
+    let store = LocalStore::open(root.path()).unwrap();
     let script = format!("for i in {}; do echo $i $out; done > $out", "x ".repeat(3000));
     let paths = chain(&store, 150, &script);
     let last = &paths[paths.len() - 1..];
@@ -176,7 +180,7 @@ fn killed_at_random_times() {
 #[ignore = "runs builders"]
 fn several_processes() {
     let root = Root::new();
-    let store = Store::open(root.path()).unwrap();
+    let store = LocalStore::open(root.path()).unwrap();
     let paths = chain(&store, 20, "echo started; echo > $out");
     let processes: Vec<_> = (0..5)
         .map(|_| build_command(root.path(), &paths[paths.len() - 1..], false).spawn().unwrap())
@@ -210,7 +214,7 @@ fn build_after(script: &str, root: &Path, paths: &[StorePath]) -> String {
 }
 
 /// Adds a derivation like that at `path`, whose output is fixed.
-fn fix_output(store: &Store, path: &StorePath, contents: &str) -> StorePath {
+fn fix_output(store: &LocalStore, path: &StorePath, contents: &str) -> StorePath {
     let mut derivation = store.derivation(path).unwrap();
     let hash = Hash::of(Algorithm::Sha256, contents.as_bytes());
     derivation.outputs = Outputs::Fixed(ContentAddress { method: Method::Flat, hash });
@@ -223,7 +227,7 @@ fn fix_output(store: &Store, path: &StorePath, contents: &str) -> StorePath {
 #[ignore = "runs builders"]
 fn store_that_cannot_be_written() {
     let root = Root::new();
-    let store = Store::open(root.path()).unwrap();
+    let store = LocalStore::open(root.path()).unwrap();
     let small = add_script(&store, "echo > $out", BTreeSet::new());
     let filling = "while echo 123456789012345678901234567890; do :; done";
     let filling = add_script(&store, &format!("{filling} > $out; exit 1"), BTreeSet::new());
@@ -249,17 +253,17 @@ fn store_that_cannot_be_written() {
 #[ignore = "runs builders"]
 fn second_build() {
     let root = Root::new();
-    let store = Store::open(root.path()).unwrap();
+    let store = Arc::new(LocalStore::open(root.path()).unwrap());
     let equal = add_script(&store, "echo > $out", BTreeSet::new());
     let different = add_script(&store, "read x < /proc/uptime; echo $x > $out", BTreeSet::new());
     for path in [&equal, &different] {
-        let builder = Builder::new(&store, options());
-        assert!(builder.check(path, |_, _| {}).is_err());
-        builder.realise(&BTreeMap::from([(path.clone(), all_outputs())]), |_, _| {}).unwrap();
+        let builder = silent_builder(&store, options());
+        assert!(builder.check(path).is_err());
+        builder.realise(&outputs_of(&store, path)).unwrap();
     }
-    let builder = Builder::new(&store, options());
-    builder.check(&equal, |_, _| {}).unwrap();
-    let error = builder.check(&different, |_, _| {}).unwrap_err();
+    let builder = silent_builder(&store, options());
+    builder.check(&equal).unwrap();
+    let error = builder.check(&different).unwrap_err();
     let Error::NotReproducible(paths) = error else { panic!("{error}") };
     assert_eq!(Vec::from_iter(paths), outputs(&store, &different));
     check(root.path());

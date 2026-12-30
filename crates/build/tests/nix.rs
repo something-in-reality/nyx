@@ -17,18 +17,24 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Instant;
 
 use build::Builder;
 use bzip2::read::BzDecoder;
-use common::{RESULT, Root, add_derivation, all_outputs, build_command, cache, options, shell};
+use common::{
+    RESULT, Root, add_derivation, build_command, cache, options, outputs_of, shell, silent_builder,
+};
 use liblzma::read::XzEncoder;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom as _;
 use rand::{RngExt as _, SeedableRng as _};
-use store::{Algorithm, ContentAddress, Derivation, Hash, Method, Outputs, Store, StorePath, nar};
+use store::{
+    Algorithm, Build as _, ContentAddress, Derivation, Event, Hash, LocalStore, Method, Outputs,
+    Store as _, StorePath, nar,
+};
 
 /// The derivations of `tests/derivations.nix` that cannot be built.
 const FAILING: &[&str] = &[
@@ -95,7 +101,7 @@ fn instantiate(root: &Path, file: &str) -> BTreeMap<String, StorePath> {
 /// What there is to compare after building a derivation: its log, and what the store knows about
 /// each of its outputs.
 fn result(root: &Path, path: &StorePath) -> Vec<String> {
-    let store = Store::open(root).unwrap();
+    let store = LocalStore::open(root).unwrap();
     let mut results = vec![log(root, path)];
     for output in store.derivation(path).unwrap().output_paths().unwrap().into_values() {
         let info = store.info(&output).unwrap();
@@ -145,7 +151,7 @@ fn compare_derivations(is_root: bool) -> BTreeSet<String> {
     let results: Vec<_> = output.lines().filter_map(|line| line.strip_prefix(RESULT)).collect();
     assert_eq!(results.len(), paths.len(), "{output}");
 
-    let store = Store::open(theirs.path()).unwrap();
+    let store = LocalStore::open(theirs.path()).unwrap();
     let mut different = BTreeSet::new();
     for (((name, path), actual), messages) in paths.iter().zip(results).zip(messages) {
         println!("{name}: {actual}");
@@ -196,20 +202,16 @@ fn packages() {
     let next = AtomicUsize::new(0);
     let failures = AtomicUsize::new(0);
     let build = || {
-        let store = Store::open(root.path()).unwrap();
+        let store = Arc::new(LocalStore::open(root.path()).unwrap());
         let mut options = options();
         options.caches.push(cache());
-        let builder = Builder::new(&store, options);
+        let refuse = |event: Event<'_>| assert!(!matches!(event, Event::Building(_)), "{event:?}");
+        let copier = Builder::new(store.clone(), options.clone(), Box::new(refuse));
+        let builder = silent_builder(&store, options);
         while let Some((name, path)) = packages.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let outputs = store.derivation(path).unwrap();
-            let names = outputs.output_paths().unwrap().into_keys().map(str::to_owned).collect();
-            builder
-                .realise(&BTreeMap::from([(path.clone(), names)]), |path, _| {
-                    panic!("{path} is built")
-                })
-                .unwrap();
+            copier.realise(&outputs_of(&store, path)).unwrap();
             let start = Instant::now();
-            let result = builder.check(path, |_, _| {});
+            let result = builder.check(path);
             println!("{name}: {result:?}, {:?}", start.elapsed());
             if result.is_err() {
                 failures.fetch_add(1, Ordering::Relaxed);
@@ -264,7 +266,7 @@ fn environments() {
     let mut different = 0;
     let count = 200;
     for case in 0..count {
-        let stores = [&theirs, &ours].map(|root| Store::open(root.path()).unwrap());
+        let stores = [&theirs, &ours].map(|root| Arc::new(LocalStore::open(root.path()).unwrap()));
         let mut packages = Vec::new();
         let mut list = Vec::new();
         for _ in 0..random.random_range(1..5) {
@@ -272,8 +274,8 @@ fn environments() {
             let source = directory.path().join("package");
             fill(random, &source, &packages, 0);
             for store in &stores {
-                let all = |_: &Path, _| Ok::<_, store::Error>(true);
-                packages.push(store.add_files("package", &source, Method::Nar, all).unwrap());
+                let all = |_: &Path| true;
+                packages.push(store.add_files("package", &source, Method::Nar, &all).unwrap());
             }
             packages.dedup();
         }
@@ -288,8 +290,7 @@ fn environments() {
             add_derivation(store, "builtin:buildenv", &[], &environment, inputs.clone())
         });
         let (_, messages) = nix(theirs.path(), &["nix-store", "--realise", &path.to_string()]);
-        let wanted = BTreeMap::from([(path.clone(), all_outputs())]);
-        let result = Builder::new(&stores[1], options()).realise(&wanted, |_, _| {});
+        let result = silent_builder(&stores[1], options()).realise(&outputs_of(&stores[1], &path));
         let output = stores[0].derivation(&path).unwrap().output_paths().unwrap()["out"].clone();
         let infos = stores.each_ref().map(|store| store.info(&output).unwrap());
         failures += usize::from(infos[0].is_none());
@@ -401,13 +402,12 @@ fn downloads() {
             derivation.environment.insert(attribute.into(), "1".into());
         }
         let [(their_store, path), (our_store, _)] = [&theirs, &ours].map(|root| {
-            let store = Store::open(root.path()).unwrap();
+            let store = Arc::new(LocalStore::open(root.path()).unwrap());
             let path = store.add_derivation(&derivation).unwrap();
             (store, path)
         });
         let (_, messages) = nix(theirs.path(), &["nix-store", "--realise", &path.to_string()]);
-        let wanted = BTreeMap::from([(path.clone(), all_outputs())]);
-        let result = Builder::new(&our_store, options()).realise(&wanted, |_, _| {});
+        let result = silent_builder(&our_store, options()).realise(&outputs_of(&our_store, &path));
         println!("{name}: {result:?} {}", log(ours.path(), &path));
         let expected = their_store.info(&output).unwrap();
         assert_eq!(expected.is_some(), is_built, "{messages}");

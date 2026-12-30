@@ -1,7 +1,9 @@
 //! Hashes and their text encodings.
 
 use std::fmt;
+use std::fs::File;
 use std::io;
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::LazyLock;
 
@@ -9,6 +11,7 @@ use data_encoding::{BASE64, BASE64_NOPAD, BitOrder, HEXLOWER, HEXLOWER_PERMISSIV
 use sha2::Digest as _;
 use sha2::digest::DynDigest;
 
+use crate::error::IoContext as _;
 use crate::{Error, Result};
 
 /// The base-32 of Nix is the reversed least-significant-bit-first base-32 with this alphabet.
@@ -114,6 +117,20 @@ impl Hash {
         let mut hasher = Hasher::new(algorithm);
         hasher.update(data.as_ref());
         hasher.finish()
+    }
+
+    /// Hashes the contents of a regular file.
+    ///
+    /// # Errors
+    ///
+    /// If `path` is not a regular file, or reading fails.
+    pub fn of_file(algorithm: Algorithm, path: &Path) -> Result<Self> {
+        if !path.symlink_metadata().at(path)?.is_file() {
+            return Err(Error::FileType(path.to_owned()));
+        }
+        let mut hasher = Hasher::new(algorithm);
+        io::copy(&mut File::open(path).at(path)?, &mut hasher).at(path)?;
+        Ok(hasher.finish())
     }
 
     /// The hash with the given bytes, or `None` if their number is not that of `algorithm`.

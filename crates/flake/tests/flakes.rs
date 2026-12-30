@@ -2,8 +2,10 @@
 
 use eval::{Arena, Evaluator, Settings};
 use flake::{Flakes, LockOptions, Reference};
-use std::{collections::BTreeSet, error::Error, fs, path::Path, process::Command, rc::Rc};
-use store::Store;
+use std::{
+    collections::BTreeSet, error::Error, fs, path::Path, process::Command, rc::Rc, sync::Arc,
+};
+use store::LocalStore;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -14,17 +16,17 @@ fn get(
     attributes: &[&str],
 ) -> Result<(String, Vec<String>)> {
     let directory = tempfile::tempdir()?;
-    let store = Rc::new(Store::open(directory.path().join("store"))?);
+    let store = Arc::new(LocalStore::open(directory.path().join("store"))?);
     let cache = directory.path().join("cache");
-    let flakes = Rc::new(Flakes::new(store.clone(), Vec::new(), cache));
+    let flakes = Rc::new(Flakes::new(store.clone(), cache)?);
     let settings = Settings {
         is_pure: true,
-        stores: vec![store],
+        store: Some(store),
         sources: Some(flakes.clone()),
         ..Settings::default()
     };
     let arena = Arena::new();
-    let mut evaluator = Evaluator::new(&arena, settings);
+    let mut evaluator = Evaluator::new(&arena, settings)?;
     let reference = Reference::parse(reference)?;
     let flake = flakes.get(&mut evaluator, &reference, options)?;
     let json = |name: &&str| {

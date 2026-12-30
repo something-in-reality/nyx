@@ -67,11 +67,14 @@ pub(crate) struct Builder<'e> {
 
 impl<'e> Evaluator<'e> {
     /// An evaluator whose values live in `arena`.
-    #[must_use]
-    pub fn new(arena: &'e Bump, settings: Settings) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// If the settings contradict each other; see [`Settings`].
+    pub fn new(arena: &'e Bump, settings: Settings) -> Result<Self> {
         let mut evaluator = Self {
             arena,
-            files: Files::new(&settings),
+            files: Files::new(&settings)?,
             settings,
             symbols: Symbols::new(arena),
             contexts: Contexts::new(arena),
@@ -84,7 +87,7 @@ impl<'e> Evaluator<'e> {
             depth: 0,
         };
         builtins::define(&mut evaluator);
-        evaluator
+        Ok(evaluator)
     }
 
     pub(crate) fn slot(&self, value: Value<'e>) -> Ref<'e> {

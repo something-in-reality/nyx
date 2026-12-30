@@ -96,7 +96,7 @@ impl Flake {
     ) -> Result<Self> {
         let source = fetcher.fetch(&location.source)?;
         let location = location.normalize()?;
-        let directory = source.files.join(&location.directory);
+        let directory = fetcher.files(&source).join(&location.directory);
         if !directory.join("flake.nix").is_file() {
             return Err(Error::Flake(format!(
                 "'{}' has no file '{}'",
@@ -134,7 +134,7 @@ impl<'e> Reader<'_, 'e> {
     }
 
     fn read(mut self) -> Result<BTreeMap<String, Input>> {
-        self.evaluator.source(&self.source.path, &self.source.files);
+        self.evaluator.source(&self.source.path);
         let flake = self.evaluator.file(&self.directory().join("flake.nix"))?;
         let mut inputs = BTreeMap::new();
         let mut parameters = None;

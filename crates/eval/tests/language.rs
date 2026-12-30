@@ -16,7 +16,7 @@ fn cases_have_the_results_of_nix() {
         };
         let arena = Arena::new();
         let settings = Settings { system: "x86_64-linux".into(), ..Settings::default() };
-        let mut evaluator = Evaluator::new(&arena, settings);
+        let mut evaluator = Evaluator::new(&arena, settings).unwrap();
         let result =
             evaluator.expression(&expression, &directory).and_then(|thunk| evaluator.json(thunk));
         let result = result.unwrap_or_else(|_| "error".into());
