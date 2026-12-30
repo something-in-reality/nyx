@@ -20,10 +20,11 @@ use std::process::{Child, Command};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
+use anstream::adapter::strip_str;
 use futures_util::{StreamExt as _, stream};
 use harmonia_protocol::daemon::wire::SizedStream;
 use harmonia_protocol::daemon::wire::types2::BuildMode;
-use harmonia_protocol::daemon::{AddToStoreItem, ResultLog};
+use harmonia_protocol::daemon::{AddToStoreItem, ProtocolVersion, ResultLog};
 use harmonia_protocol::log::{ActivityType, Field, LogMessage, ResultType};
 use harmonia_store_remote::{
     DaemonClient, DaemonError, DaemonErrorKind, DaemonResult, DaemonStore as _,
@@ -50,6 +51,8 @@ enum Error {
     Remote(String),
     #[error("cannot talk to the Nix daemon: {0}")]
     Connection(#[source] DaemonError),
+    #[error("the Nix daemon has the protocol {0}, and 1.37 is needed, which Nix has since 2.20")]
+    Version(ProtocolVersion),
     #[error("the connection to the Nix daemon is closed because of an earlier error")]
     Closed,
     #[error("cannot start {program}: {source}")]
@@ -190,7 +193,7 @@ impl Daemon {
         while let Some(message) = operation.next().await {
             match message {
                 LogMessage::Message(message) => {
-                    (self.log)(Event::Message(&String::from_utf8_lossy(&message.text)));
+                    (self.log)(Event::Message(&plain(&String::from_utf8_lossy(&message.text))));
                 }
                 LogMessage::StartActivity(activity) => {
                     let Some(Field::String(path)) = activity.fields.first() else { continue };
@@ -237,9 +240,15 @@ fn is_remote(error: &DaemonError) -> bool {
     matches!(error.kind(), DaemonErrorKind::Remote(_))
 }
 
+/// The text without the colours that the daemon gives it.
+fn plain(text: &str) -> String {
+    strip_str(text).to_string()
+}
+
 fn convert_error(error: DaemonError) -> Error {
     match error.kind() {
-        DaemonErrorKind::Remote(remote) => Error::Remote(remote.to_string()),
+        DaemonErrorKind::UnsupportedVersion(version) => Error::Version(*version),
+        DaemonErrorKind::Remote(remote) => Error::Remote(plain(&remote.to_string())),
         _ => Error::Connection(error),
     }
 }

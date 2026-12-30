@@ -102,6 +102,7 @@ fn build_elsewhere(root: &Path, remote: &Daemon, events: &Mutex<Vec<String>>) {
     let (failing, _) = add_derivation(remote, "echo reason; exit 3");
     let error = remote.realise(&output(&failing)).unwrap_err().to_string();
     assert!(error.contains("exit code 3") && error.contains("reason"), "{error}");
+    assert!(!error.contains('\x1b'), "{error:?}");
     assert!(remote.is_valid(&failing).unwrap());
 }
 
