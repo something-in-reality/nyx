@@ -55,10 +55,7 @@ pub(crate) fn evaluate<T>(
     options: &EvaluationOptions,
     evaluate: impl FnOnce(&mut Evaluation<'_>) -> Result<T>,
 ) -> Result<T> {
-    let cache = env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
-    let cache = cache.filter(|path| path.is_absolute());
-    let cache = cache.or_else(|| Some(env::home_dir()?.join(".cache")));
-    let cache = cache.context("there is no home directory")?.join("nix/flakes");
+    let cache = flake::cache_directory().context("there is no home directory")?;
     let flakes = Flakes::new(opened.store.clone(), cache);
     let flakes = Rc::new(flakes.context("use `--eval-store auto`")?);
     let system = format!("{}-{}", consts::ARCH, consts::OS.replace("macos", "darwin"));
@@ -110,25 +107,18 @@ impl<'e> Evaluation<'e> {
     fn lock(&mut self, reference: &str, options: &LockOptions) -> Result<LockedFlake<'e>> {
         let reference = Reference::resolve(reference, &self.directory)?;
         let flake = self.flakes.get(&mut self.evaluator, &reference, options)?;
+        if self.writes_lock {
+            if let Some(change) = flake.write_lock(&reference)? {
+                eprintln!("warning: {change}");
+            }
+            return Ok(flake);
+        }
         let previous = flake.previous.clone().unwrap_or_default();
-        if flake.lock.to_string() == previous.to_string() {
-            return Ok(flake);
-        }
-        let changes = flake.lock.changes(&previous);
-        let changes = changes.trim_end();
-        if !self.writes_lock {
+        if flake.lock.to_string() != previous.to_string() {
+            let changes = flake.lock.changes(&previous);
+            let changes = changes.trim_end();
             eprintln!("warning: not writing modified lock file of flake '{reference}':\n{changes}");
-            return Ok(flake);
         }
-        if let Some(input) = flake.lock.uncommitted() {
-            eprintln!(
-                "warning: not writing lock file of flake '{reference}' because the input '{input}' has uncommitted changes"
-            );
-            return Ok(flake);
-        }
-        let path = reference.write_lock(&flake.lock)?;
-        let verb = if flake.previous.is_some() { "updating" } else { "creating" };
-        eprintln!("warning: {verb} lock file \"{}\":\n{changes}", path.display());
         Ok(flake)
     }
 

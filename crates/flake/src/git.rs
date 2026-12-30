@@ -221,11 +221,13 @@ pub(crate) fn track(directory: &Path, file: &Path) -> Result<()> {
 
 /// Fetches a source. Returns what is known about it, and where its files are.
 ///
-/// The files of a commit are written to the empty `directory`. Repositories of other machines are kept in `cache`.
+/// The files of a commit are written to the empty `directory`. Repositories of other machines are kept in `cache`, and
+/// `ssh` is the command that connects to them.
 pub(crate) fn fetch(
     reference: &Reference,
     cache: &Path,
     directory: &Path,
+    ssh: Option<&str>,
 ) -> Result<(Reference, Files)> {
     for name in ["lfs", "verifyCommit"] {
         if reference.flag(name) {
@@ -257,12 +259,14 @@ pub(crate) fn fetch(
             fs::create_dir_all(&repository.0).at(&repository.0)?;
             repository.run(["init", "--quiet", "--bare"])?;
         }
+        let remote = Remote { url: &url, ssh };
         let needs_branch = branch.is_none() && rev.is_none();
-        let branch = if needs_branch { default_branch(&url)? } else { branch.map(str::to_owned) };
+        let branch =
+            if needs_branch { remote.default_branch()? } else { branch.map(str::to_owned) };
         if needs_branch && let Some(branch) = &branch {
             locked.set("ref", branch.as_str().into());
         }
-        fetch_commit(&repository, &url, branch.as_deref(), rev, is_shallow)?
+        remote.fetch(&repository, branch.as_deref(), rev, is_shallow)?
     };
     if branch.is_none() && local.is_some() {
         repository.set_branch(&mut locked);
@@ -279,85 +283,100 @@ pub(crate) fn fetch(
     Ok((locked, Files::Directory))
 }
 
-/// The branches and tags with the given names in a repository of another machine, each with its object.
-fn list_remote(url: &str, names: &[&str]) -> Result<Vec<(String, String)>> {
-    let mut git = Command::new("git");
-    let output = Repository::output(git.args(["ls-remote", "--symref", "--", url]).args(names))?;
-    let lines = String::from_utf8_lossy(&output);
-    let lines = lines.lines().filter_map(|line| line.split_once('\t'));
-    Ok(lines.map(|(object, name)| (name.to_owned(), object.to_owned())).collect())
+/// A repository of another machine.
+pub(crate) struct Remote<'a> {
+    pub(crate) url: &'a str,
+    /// The command in place of `ssh`.
+    pub(crate) ssh: Option<&'a str>,
 }
 
-/// The branch that a repository of another machine has checked out.
-fn default_branch(url: &str) -> Result<Option<String>> {
-    let list = list_remote(url, &["HEAD"])?;
-    Ok(list.iter().find_map(|(_, object)| Some(object.strip_prefix("ref: ")?.to_owned())))
-}
-
-/// The hash of the commit of a branch or tag in a repository of another machine.
-pub(crate) fn find_commit(url: &str, name: Option<&str>) -> Result<String> {
-    let name = name.unwrap_or("HEAD");
-    // `^{}` is the commit of a tag with a message.
-    let names = [
-        name.to_owned(),
-        format!("refs/heads/{name}"),
-        format!("refs/tags/{name}^{{}}"),
-        format!("refs/tags/{name}"),
-    ];
-    let list = list_remote(url, &names.each_ref().map(String::as_str))?;
-    let mut commits = names.iter().filter_map(|name| {
-        list.iter().find(|(found, object)| found == name && !object.starts_with("ref: "))
-    });
-    let commit = commits.next().map(|(_, object)| object.clone());
-    commit.ok_or_else(|| Error::Git(format!("'{url}' has no branch or tag '{name}'")))
-}
-
-/// Copies a commit and what it needs to `repository`, and returns its hash.
-fn fetch_commit(
-    repository: &Repository,
-    url: &str,
-    branch: Option<&str>,
-    rev: Option<&str>,
-    is_shallow: bool,
-) -> Result<String> {
-    // A name is that of a branch if it does not say otherwise.
-    let branch = branch.map(|name| {
-        if name == "HEAD" || name.starts_with("refs/") {
-            name.to_owned()
-        } else {
-            format!("refs/heads/{name}")
-        }
-    });
-    let is_complete = |rev: &str| {
-        repository.has_commit(rev) && (is_shallow || !repository.0.join("shallow").exists())
-    };
-    if let Some(rev) = rev
-        && is_complete(rev)
-    {
-        return Ok(rev.to_ascii_lowercase());
+impl Remote<'_> {
+    /// The output of a command that connects to the machine.
+    fn output(&self, command: &mut Command) -> Result<Vec<u8>> {
+        Repository::output(command.envs(self.ssh.map(|ssh| ("GIT_SSH_COMMAND", ssh))))
     }
-    let fetch = |name: &str| {
-        let mut arguments = vec!["fetch", "--quiet", "--no-tags", "--force"];
-        if is_shallow {
-            arguments.push("--depth=1");
-        } else if repository.0.join("shallow").exists() {
-            arguments.push("--unshallow");
-        }
-        arguments.extend(["--", url, name]);
-        repository.run(arguments)
-    };
-    if let Some(rev) = rev {
-        // Some servers give only the ends of branches and tags.
-        if fetch(rev).is_err() {
-            fetch(branch.as_deref().unwrap_or("refs/*:refs/*"))?;
-        }
-        if !repository.has_commit(rev) {
-            return Err(Error::Git(format!("'{url}' has no commit {rev}")));
-        }
-        return Ok(rev.to_ascii_lowercase());
+
+    /// The branches and tags with the given names, each with its object.
+    fn list(&self, names: &[&str]) -> Result<Vec<(String, String)>> {
+        let mut git = Command::new("git");
+        git.args(["ls-remote", "--symref", "--", self.url]).args(names);
+        let output = self.output(&mut git)?;
+        let lines = String::from_utf8_lossy(&output);
+        let lines = lines.lines().filter_map(|line| line.split_once('\t'));
+        Ok(lines.map(|(object, name)| (name.to_owned(), object.to_owned())).collect())
     }
-    fetch(branch.as_deref().unwrap_or("HEAD"))?;
-    repository.line(&["rev-parse", "FETCH_HEAD^{commit}"])
+
+    /// The branch that is checked out.
+    fn default_branch(&self) -> Result<Option<String>> {
+        let list = self.list(&["HEAD"])?;
+        Ok(list.iter().find_map(|(_, object)| Some(object.strip_prefix("ref: ")?.to_owned())))
+    }
+
+    /// The hash of the commit of a branch or tag.
+    pub(crate) fn find_commit(&self, name: Option<&str>) -> Result<String> {
+        let name = name.unwrap_or("HEAD");
+        // `^{}` is the commit of a tag with a message.
+        let names = [
+            name.to_owned(),
+            format!("refs/heads/{name}"),
+            format!("refs/tags/{name}^{{}}"),
+            format!("refs/tags/{name}"),
+        ];
+        let list = self.list(&names.each_ref().map(String::as_str))?;
+        let mut commits = names.iter().filter_map(|name| {
+            list.iter().find(|(found, object)| found == name && !object.starts_with("ref: "))
+        });
+        let commit = commits.next().map(|(_, object)| object.clone());
+        commit.ok_or_else(|| Error::Git(format!("'{}' has no branch or tag '{name}'", self.url)))
+    }
+
+    /// Copies a commit and what it needs to `repository`, and returns its hash.
+    fn fetch(
+        &self,
+        repository: &Repository,
+        branch: Option<&str>,
+        rev: Option<&str>,
+        is_shallow: bool,
+    ) -> Result<String> {
+        // A name is that of a branch if it does not say otherwise.
+        let branch = branch.map(|name| {
+            if name == "HEAD" || name.starts_with("refs/") {
+                name.to_owned()
+            } else {
+                format!("refs/heads/{name}")
+            }
+        });
+        let is_complete = |rev: &str| {
+            repository.has_commit(rev) && (is_shallow || !repository.0.join("shallow").exists())
+        };
+        if let Some(rev) = rev
+            && is_complete(rev)
+        {
+            return Ok(rev.to_ascii_lowercase());
+        }
+        let fetch = |name: &str| {
+            let mut arguments = vec!["fetch", "--quiet", "--no-tags", "--force"];
+            if is_shallow {
+                arguments.push("--depth=1");
+            } else if repository.0.join("shallow").exists() {
+                arguments.push("--unshallow");
+            }
+            arguments.extend(["--", self.url, name]);
+            self.output(repository.command().args(arguments))
+        };
+        if let Some(rev) = rev {
+            // Some servers give only the ends of branches and tags.
+            if fetch(rev).is_err() {
+                fetch(branch.as_deref().unwrap_or("refs/*:refs/*"))?;
+            }
+            if !repository.has_commit(rev) {
+                return Err(Error::Git(format!("'{}' has no commit {rev}", self.url)));
+            }
+            return Ok(rev.to_ascii_lowercase());
+        }
+        fetch(branch.as_deref().unwrap_or("HEAD"))?;
+        repository.line(&["rev-parse", "FETCH_HEAD^{commit}"])
+    }
 }
 
 /// The files of a working tree. It has a commit if no file differs from it.

@@ -16,7 +16,7 @@ use crate::{
     Attribute, Error, Reference, Result,
     archive::unpack,
     error::IoContext as _,
-    git::{self, Files},
+    git::{self, Files, Remote},
     http::Client,
 };
 
@@ -29,6 +29,8 @@ pub(crate) struct Fetcher {
     /// Where git repositories and unpacked archives are.
     cache: PathBuf,
     client: Client,
+    /// The command with which `git` connects to other machines, in place of `ssh`.
+    pub(crate) ssh: Option<String>,
     /// What was fetched, so that a source stays the same.
     fetched: RefCell<BTreeMap<Reference, Source>>,
 }
@@ -44,7 +46,14 @@ pub(crate) struct Source {
 impl Fetcher {
     pub(crate) fn new(store: Arc<dyn Store>, cache: PathBuf) -> Result<Self> {
         let directory = store.directory().ok_or(Error::RemoteStore)?.to_owned();
-        Ok(Self { store, directory, cache, client: Client::new(), fetched: RefCell::default() })
+        Ok(Self {
+            store,
+            directory,
+            cache,
+            client: Client::new(),
+            ssh: None,
+            fetched: RefCell::default(),
+        })
     }
 
     /// Where the files of a source are.
@@ -92,8 +101,12 @@ impl Fetcher {
             "path" => self.fetch_path(reference, name),
             "git" => {
                 let temporary = self.temporary()?;
-                let (locked, files) =
-                    git::fetch(reference, &self.cache.join("git"), temporary.path())?;
+                let (locked, files) = git::fetch(
+                    reference,
+                    &self.cache.join("git"),
+                    temporary.path(),
+                    self.ssh.as_deref(),
+                )?;
                 match files {
                     Files::Directory => self.add(name, temporary.path(), None, locked),
                     Files::WorkingTree(root, files) => self.add(name, &root, Some(&files), locked),
@@ -105,7 +118,9 @@ impl Fetcher {
                 let repository = format!("https://{host}/{}/{}", text("owner"), text("repo"));
                 let rev = match reference.text("rev") {
                     Some(rev) => rev.to_ascii_lowercase(),
-                    None => git::find_commit(&repository, reference.text("ref"))?,
+                    None => {
+                        Remote { url: &repository, ssh: None }.find_commit(reference.text("ref"))?
+                    }
                 };
                 let mut locked = reference.clone();
                 locked.0.remove("ref");

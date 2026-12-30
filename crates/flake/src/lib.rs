@@ -86,7 +86,7 @@ pub use lock::{InputPath, LockFile};
 pub use reference::{Attribute, Reference};
 pub use update::LockOptions;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{env, path::PathBuf, sync::Arc};
 
 use eval::{Data, Evaluator, Thunk};
 use store::Store;
@@ -110,10 +110,42 @@ pub struct LockedFlake<'e> {
     pub locked: Reference,
     /// The locked inputs.
     pub lock: LockFile,
-    /// The file `flake.lock` in the source, if there is one. [`Reference::write_lock`] replaces it.
+    /// The file `flake.lock` in the source, if there is one. [`Self::write_lock`] replaces it.
     pub previous: Option<LockFile>,
     /// What `getFlake` returns.
     pub outputs: Thunk<'e>,
+}
+
+impl LockedFlake<'_> {
+    /// Writes the lock file of the flake at `reference` if it differs from the one in the source, and returns what has
+    /// changed. A lock file with an input that has uncommitted changes is not written.
+    ///
+    /// # Errors
+    ///
+    /// If writing fails as in [`Reference::write_lock`].
+    pub fn write_lock(&self, reference: &Reference) -> Result<Option<String>> {
+        let previous = self.previous.clone().unwrap_or_default();
+        if self.lock.to_string() == previous.to_string() {
+            return Ok(None);
+        }
+        if let Some(input) = self.lock.uncommitted() {
+            return Ok(Some(format!(
+                "not writing lock file of flake '{reference}' because the input '{input}' has uncommitted changes"
+            )));
+        }
+        let path = reference.write_lock(&self.lock)?;
+        let verb = if self.previous.is_some() { "updating" } else { "creating" };
+        let changes = self.lock.changes(&previous);
+        Ok(Some(format!("{verb} lock file \"{}\":\n{}", path.display(), changes.trim_end())))
+    }
+}
+
+/// The directory in which the programs of this user keep what [`Flakes`] fetch, unless the user has no home directory.
+#[must_use]
+pub fn cache_directory() -> Option<PathBuf> {
+    let cache = env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
+    let cache = cache.or_else(|| Some(env::home_dir()?.join(".cache")));
+    Some(cache?.join("nix/flakes"))
 }
 
 impl Flakes {
@@ -124,6 +156,13 @@ impl Flakes {
     /// If the store is on another machine.
     pub fn new(store: Arc<dyn Store>, cache: PathBuf) -> Result<Self> {
         Ok(Self { fetcher: Fetcher::new(store, cache)? })
+    }
+
+    /// Lets `git` connect to other machines with `command` in place of `ssh`. A shell runs the command.
+    #[must_use]
+    pub fn with_ssh(mut self, command: &str) -> Self {
+        self.fetcher.ssh = Some(command.to_owned());
+        self
     }
 
     /// Fetches a flake and the inputs that its lock file does not have. No lock file is written.
