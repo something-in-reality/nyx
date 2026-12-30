@@ -25,7 +25,7 @@ pub(crate) fn open(path: &Path) -> Result<File> {
 /// Whoever removes the file then writes to it, so that a process that waits for the lock sees that
 /// it is on a removed file.
 #[derive(Debug)]
-pub(crate) struct LockFile {
+pub struct LockFile {
     pub(crate) path: PathBuf,
     pub(crate) file: File,
 }

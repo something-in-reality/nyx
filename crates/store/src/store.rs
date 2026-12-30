@@ -112,7 +112,10 @@ impl Store {
         &self.directory
     }
 
-    pub(crate) fn state_dir(&self) -> &Path {
+    /// The directory of the database, the roots and the files with which processes agree:
+    /// `nix/var/nix` below the root.
+    #[must_use]
+    pub fn state_dir(&self) -> &Path {
         &self.state
     }
 
@@ -196,6 +199,16 @@ impl Store {
         Derivation::parse(name, &fs::read(&file).at(&file)?)
     }
 
+    /// Waits until no other process or thread creates the files of `path`, and keeps others from it
+    /// while the result exists.
+    ///
+    /// # Errors
+    ///
+    /// If the lock file cannot be created.
+    pub fn lock(&self, path: &StorePath) -> Result<LockFile> {
+        LockFile::acquire(self.directory.join(format!("{}.lock", path.base_name())))
+    }
+
     /// Adds an object with the given contents. Does nothing if its path is valid.
     ///
     /// Like every method that adds a path, it keeps the path as [`Store::add_temp_root`] does.
@@ -210,8 +223,7 @@ impl Store {
             return Ok(());
         }
         let path = self.real_path(&info.path);
-        let _lock =
-            LockFile::acquire(self.directory.join(format!("{}.lock", info.path.base_name())))?;
+        let _lock = self.lock(&info.path)?;
         if self.is_valid(&info.path)? {
             return Ok(());
         }
@@ -311,8 +323,9 @@ impl Store {
     /// Makes a path valid whose files are in the store with their final metadata; see
     /// [`canonicalize`](crate::canonicalize). Does nothing if it is valid.
     ///
-    /// The caller has registered the path with [`Store::add_temp_root`] before the files existed,
-    /// and `info` has the hash and the size of their archive.
+    /// The caller has registered the path with [`Store::add_temp_root`] and locked it with
+    /// [`Store::lock`] before the files existed, and `info` has the hash and the size of their
+    /// archive.
     ///
     /// # Errors
     ///

@@ -22,6 +22,7 @@ pub use error::{Error, Result};
 pub use garbage::{Garbage, GarbageOptions};
 pub use hash::{Algorithm, Encoding, Hash, Hasher};
 pub use info::{Compression, NarInfo, PathInfo, PublicKey, SecretKey, Signature};
+pub use lock::LockFile;
 pub use path::{ContentAddress, Method, STORE_DIR, StorePath};
 pub use store::Store;
-pub use tree::canonicalize;
+pub use tree::{canonicalize, remove};
