@@ -4,5 +4,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[dependencies]
+bumpalo = "3"
+memchr = "2"
+regex = "1"
+rustc-hash = "2"
+serde = "1"
+serde_json = "1"
+smallvec = "1"
+stacker = "0.1"
+store = { path = "../store" }
+toml = "1"
+
 [lints]
 workspace = true
