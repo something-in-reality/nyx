@@ -118,6 +118,37 @@ async fn program_in_an_asynchronous_runtime() {
     build_elsewhere(root.path(), &remote, &events);
 }
 
+/// The end of the connection is not the end of an archive.
+#[test]
+#[ignore = "runs nix"]
+fn connection_that_ends_within_an_archive() {
+    let root = tempfile::tempdir().unwrap();
+    let remote = root.path().join("remote");
+    let all = remote_archive(&remote, None).unwrap();
+    assert!(all.len() > 1 << 20);
+    for sent in [all.len() / 2, all.len()] {
+        let error = remote_archive(&remote, Some(sent)).unwrap_err();
+        println!("{sent}: {error}");
+    }
+}
+
+/// Returns the archive of a large file from a daemon that ends after it has sent `limit` bytes.
+fn remote_archive(root: &Path, limit: Option<usize>) -> store::Result<Vec<u8>> {
+    let daemon = nix_daemon(root);
+    let mut command = Command::new("bash");
+    command.envs(daemon.get_envs().filter_map(|(name, value)| Some((name, value?))));
+    let send =
+        limit.map_or("cat".to_owned(), |limit| format!("stdbuf --output=0 head --bytes {limit}"));
+    command
+        .args(["-c", &format!("exec nix-daemon --store \"$0\" --stdio > >({send}; kill $$)")])
+        .arg(root);
+    let remote = Daemon::spawn(command, Box::new(|_| {})).unwrap();
+    let path = remote.add_text("large", &vec![0; 2 << 20], BTreeSet::new())?;
+    let mut archive = Vec::new();
+    remote.archive(&path, &mut archive)?;
+    Ok(archive)
+}
+
 #[test]
 #[ignore = "runs nix"]
 fn socket_of_a_daemon() {
