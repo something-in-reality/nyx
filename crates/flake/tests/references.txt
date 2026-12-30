@@ -1,0 +1,1355 @@
+## Flake references
+
+builtins.parseFlakeRef "github:a/b"
+=> {"owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b")
+=> "github:a/b"
+
+builtins.parseFlakeRef "github:a/b/main"
+=> {"owner":"a","ref":"main","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/main")
+=> "github:a/b/main"
+
+builtins.parseFlakeRef "github:a/b/feature/x"
+=> {"owner":"a","ref":"feature/x","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/feature/x")
+=> "github:a/b/feature%2Fx"
+
+builtins.parseFlakeRef "github:a/b/f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> {"owner":"a","repo":"b","rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> "github:a/b/f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+
+builtins.parseFlakeRef "github:a/b?ref=main"
+=> {"owner":"a","ref":"main","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?ref=main")
+=> "github:a/b/main"
+
+builtins.parseFlakeRef "github:a/b?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> {"owner":"a","repo":"b","rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> "github:a/b/f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+
+builtins.parseFlakeRef "github:a/b?ref=main&rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?ref=main&rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> error
+
+builtins.parseFlakeRef "github:a/b/main?ref=x"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/main?ref=x")
+=> error
+
+builtins.parseFlakeRef "github:a/b?dir=sub/x"
+=> {"dir":"sub/x","owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?dir=sub/x")
+=> "github:a/b?dir=sub/x"
+
+builtins.parseFlakeRef "github:a/b?dir=/sub"
+=> {"dir":"/sub","owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?dir=/sub")
+=> "github:a/b?dir=/sub"
+
+builtins.parseFlakeRef "github:a/b?host=git.example.org"
+=> {"host":"git.example.org","owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?host=git.example.org")
+=> "github:a/b?host=git.example.org"
+
+builtins.parseFlakeRef "github:a/b?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y%2FSC46pTqP0%3D"
+=> {"narHash":"sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=","owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y%2FSC46pTqP0%3D")
+=> "github:a/b?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0%3D"
+
+builtins.parseFlakeRef "github:a/b?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0="
+=> {"narHash":"sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=","owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=")
+=> "github:a/b?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0%3D"
+
+builtins.parseFlakeRef "github:a/b?narHash=foo"
+=> {"narHash":"foo","owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?narHash=foo")
+=> error
+
+builtins.parseFlakeRef "github:a/b?lastModified=12&narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0="
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?lastModified=12&narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=")
+=> error
+
+builtins.parseFlakeRef "github:a/b?foo=bar"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?foo=bar")
+=> error
+
+builtins.parseFlakeRef "github:a"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a")
+=> error
+
+builtins.parseFlakeRef "github:a/b/"
+=> {"owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/")
+=> "github:a/b"
+
+builtins.parseFlakeRef "github:/a/b"
+=> {"owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:/a/b")
+=> "github:a/b"
+
+builtins.parseFlakeRef "github:a/b c"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b c")
+=> error
+
+builtins.parseFlakeRef "github:a/b#x"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b#x")
+=> error
+
+builtins.parseFlakeRef "github:a/b%20c"
+=> {"owner":"a","repo":"b c","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b%20c")
+=> "github:a/b%20c"
+
+builtins.parseFlakeRef "github:a/b?ref=x%2Fy"
+=> {"owner":"a","ref":"x/y","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?ref=x%2Fy")
+=> "github:a/b/x%2Fy"
+
+builtins.parseFlakeRef "github:a/b/v1.0"
+=> {"owner":"a","ref":"v1.0","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/v1.0")
+=> "github:a/b/v1.0"
+
+builtins.parseFlakeRef "github:a/b/x..y"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/x..y")
+=> error
+
+builtins.parseFlakeRef "github:a/b/F9A75F41BE3A74EAB55D3A7679D34AD6CC0DA977"
+=> {"owner":"a","repo":"b","rev":"F9A75F41BE3A74EAB55D3A7679D34AD6CC0DA977","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/F9A75F41BE3A74EAB55D3A7679D34AD6CC0DA977")
+=> "github:a/b/f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+
+builtins.parseFlakeRef "github:a/b?submodules=1"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?submodules=1")
+=> error
+
+builtins.parseFlakeRef "gitlab:a/b"
+=> {"owner":"a","repo":"b","type":"gitlab"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "gitlab:a/b")
+=> "gitlab:a/b"
+
+builtins.parseFlakeRef "gitlab:a%2Fc/b/main"
+=> {"owner":"a/c","ref":"main","repo":"b","type":"gitlab"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "gitlab:a%2Fc/b/main")
+=> "gitlab:a%2Fc/b/main"
+
+builtins.parseFlakeRef "gitlab:a/b?host=gitlab.example.org"
+=> {"host":"gitlab.example.org","owner":"a","repo":"b","type":"gitlab"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "gitlab:a/b?host=gitlab.example.org")
+=> "gitlab:a/b?host=gitlab.example.org"
+
+builtins.parseFlakeRef "sourcehut:~a/b"
+=> {"owner":"~a","repo":"b","type":"sourcehut"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "sourcehut:~a/b")
+=> "sourcehut:~a/b"
+
+builtins.parseFlakeRef "sourcehut:~a/b/main?host=x.org"
+=> {"host":"x.org","owner":"~a","ref":"main","repo":"b","type":"sourcehut"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "sourcehut:~a/b/main?host=x.org")
+=> "sourcehut:~a/b/main?host=x.org"
+
+builtins.parseFlakeRef "nixpkgs"
+=> {"id":"nixpkgs","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "nixpkgs")
+=> "flake:nixpkgs"
+
+builtins.parseFlakeRef "nixpkgs/nixos-unstable"
+=> {"id":"nixpkgs","ref":"nixos-unstable","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "nixpkgs/nixos-unstable")
+=> "flake:nixpkgs/nixos-unstable"
+
+builtins.parseFlakeRef "nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> {"id":"nixpkgs","rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> "flake:nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+
+builtins.parseFlakeRef "nixpkgs/nixos-unstable/f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> {"id":"nixpkgs","ref":"nixos-unstable","rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "nixpkgs/nixos-unstable/f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> "flake:nixpkgs/nixos-unstable/f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+
+builtins.parseFlakeRef "nixpkgs/a/b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "nixpkgs/a/b")
+=> error
+
+builtins.parseFlakeRef "nixpkgs?dir=x"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "nixpkgs?dir=x")
+=> error
+
+builtins.parseFlakeRef "nixpkgs?ref=main"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "nixpkgs?ref=main")
+=> error
+
+builtins.parseFlakeRef "flake:nixpkgs"
+=> {"id":"nixpkgs","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "flake:nixpkgs")
+=> "flake:nixpkgs"
+
+builtins.parseFlakeRef "flake:nixpkgs/main"
+=> {"id":"nixpkgs","ref":"main","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "flake:nixpkgs/main")
+=> "flake:nixpkgs/main"
+
+builtins.parseFlakeRef "flake:nixpkgs?dir=lib"
+=> {"dir":"lib","id":"nixpkgs","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "flake:nixpkgs?dir=lib")
+=> "flake:nixpkgs?dir=lib"
+
+builtins.parseFlakeRef "flake:a.b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "flake:a.b")
+=> error
+
+builtins.parseFlakeRef "1abc"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "1abc")
+=> error
+
+builtins.parseFlakeRef "a-b_c"
+=> {"id":"a-b_c","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "a-b_c")
+=> "flake:a-b_c"
+
+builtins.parseFlakeRef "path:/a/b"
+=> {"path":"/a/b","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a/b")
+=> "path:/a/b"
+
+builtins.parseFlakeRef "path:/a/b?dir=c"
+=> {"dir":"c","path":"/a/b","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a/b?dir=c")
+=> "path:/a/b?dir=c"
+
+builtins.parseFlakeRef "path:/a/../b"
+=> {"path":"/a/../b","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a/../b")
+=> "path:/a/../b"
+
+builtins.parseFlakeRef "path:/a/b/"
+=> {"path":"/a/b/","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a/b/")
+=> "path:/a/b//"
+
+builtins.parseFlakeRef "path:a/b"
+=> {"path":"a/b","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:a/b")
+=> "path:a/b"
+
+builtins.parseFlakeRef "path:./a"
+=> {"path":"./a","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:./a")
+=> "path:./a"
+
+builtins.parseFlakeRef "path:../a"
+=> {"path":"../a","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:../a")
+=> "path:../a"
+
+builtins.parseFlakeRef "path:/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> {"path":"/a","rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> "path:/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+
+builtins.parseFlakeRef "path:/a?ref=x"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a?ref=x")
+=> error
+
+builtins.parseFlakeRef "path:/a?lastModified=5&narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0="
+=> {"lastModified":5,"narHash":"sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=","path":"/a","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a?lastModified=5&narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=")
+=> "path:/a?lastModified=5&narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0%3D"
+
+builtins.parseFlakeRef "path:/a?revCount=3"
+=> {"path":"/a","revCount":3,"type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a?revCount=3")
+=> "path:/a?revCount=3"
+
+builtins.parseFlakeRef "path:/a%20b"
+=> {"path":"/a b","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a%20b")
+=> "path:/a%20b"
+
+builtins.parseFlakeRef "path:/a b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a b")
+=> error
+
+builtins.parseFlakeRef "path:~/x"
+=> {"path":"~/x","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:~/x")
+=> "path:~/x"
+
+builtins.parseFlakeRef "path://a/b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path://a/b")
+=> error
+
+builtins.parseFlakeRef "path:///a/b"
+=> {"path":"/a/b","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:///a/b")
+=> "path:/a/b"
+
+builtins.parseFlakeRef "/a/b"
+=> {"path":"/a/b","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "/a/b")
+=> "path:/a/b"
+
+builtins.parseFlakeRef "/a/b?dir=c"
+=> {"dir":"c","path":"/a/b","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "/a/b?dir=c")
+=> "path:/a/b?dir=c"
+
+builtins.parseFlakeRef "/a b"
+=> {"path":"/a b","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "/a b")
+=> "path:/a%20b"
+
+builtins.parseFlakeRef "./a"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "./a")
+=> error
+
+builtins.parseFlakeRef "../a"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "../a")
+=> error
+
+builtins.parseFlakeRef "."
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef ".")
+=> error
+
+builtins.parseFlakeRef "~/a"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "~/a")
+=> error
+
+builtins.parseFlakeRef "a/b/c/d"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "a/b/c/d")
+=> error
+
+builtins.parseFlakeRef "git+https://example.org/a.git"
+=> {"type":"git","url":"https://example.org/a.git"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a.git")
+=> "git+https://example.org/a.git"
+
+builtins.parseFlakeRef "git+https://example.org/a"
+=> {"type":"git","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a")
+=> "git+https://example.org/a"
+
+builtins.parseFlakeRef "git+https://example.org/a?ref=main"
+=> {"ref":"main","type":"git","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?ref=main")
+=> "git+https://example.org/a?ref=main"
+
+builtins.parseFlakeRef "git+https://example.org/a?ref=main&rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> {"ref":"main","rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","type":"git","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?ref=main&rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> "git+https://example.org/a?ref=main&rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+
+builtins.parseFlakeRef "git+https://example.org/a?rev=abc"
+=> {"rev":"abc","type":"git","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?rev=abc")
+=> error
+
+builtins.parseFlakeRef "git+https://example.org/a?dir=x&submodules=1"
+=> {"dir":"x","submodules":true,"type":"git","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?dir=x&submodules=1")
+=> "git+https://example.org/a?dir=x&submodules=1"
+
+builtins.parseFlakeRef "git+https://example.org/a?submodules=0"
+=> {"submodules":false,"type":"git","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?submodules=0")
+=> "git+https://example.org/a"
+
+builtins.parseFlakeRef "git+https://example.org/a?submodules=true"
+=> {"submodules":false,"type":"git","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?submodules=true")
+=> "git+https://example.org/a"
+
+builtins.parseFlakeRef "git+https://example.org/a?shallow=1&allRefs=1&lfs=1&exportIgnore=1"
+=> {"allRefs":true,"exportIgnore":true,"lfs":true,"shallow":true,"type":"git","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?shallow=1&allRefs=1&lfs=1&exportIgnore=1")
+=> "git+https://example.org/a?exportIgnore=1&lfs=1&shallow=1"
+
+builtins.parseFlakeRef "git+https://example.org/a?foo=bar"
+=> {"type":"git","url":"https://example.org/a?foo=bar"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?foo=bar")
+=> "git+https://example.org/a?foo=bar"
+
+builtins.parseFlakeRef "git+https://user:pw@example.org:8080/a?x=1&y=2"
+=> {"type":"git","url":"https://user:pw@example.org:8080/a?x=1&y=2"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://user:pw@example.org:8080/a?x=1&y=2")
+=> "git+https://user:pw@example.org:8080/a?x=1&y=2"
+
+builtins.parseFlakeRef "git+https://example.org/a?verifyCommit=1&publicKey=abc"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?verifyCommit=1&publicKey=abc")
+=> error
+
+builtins.parseFlakeRef "git+https://example.org/a?revCount=5&lastModified=7"
+=> {"type":"git","url":"https://example.org/a?lastModified=7&revCount=5"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?revCount=5&lastModified=7")
+=> "git+https://example.org/a?lastModified=7&revCount=5"
+
+builtins.parseFlakeRef "git+ssh://git@github.com/a/b"
+=> {"type":"git","url":"ssh://git@github.com/a/b"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+ssh://git@github.com/a/b")
+=> "git+ssh://git@github.com/a/b"
+
+builtins.parseFlakeRef "git+ssh://git@github.com/a/b.git?ref=x"
+=> {"ref":"x","type":"git","url":"ssh://git@github.com/a/b.git"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+ssh://git@github.com/a/b.git?ref=x")
+=> "git+ssh://git@github.com/a/b.git?ref=x"
+
+builtins.parseFlakeRef "git+ssh://git@example.org:22/a"
+=> {"type":"git","url":"ssh://git@example.org:22/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+ssh://git@example.org:22/a")
+=> "git+ssh://git@example.org:22/a"
+
+builtins.parseFlakeRef "git+file:///a/b"
+=> {"type":"git","url":"file:///a/b"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+file:///a/b")
+=> "git+file:///a/b"
+
+builtins.parseFlakeRef "git+file:/a/b"
+=> {"type":"git","url":"file:/a/b"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+file:/a/b")
+=> "git+file:/a/b"
+
+builtins.parseFlakeRef "git+file:///a/b?dir=c&ref=HEAD"
+=> {"dir":"c","ref":"HEAD","type":"git","url":"file:///a/b"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+file:///a/b?dir=c&ref=HEAD")
+=> "git+file:///a/b?dir=c&ref=HEAD"
+
+builtins.parseFlakeRef "git+file:a"
+=> {"type":"git","url":"file:a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+file:a")
+=> "git+file:a"
+
+builtins.parseFlakeRef "git+file:./a"
+=> {"type":"git","url":"file:./a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+file:./a")
+=> "git+file:./a"
+
+builtins.parseFlakeRef "git+http://example.org/a"
+=> {"type":"git","url":"http://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+http://example.org/a")
+=> "git+http://example.org/a"
+
+builtins.parseFlakeRef "git://example.org/a"
+=> {"type":"git","url":"git://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git://example.org/a")
+=> "git://example.org/a"
+
+builtins.parseFlakeRef "git:example.org/a"
+=> {"type":"git","url":"git:example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git:example.org/a")
+=> "git:example.org/a"
+
+builtins.parseFlakeRef "git+foo://x/y"
+=> {"type":"git","url":"foo://x/y"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+foo://x/y")
+=> "git+foo://x/y"
+
+builtins.parseFlakeRef "https://example.org/a.tar.gz"
+=> {"type":"tarball","url":"https://example.org/a.tar.gz"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.tar.gz")
+=> "https://example.org/a.tar.gz"
+
+builtins.parseFlakeRef "https://example.org/a.tgz"
+=> {"type":"tarball","url":"https://example.org/a.tgz"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.tgz")
+=> "https://example.org/a.tgz"
+
+builtins.parseFlakeRef "https://example.org/a.zip"
+=> {"type":"tarball","url":"https://example.org/a.zip"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.zip")
+=> "https://example.org/a.zip"
+
+builtins.parseFlakeRef "https://example.org/a.tar.xz?dir=x"
+=> {"dir":"x","type":"tarball","url":"https://example.org/a.tar.xz"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.tar.xz?dir=x")
+=> "https://example.org/a.tar.xz?dir=x"
+
+builtins.parseFlakeRef "https://example.org/a.tar.gz?foo=bar"
+=> {"type":"tarball","url":"https://example.org/a.tar.gz?foo=bar"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.tar.gz?foo=bar")
+=> "https://example.org/a.tar.gz?foo=bar"
+
+builtins.parseFlakeRef "https://example.org/a.tar.gz?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0="
+=> {"narHash":"sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=","type":"tarball","url":"https://example.org/a.tar.gz"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.tar.gz?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=")
+=> "https://example.org/a.tar.gz?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0%3D"
+
+builtins.parseFlakeRef "https://example.org/a.txt"
+=> {"type":"tarball","url":"https://example.org/a.txt"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.txt")
+=> "https://example.org/a.txt"
+
+builtins.parseFlakeRef "https://example.org/a"
+=> {"type":"tarball","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a")
+=> "https://example.org/a"
+
+builtins.parseFlakeRef "https://example.org/"
+=> {"type":"tarball","url":"https://example.org/"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/")
+=> "https://example.org/"
+
+builtins.parseFlakeRef "http://example.org/a.tar"
+=> {"type":"tarball","url":"http://example.org/a.tar"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "http://example.org/a.tar")
+=> "http://example.org/a.tar"
+
+builtins.parseFlakeRef "file:///a/b.tar.gz"
+=> {"type":"tarball","url":"file:///a/b.tar.gz"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "file:///a/b.tar.gz")
+=> "file:///a/b.tar.gz"
+
+builtins.parseFlakeRef "file:///a/b"
+=> {"type":"tarball","url":"file:///a/b"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "file:///a/b")
+=> "file:///a/b"
+
+builtins.parseFlakeRef "file:/a/b.tar.gz"
+=> {"type":"tarball","url":"file:/a/b.tar.gz"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "file:/a/b.tar.gz")
+=> "file:/a/b.tar.gz"
+
+builtins.parseFlakeRef "tarball+https://example.org/a"
+=> {"type":"tarball","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "tarball+https://example.org/a")
+=> "https://example.org/a"
+
+builtins.parseFlakeRef "tarball+https://example.org/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977&revCount=1&lastModified=2"
+=> {"lastModified":2,"rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","revCount":1,"type":"tarball","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "tarball+https://example.org/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977&revCount=1&lastModified=2")
+=> "https://example.org/a"
+
+builtins.parseFlakeRef "tarball+file:///a/b"
+=> {"type":"tarball","url":"file:///a/b"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "tarball+file:///a/b")
+=> "file:///a/b"
+
+builtins.parseFlakeRef "file+https://example.org/a.tar.gz"
+=> {"type":"file","url":"https://example.org/a.tar.gz"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "file+https://example.org/a.tar.gz")
+=> "https://example.org/a.tar.gz"
+
+builtins.parseFlakeRef "file+file:///a/b"
+=> {"type":"file","url":"file:///a/b"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "file+file:///a/b")
+=> "file:///a/b"
+
+builtins.parseFlakeRef "file+https://example.org/a?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0="
+=> {"narHash":"sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=","type":"file","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "file+https://example.org/a?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=")
+=> "https://example.org/a?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0%3D"
+
+builtins.parseFlakeRef "https://example.org/a.tar.gz#frag"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.tar.gz#frag")
+=> error
+
+builtins.parseFlakeRef "hg+https://example.org/a"
+=> {"type":"hg","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "hg+https://example.org/a")
+=> "hg+https://example.org/a"
+
+builtins.parseFlakeRef "hg+https://example.org/a?ref=x&rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> {"ref":"x","rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","type":"hg","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "hg+https://example.org/a?ref=x&rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> "hg+https://example.org/a?ref=x&rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+
+builtins.parseFlakeRef "ftp://example.org/a.tar.gz"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "ftp://example.org/a.tar.gz")
+=> error
+
+builtins.parseFlakeRef "s3://bucket/a.tar.gz"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "s3://bucket/a.tar.gz")
+=> error
+
+builtins.parseFlakeRef "foo:bar"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "foo:bar")
+=> error
+
+builtins.parseFlakeRef "foo://bar"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "foo://bar")
+=> error
+
+builtins.parseFlakeRef ""
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "")
+=> error
+
+builtins.parseFlakeRef " github:a/b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef " github:a/b")
+=> error
+
+builtins.parseFlakeRef "github:a/b "
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b ")
+=> error
+
+builtins.parseFlakeRef "github:a/b?"
+=> {"owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?")
+=> "github:a/b"
+
+builtins.parseFlakeRef "github:a/b?ref"
+=> {"owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?ref")
+=> "github:a/b"
+
+builtins.parseFlakeRef "github:a/b?ref="
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?ref=")
+=> error
+
+builtins.parseFlakeRef "github:a/b?=x"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?=x")
+=> error
+
+builtins.parseFlakeRef "github:a/b?dir="
+=> {"owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?dir=")
+=> "github:a/b"
+
+builtins.parseFlakeRef "github:a/b?dir=x&dir=y"
+=> {"dir":"x","owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?dir=x&dir=y")
+=> "github:a/b?dir=x"
+
+builtins.parseFlakeRef "github:A_b.c/d-e_f.g/h@i"
+=> {"owner":"A_b.c","ref":"h@i","repo":"d-e_f.g","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:A_b.c/d-e_f.g/h@i")
+=> "github:A_b.c/d-e_f.g/h@i"
+
+builtins.parseFlakeRef "github:a/b?rev=F9A75F41BE3A74EAB55D3A7679D34AD6CC0DA977"
+=> {"owner":"a","repo":"b","rev":"F9A75F41BE3A74EAB55D3A7679D34AD6CC0DA977","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?rev=F9A75F41BE3A74EAB55D3A7679D34AD6CC0DA977")
+=> "github:a/b/f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+
+builtins.parseFlakeRef "github:a/b?treeHash=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?treeHash=f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> error
+
+builtins.parseFlakeRef "https://github.com/a/b"
+=> {"type":"tarball","url":"https://github.com/a/b"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://github.com/a/b")
+=> "https://github.com/a/b"
+
+builtins.parseFlakeRef "https://github.com/a/b/archive/main.tar.gz"
+=> {"type":"tarball","url":"https://github.com/a/b/archive/main.tar.gz"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://github.com/a/b/archive/main.tar.gz")
+=> "https://github.com/a/b/archive/main.tar.gz"
+
+builtins.parseFlakeRef "git@github.com:a/b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git@github.com:a/b")
+=> error
+
+builtins.parseFlakeRef "git+https://example.org/a%20b?ref=a%20b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a%20b?ref=a%20b")
+=> error
+
+builtins.parseFlakeRef "git+https://example.org/ä"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/ä")
+=> error
+
+builtins.parseFlakeRef "https://example.org/a.tar.gz?a=%2F&b=c+d"
+=> {"type":"tarball","url":"https://example.org/a.tar.gz?a=/&b=c%2Bd"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.tar.gz?a=%2F&b=c+d")
+=> "https://example.org/a.tar.gz?a=/&b=c%2Bd"
+
+builtins.parseFlakeRef "https://example.org/a.tar.zst"
+=> {"type":"tarball","url":"https://example.org/a.tar.zst"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.tar.zst")
+=> "https://example.org/a.tar.zst"
+
+builtins.parseFlakeRef "https://example.org/a.crate"
+=> {"type":"tarball","url":"https://example.org/a.crate"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.crate")
+=> "https://example.org/a.crate"
+
+builtins.parseFlakeRef "https://example.org/a.tbz2"
+=> {"type":"tarball","url":"https://example.org/a.tbz2"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.tbz2")
+=> "https://example.org/a.tbz2"
+
+builtins.parseFlakeRef "https://example.org/a.tar.gz/b"
+=> {"type":"tarball","url":"https://example.org/a.tar.gz/b"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a.tar.gz/b")
+=> "https://example.org/a.tar.gz/b"
+## Flake references
+
+builtins.parseFlakeRef "git+https://example.org/a%20b"
+=> {"type":"git","url":"https://example.org/a%20b"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a%20b")
+=> "git+https://example.org/a%20b"
+
+builtins.parseFlakeRef "git+https://example.org/a%2Fb/c%2Bd"
+=> {"type":"git","url":"https://example.org/a%2Fb/c%2Bd"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a%2Fb/c%2Bd")
+=> "git+https://example.org/a%2Fb/c%2Bd"
+
+builtins.parseFlakeRef "git+https://example.org/a?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0="
+=> {"type":"git","url":"https://example.org/a?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0%3D"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=")
+=> "git+https://example.org/a?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0%3D"
+
+builtins.parseFlakeRef "git+https://example.org/a?b&c="
+=> {"type":"git","url":"https://example.org/a?c="}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?b&c=")
+=> "git+https://example.org/a?c="
+
+builtins.parseFlakeRef "git+https://example.org/a?ref="
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?ref=")
+=> error
+
+builtins.parseFlakeRef "git+https://example.org/a?ref=refs/heads/x&z=%20"
+=> {"ref":"refs/heads/x","type":"git","url":"https://example.org/a?z=%20"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?ref=refs/heads/x&z=%20")
+=> "git+https://example.org/a?ref=refs/heads/x&z=%20"
+
+builtins.parseFlakeRef "git+https://example.org/a?keytype=x"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?keytype=x")
+=> error
+
+builtins.parseFlakeRef "git+https://example.org/a?publicKeys=x"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://example.org/a?publicKeys=x")
+=> error
+
+builtins.parseFlakeRef "https://example.org/a%20b.tar.gz?z=1&b=%20"
+=> {"type":"tarball","url":"https://example.org/a%20b.tar.gz?b=%20&z=1"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a%20b.tar.gz?z=1&b=%20")
+=> "https://example.org/a%20b.tar.gz?b=%20&z=1"
+
+builtins.parseFlakeRef "https://example.org/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> {"rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","type":"tarball","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> "https://example.org/a"
+
+builtins.parseFlakeRef "https://example.org/a?rev=x"
+=> {"rev":"x","type":"tarball","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a?rev=x")
+=> "https://example.org/a"
+
+builtins.parseFlakeRef "https://example.org/a?revCount=x"
+=> {"type":"tarball","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a?revCount=x")
+=> "https://example.org/a"
+
+builtins.parseFlakeRef "https://example.org/a?lastModified=1&dir=a%20b"
+=> {"dir":"a b","lastModified":1,"type":"tarball","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://example.org/a?lastModified=1&dir=a%20b")
+=> "https://example.org/a?dir=a%20b"
+
+builtins.parseFlakeRef "file+https://example.org/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> {"rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","type":"file","url":"https://example.org/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "file+https://example.org/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> "https://example.org/a"
+
+builtins.parseFlakeRef "path:/"
+=> {"path":"/","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/")
+=> "path:/"
+
+builtins.parseFlakeRef "path:/a//b"
+=> {"path":"/a/b","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a//b")
+=> "path:/a/b"
+
+builtins.parseFlakeRef "path:/a/b//"
+=> {"path":"/a/b/","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a/b//")
+=> "path:/a/b//"
+
+builtins.parseFlakeRef "path:/a%2Fb"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a%2Fb")
+=> error
+
+builtins.parseFlakeRef "path:/a%2Bb+c=d@e:f~g!h$i&j'k(l)m*n,o;p"
+=> {"path":"/a+b+c=d@e:f~g!h$i&j'k(l)m*n,o;p","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a%2Bb+c=d@e:f~g!h$i&j'k(l)m*n,o;p")
+=> "path:/a%2Bb%2Bc%3Dd@e:f~g%21h%24i%26j%27k%28l%29m%2An%2Co%3Bp"
+
+builtins.parseFlakeRef "path:a/"
+=> {"path":"a/","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:a/")
+=> "path:a//"
+
+builtins.parseFlakeRef "path:"
+=> {"path":"/","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:")
+=> "path:/"
+
+builtins.parseFlakeRef "path:?dir=a"
+=> {"dir":"a","path":"/","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:?dir=a")
+=> "path:/?dir=a"
+
+builtins.parseFlakeRef "path:/a?revCount=x"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a?revCount=x")
+=> error
+
+builtins.parseFlakeRef "path:/a?narHash=x"
+=> {"narHash":"x","path":"/a","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a?narHash=x")
+=> "path:/a?narHash=x"
+
+builtins.parseFlakeRef "path:/a?rev=x"
+=> {"path":"/a","rev":"x","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:/a?rev=x")
+=> "path:/a?rev=x"
+
+builtins.parseFlakeRef "path:."
+=> {"path":".","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "path:.")
+=> "path:."
+
+builtins.parseFlakeRef "github:a/b?dir=a%20b+c&narHash="
+=> {"dir":"a b+c","narHash":"","owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?dir=a%20b+c&narHash=")
+=> "github:a/b?dir=a%20b%2Bc&narHash=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D"
+
+builtins.parseFlakeRef "github:a/b/refs/heads/x"
+=> {"owner":"a","ref":"refs/heads/x","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/refs/heads/x")
+=> "github:a/b/refs%2Fheads%2Fx"
+
+builtins.parseFlakeRef "github:a/b/x?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/x?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> error
+
+builtins.parseFlakeRef "github:a//b"
+=> {"owner":"a","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a//b")
+=> "github:a/b"
+
+builtins.parseFlakeRef "github:a/b//c"
+=> {"owner":"a","ref":"c","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b//c")
+=> "github:a/b/c"
+
+builtins.parseFlakeRef "github:a/b/-x"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/-x")
+=> error
+
+builtins.parseFlakeRef "github:a/b/x~1"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/x~1")
+=> error
+
+builtins.parseFlakeRef "github:a/b/x.lock"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/x.lock")
+=> error
+
+builtins.parseFlakeRef "github:a/b/x@{1}"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/x@{1}")
+=> error
+
+builtins.parseFlakeRef "github:a/b/%C3%A4"
+=> {"owner":"a","ref":"ä","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/%C3%A4")
+=> "github:a/b/%C3%A4"
+
+builtins.parseFlakeRef "github:a/b/x/"
+=> {"owner":"a","ref":"x","repo":"b","type":"github"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b/x/")
+=> "github:a/b/x"
+
+builtins.parseFlakeRef "github:a/b?host=a/b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?host=a/b")
+=> error
+
+builtins.parseFlakeRef "github:a/b?host=a_b.c"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github:a/b?host=a_b.c")
+=> error
+
+builtins.parseFlakeRef "github://a/b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "github://a/b")
+=> error
+
+builtins.parseFlakeRef "gitlab:a/b?narHash=x&ref=a"
+=> {"narHash":"x","owner":"a","ref":"a","repo":"b","type":"gitlab"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "gitlab:a/b?narHash=x&ref=a")
+=> error
+
+builtins.parseFlakeRef "flake:nixpkgs/main/f9a75f41be3a74eab55d3a7679d34ad6cc0da977?dir=x"
+=> {"dir":"x","id":"nixpkgs","ref":"main","rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "flake:nixpkgs/main/f9a75f41be3a74eab55d3a7679d34ad6cc0da977?dir=x")
+=> "flake:nixpkgs/main/f9a75f41be3a74eab55d3a7679d34ad6cc0da977?dir=x"
+
+builtins.parseFlakeRef "flake:nixpkgs?narHash=x"
+=> {"id":"nixpkgs","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "flake:nixpkgs?narHash=x")
+=> "flake:nixpkgs"
+
+builtins.parseFlakeRef "flake:nixpkgs?ref=x"
+=> {"id":"nixpkgs","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "flake:nixpkgs?ref=x")
+=> "flake:nixpkgs"
+
+builtins.parseFlakeRef "flake:/nixpkgs"
+=> {"id":"nixpkgs","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "flake:/nixpkgs")
+=> "flake:nixpkgs"
+
+builtins.parseFlakeRef "NIX/x.y"
+=> {"id":"NIX","ref":"x.y","type":"indirect"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "NIX/x.y")
+=> "flake:NIX/x.y"
+
+builtins.parseFlakeRef "nixpkgs/"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "nixpkgs/")
+=> error
+
+builtins.parseFlakeRef "n/f9a75f41be3a74eab55d3a7679d34ad6cc0da977/main"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "n/f9a75f41be3a74eab55d3a7679d34ad6cc0da977/main")
+=> error
+
+builtins.parseFlakeRef "/a/b#c"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "/a/b#c")
+=> error
+
+builtins.parseFlakeRef "/a?b=c"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "/a?b=c")
+=> error
+
+builtins.parseFlakeRef "/a?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0="
+=> {"narHash":"sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=","path":"/a","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "/a?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0=")
+=> "path:/a?narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0%3D"
+
+builtins.parseFlakeRef "/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+=> {"path":"/a","rev":"f9a75f41be3a74eab55d3a7679d34ad6cc0da977","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977")
+=> "path:/a?rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+
+builtins.parseFlakeRef "/a%20b"
+=> {"path":"/a%20b","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "/a%20b")
+=> "path:/a%2520b"
+
+builtins.parseFlakeRef "/"
+=> {"path":"/","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "/")
+=> "path:/"
+
+builtins.parseFlakeRef "//a"
+=> {"path":"/a","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "//a")
+=> "path:/a"
+
+builtins.parseFlakeRef "/a/../b/./c"
+=> {"path":"/a/../b/./c","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "/a/../b/./c")
+=> "path:/a/../b/./c"
+
+builtins.parseFlakeRef "/a/b/"
+=> {"path":"/a/b/","type":"path"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "/a/b/")
+=> "path:/a/b//"
+
+builtins.parseFlakeRef "GITHUB:a/b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "GITHUB:a/b")
+=> error
+
+builtins.parseFlakeRef "git+ssh://git@github.com:a/b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+ssh://git@github.com:a/b")
+=> error
+
+builtins.parseFlakeRef "git+https://[::1]/a"
+=> {"type":"git","url":"https://[::1]/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://[::1]/a")
+=> "git+https://[::1]/a"
+
+builtins.parseFlakeRef "git+file://a/b"
+=> error
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+file://a/b")
+=> error
+
+builtins.parseFlakeRef "git+file://"
+=> {"type":"git","url":"file:///"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+file://")
+=> "git+file:///"
+
+builtins.parseFlakeRef "git+https://"
+=> {"type":"git","url":"https://"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "git+https://")
+=> "git+https://"
+
+builtins.parseFlakeRef "https://"
+=> {"type":"tarball","url":"https://"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https://")
+=> "https://"
+
+builtins.parseFlakeRef "https:a"
+=> {"type":"tarball","url":"https:a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https:a")
+=> "https:a"
+
+builtins.parseFlakeRef "https:/a"
+=> {"type":"tarball","url":"https:/a"}
+
+builtins.flakeRefToString (builtins.parseFlakeRef "https:/a")
+=> "https:/a"
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; }
+=> "github:a/b"
+
+builtins.flakeRefToString { type = "github"; owner = "a"; }
+=> error
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; foo = 1; }
+=> error
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; lastModified = 1; }
+=> "github:a/b"
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; revCount = 1; }
+=> error
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; ref = "x"; rev = "f9a75f41be3a74eab55d3a7679d34ad6cc0da977"; }
+=> error
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; ref = 1; }
+=> error
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; ref = "x y"; }
+=> error
+
+builtins.flakeRefToString { type = "github"; owner = "a/c"; repo = "b"; treeHash = "f9a75f41be3a74eab55d3a7679d34ad6cc0da977"; }
+=> "github:a%2Fc/b"
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; dir = ""; }
+=> "github:a/b"
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; dir = "a b"; host = "h"; narHash = "sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0="; }
+=> "github:a/b?dir=a%20b&host=h&narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0%3D"
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; flake = false; }
+=> error
+
+builtins.flakeRefToString { type = "foo"; }
+=> error
+
+builtins.flakeRefToString { owner = "a"; repo = "b"; }
+=> error
+
+builtins.flakeRefToString { type = "git"; url = "https://x/y"; }
+=> "git+https://x/y"
+
+builtins.flakeRefToString { type = "git"; url = "/a/b"; }
+=> "git+file:///a/b"
+
+builtins.flakeRefToString { type = "git"; url = "git@github.com:a/b"; }
+=> "git+ssh://git@github.com/a/b"
+
+builtins.flakeRefToString { type = "git"; url = "https://x/y"; ref = "a"; rev = "f9a75f41be3a74eab55d3a7679d34ad6cc0da977"; revCount = 1; lastModified = 2; narHash = "sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0="; submodules = false; shallow = true; allRefs = true; name = "n"; dirtyRev = "x"; dirtyShortRev = "y"; }
+=> "git+https://x/y?ref=a&rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977&shallow=1"
+
+builtins.flakeRefToString { type = "git"; url = "https://x/y?a=1"; ref = "a"; }
+=> "git+https://x/y?a=1&ref=a"
+
+builtins.flakeRefToString { type = "git"; }
+=> error
+
+builtins.flakeRefToString { type = "tarball"; url = "https://x/y.tar.gz"; name = "n"; rev = "f9a75f41be3a74eab55d3a7679d34ad6cc0da977"; }
+=> "https://x/y.tar.gz"
+
+builtins.flakeRefToString { type = "tarball"; url = "https://x/y.tar.gz"; unpack = true; }
+=> "https://x/y.tar.gz"
+
+builtins.flakeRefToString { type = "tarball"; url = "/a/b"; }
+=> error
+
+builtins.flakeRefToString { type = "file"; url = "https://x/y.tar.gz"; unpack = false; name = "n"; }
+=> "https://x/y.tar.gz"
+
+builtins.flakeRefToString { type = "path"; path = "/a/b"; }
+=> "path:/a/b"
+
+builtins.flakeRefToString { type = "path"; path = "/a b"; narHash = "sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0="; lastModified = 3; revCount = 4; rev = "f9a75f41be3a74eab55d3a7679d34ad6cc0da977"; }
+=> "path:/a%20b?lastModified=3&narHash=sha256-yfGX7vbIPcRKJxYEUJleaXth8NCvpUV1Y/SC46pTqP0%3D&rev=f9a75f41be3a74eab55d3a7679d34ad6cc0da977&revCount=4"
+
+builtins.flakeRefToString { type = "path"; path = "/a"; ref = "x"; }
+=> error
+
+builtins.flakeRefToString { type = "path"; }
+=> error
+
+builtins.flakeRefToString { type = "indirect"; id = "a"; }
+=> "flake:a"
+
+builtins.flakeRefToString { type = "indirect"; id = "a b"; }
+=> error
+
+builtins.flakeRefToString { type = "indirect"; id = "a"; rev = "f9a75f41be3a74eab55d3a7679d34ad6cc0da977"; }
+=> "flake:a/f9a75f41be3a74eab55d3a7679d34ad6cc0da977"
+
+builtins.flakeRefToString { type = "hg"; url = "https://x"; ref = "a"; }
+=> "hg+https://x?ref=a"
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; __final = true; }
+=> "github:a/b"
+
+builtins.flakeRefToString { type = "github"; owner = "a"; repo = "b"; rev = null; }
+=> error
+
+builtins.flakeRefToString { type = "gitlab"; owner = "a/b"; repo = "c"; ref = "x/y"; }
+=> "gitlab:a%2Fb/c/x%2Fy"
