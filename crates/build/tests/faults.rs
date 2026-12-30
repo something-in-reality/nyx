@@ -152,28 +152,53 @@ fn killed_at_random_times() {
     let seed = std::env::var("SEED").map_or_else(|_| rand::random(), |seed| seed.parse().unwrap());
     println!("SEED={seed}");
     let mut random = StdRng::seed_from_u64(seed);
+    let (mut kills, mut stores) = (0, 0);
+    while kills < 600 {
+        kills += kill_until_built(&mut random);
+        stores += 1;
+    }
+    println!("{kills} processes killed, {stores} stores built");
+}
+
+/// Builds derivations with processes that are killed until one completes, and returns the number of
+/// those that were killed.
+///
+/// Every fourth process on average is killed only after it has completed a build, so this ends at
+/// any speed of the machine.
+fn kill_until_built(random: &mut StdRng) -> usize {
     let root = Root::new();
     let store = LocalStore::open(root.path()).unwrap();
     let script = format!("for i in {}; do echo $i $out; done > $out", "x ".repeat(3000));
     let paths = chain(&store, 150, &script);
     let last = &paths[paths.len() - 1..];
+    let built = || store.paths().unwrap().len();
+    // How long the last process of which this is known took to complete a build.
+    let mut time = Duration::from_millis(100);
     let mut kills = 0;
     loop {
+        let before = built();
+        let start = Instant::now();
         let mut process = build_command(root.path(), last, false).spawn().unwrap();
-        thread::sleep(Duration::from_millis(random.random_range(0..150)));
-        if process.try_wait().unwrap().is_some() {
+        if random.random_bool(0.25) {
+            while built() == before && process.try_wait().unwrap().is_none() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            time = start.elapsed();
+        }
+        thread::sleep(time.mul_f64(random.random_range(0.0..1.5)));
+        if let Some(status) = process.try_wait().unwrap() {
+            assert!(status.success());
             break;
         }
         process.kill().unwrap();
         process.wait().unwrap();
         kills += 1;
         check(root.path());
-        assert!(kills < 1000);
     }
-    println!("{kills} processes killed");
     for path in &paths {
         assert!(outputs(&store, path).iter().all(|output| store.is_valid(output).unwrap()));
     }
+    kills
 }
 
 #[test]
