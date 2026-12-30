@@ -45,6 +45,9 @@ pub enum Error {
     /// The database cannot be read or written.
     #[error("cannot access the database: {0}")]
     Database(#[from] rusqlite::Error),
+    /// A request to a binary cache failed.
+    #[error("{0}: {1}")]
+    Cache(String, #[source] ureq::Error),
     /// An archive is malformed, or an object cannot be archived.
     #[error("invalid archive: {0}")]
     Archive(String),

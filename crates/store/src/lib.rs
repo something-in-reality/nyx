@@ -2,6 +2,7 @@
 //!
 //! The formats are those of Nix 2.35, and the store directory is `/nix/store`.
 
+mod cache;
 mod database;
 mod derivation;
 mod error;
@@ -15,6 +16,7 @@ mod roots;
 mod store;
 mod tree;
 
+pub use cache::BinaryCache;
 pub use derivation::{Derivation, HashModulo, Outputs, placeholder};
 pub use error::{Error, Result};
 pub use garbage::{Garbage, GarbageOptions};

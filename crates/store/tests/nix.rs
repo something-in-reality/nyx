@@ -7,15 +7,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::TcpListener;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use serde_json::Value;
-use store::{Derivation, Encoding, HashModulo, Outputs, STORE_DIR, Store, StorePath, nar};
+use store::{
+    BinaryCache, Derivation, Encoding, HashModulo, NarInfo, Outputs, PublicKey, STORE_DIR,
+    SecretKey, Store, StorePath, nar,
+};
 
 /// Calls `check` with each item, on all cores, and panics if any check fails.
 fn compare<T: Sync>(what: &str, items: &[T], check: impl Fn(&T) -> Result<(), String> + Sync) {
@@ -231,4 +236,101 @@ fn copies() {
         }
     }
     println!("copies: {} paths and {files} files compared, 0 differ", paths.len());
+}
+
+/// Serves the files in `directory` over HTTP until the process ends, and returns the address.
+fn serve(directory: PathBuf) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, directory) = (stream.unwrap(), directory.clone());
+            thread::spawn(move || {
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let request = lines.next().unwrap().unwrap();
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                let file = request.split(' ').nth(1).unwrap().trim_start_matches('/');
+                let (status, body) = match fs::read(directory.join(file)) {
+                    Ok(body) => ("200 OK", body),
+                    Err(_) => ("404 Not Found", Vec::new()),
+                };
+                let length = body.len();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n"
+                );
+                stream.write_all(head.as_bytes()).unwrap();
+                // The client may not want the whole body.
+                let _ = stream.write_all(&body);
+            });
+        }
+    });
+    address
+}
+
+#[test]
+#[ignore = "runs nix"]
+fn binary_cache() {
+    let from = system();
+    let shell = installed("/run/current-system/sw/bin/bash");
+    let paths = from.closure([shell.clone()]).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let [secret, public] = ["secret", "public"].map(|name| directory.path().join(name));
+    let files = [&secret, &public].map(|path| path.to_str().unwrap());
+    nix("nix-store", &["--generate-binary-cache-key", "test-1", files[0], files[1]]);
+    let public: PublicKey = fs::read_to_string(&public).unwrap().parse().unwrap();
+    let key: SecretKey = fs::read_to_string(&secret).unwrap().parse().unwrap();
+    assert_eq!(key.public(), public);
+
+    for compression in ["none", "xz", "zstd"] {
+        let cache = directory.path().join(compression);
+        let to =
+            format!("file://{}?compression={compression}&secret-key={}", cache.display(), files[0]);
+        nix("nix", &["copy", "--to", &to, &shell.to_string()]);
+        for path in &paths {
+            let text =
+                fs::read_to_string(cache.join(format!("{}.narinfo", path.hash_part()))).unwrap();
+            let narinfo: NarInfo = text.parse().unwrap();
+            assert_eq!(narinfo.to_string(), text);
+            let mut info = from.info(path).unwrap().unwrap();
+            info.sign(&key);
+            assert!(
+                info.signatures.iter().all(|signature| narinfo.info.signatures.contains(signature))
+            );
+        }
+
+        let url = serve(cache.clone());
+        let store = directory.path().join(format!("store-{compression}"));
+        let to = Store::open(&store).unwrap();
+        // The paths of the system may have a content address or another signature, so one without
+        // either shows that the key is needed.
+        let untrusted = BinaryCache::new(&url, Vec::new());
+        assert_eq!(to.substitute(&[untrusted], [shell.clone()]).unwrap(), [shell.clone()].into());
+        let trusted = BinaryCache::new(&url, vec![public.clone()]);
+        assert!(to.substitute(std::slice::from_ref(&trusted), [shell.clone()]).unwrap().is_empty());
+        assert_eq!(to.paths().unwrap(), paths);
+        verify(&store);
+
+        // A closure that is not complete in the cache is not copied.
+        let missing = paths.iter().find(|path| **path != shell).unwrap();
+        fs::remove_file(cache.join(format!("{}.narinfo", missing.hash_part()))).unwrap();
+        let to = Store::open(directory.path().join(format!("partial-{compression}"))).unwrap();
+        assert_eq!(to.substitute(&[trusted], [shell.clone()]).unwrap(), [shell.clone()].into());
+        assert!(to.paths().unwrap().is_empty());
+    }
+    println!("binary caches: {} paths compared three times, 0 differ", paths.len());
+}
+
+#[test]
+#[ignore = "reads cache.nixos.org"]
+fn public_cache() {
+    let key = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=".parse().unwrap();
+    let cache = BinaryCache::new("https://cache.nixos.org", vec![key]);
+    let shell = installed("/run/current-system/sw/bin/bash");
+    let paths = system().closure([shell.clone()]).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let to = Store::open(directory.path()).unwrap();
+    assert!(to.substitute(&[cache], [shell]).unwrap().is_empty());
+    assert_eq!(to.paths().unwrap(), paths);
+    verify(directory.path());
+    println!("cache.nixos.org: {} paths copied", paths.len());
 }

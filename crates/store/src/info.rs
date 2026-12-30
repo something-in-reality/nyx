@@ -243,12 +243,12 @@ impl FromStr for NarInfo {
 
     fn from_str(text: &str) -> Result<Self> {
         let error = |reason: &str| Error::NarInfo(reason.to_owned());
-        let field = |name: &str| {
-            let mut values =
-                text.lines().filter_map(move |line| line.strip_prefix(name)?.strip_prefix(": "));
-            values.next()
+        let fields = |name: &'static str| {
+            text.lines()
+                .filter_map(move |line| Some(line.strip_prefix(name)?.strip_prefix(':')?.trim()))
         };
-        let required = |name: &str| field(name).ok_or_else(|| error(&format!("no {name}")));
+        let field = |name| fields(name).next().filter(|value| !value.is_empty());
+        let required = |name| field(name).ok_or_else(|| error(&format!("no {name}")));
         let size = |text: &str| text.parse().map_err(|_| error("a size is not a number"));
         let nar_hash: Hash = required("NarHash")?.parse()?;
         if nar_hash.algorithm() != Algorithm::Sha256 {
@@ -258,7 +258,8 @@ impl FromStr for NarInfo {
             path: required("StorePath")?.parse()?,
             nar_hash,
             nar_size: size(required("NarSize")?)?,
-            references: required("References")?
+            references: field("References")
+                .unwrap_or_default()
                 .split_ascii_whitespace()
                 .map(StorePath::from_base_name)
                 .collect::<Result<_>>()?,
@@ -266,15 +267,8 @@ impl FromStr for NarInfo {
                 .filter(|deriver| *deriver != "unknown-deriver")
                 .map(StorePath::from_base_name)
                 .transpose()?,
-            signatures: text
-                .lines()
-                .filter_map(|line| line.strip_prefix("Sig: "))
-                .map(str::parse)
-                .collect::<Result<_>>()?,
-            content_address: field("CA")
-                .filter(|address| !address.is_empty())
-                .map(str::parse)
-                .transpose()?,
+            signatures: fields("Sig").map(str::parse).collect::<Result<_>>()?,
+            content_address: field("CA").map(str::parse).transpose()?,
             is_built_here: false,
         };
         let compression = match required("Compression")? {
