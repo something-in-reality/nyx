@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt::{self, Display},
     path::{Component, Path, PathBuf},
 };
 
@@ -16,7 +17,7 @@ use crate::{
 };
 
 /// Where a flake is: a source, and a directory in it, which may contain `.` and `..`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Location {
     pub(crate) source: Reference,
     pub(crate) directory: String,
@@ -57,22 +58,33 @@ impl Location {
         let directory = format!("{}{separator}{path}", self.directory);
         Self { source: self.source.clone(), directory }
     }
+
+    /// The location without `.` and `..` in its directory.
+    pub(crate) fn normalize(&self) -> Result<Self> {
+        let mut parts = Vec::new();
+        for part in self.directory.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    let outside =
+                        || Error::Flake(format!("'{}' is outside of the source", self.directory));
+                    parts.pop().ok_or_else(outside)?;
+                }
+                part => parts.push(part),
+            }
+        }
+        Ok(Self { source: self.source.clone(), directory: parts.join("/") })
+    }
 }
 
-/// The path without `.` and `..`.
-fn normalize(path: &str) -> Result<String> {
-    let mut parts = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                let outside = || Error::Flake(format!("the path '{path}' is outside of the flake"));
-                parts.pop().ok_or_else(outside)?;
-            }
-            part => parts.push(part),
+impl Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut reference = self.source.clone();
+        if !self.directory.is_empty() {
+            reference.set("dir", self.directory.as_str().into());
         }
+        reference.fmt(f)
     }
-    Ok(parts.join("/"))
 }
 
 impl Flake {
@@ -83,13 +95,13 @@ impl Flake {
         location: &Location,
     ) -> Result<Self> {
         let source = fetcher.fetch(&location.source)?;
-        let relative = normalize(&location.directory)?;
-        let directory = source.files.join(&relative);
+        let location = location.normalize()?;
+        let directory = source.files.join(&location.directory);
         if !directory.join("flake.nix").is_file() {
             return Err(Error::Flake(format!(
                 "'{}' has no file '{}'",
                 location.source,
-                Path::new(&relative).join("flake.nix").display()
+                Path::new(&location.directory).join("flake.nix").display()
             )));
         }
         let lock = directory.join("flake.lock");
@@ -98,7 +110,8 @@ impl Flake {
         } else {
             None
         };
-        let inputs = Reader { evaluator, source: &source, directory: &relative }.read()?;
+        let inputs =
+            Reader { evaluator, source: &source, directory: &location.directory }.read()?;
         Ok(Self { inputs, lock })
     }
 }

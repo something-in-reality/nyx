@@ -96,8 +96,8 @@ struct Update<'a, 'e> {
     overrides: BTreeMap<InputPath, Wanted>,
     /// Where the flakes of the graph are.
     locations: BTreeMap<InputPath, Location>,
-    /// The flakes that were fetched between the root and the current input, by what they were fetched from.
-    ancestors: Vec<Reference>,
+    /// The flakes between the root and the current input that the lock file did not have.
+    ancestors: Vec<Location>,
     lock: LockFile,
 }
 
@@ -218,9 +218,6 @@ impl Update<'_, '_> {
             input.locked = source.locked.clone();
             input.is_flake = source.is_flake;
         } else if input.parent.is_none() || input.locked != input.original {
-            if input.is_flake && self.ancestors.contains(&wanted) {
-                return Err(Error::Cycle(wanted.to_string()));
-            }
             if self.options.is_final && !input.locked.is_locked() {
                 return Err(Error::Unlocked(input.locked.to_string()));
             }
@@ -241,9 +238,17 @@ impl Update<'_, '_> {
         if !is_flake {
             return Ok(number);
         }
-        let is_fetched = old.is_none();
-        if is_fetched {
-            self.ancestors.push(wanted);
+        let is_new = old.is_none();
+        if is_new {
+            let flake = if wanted.is_relative() {
+                location.normalize()?
+            } else {
+                Location { source: wanted, directory: String::new() }
+            };
+            if self.ancestors.contains(&flake) {
+                return Err(Error::Cycle(flake.to_string()));
+            }
+            self.ancestors.push(flake);
         }
         match old {
             Some((old, _)) if !self.is_changed(path, path, &old) => {
@@ -257,7 +262,7 @@ impl Update<'_, '_> {
                 self.lock_inputs(number, path, wanted, old.map(|(old, _)| old).or(own).as_ref())?;
             }
         }
-        if is_fetched {
+        if is_new {
             self.ancestors.pop();
         }
         Ok(number)

@@ -27,7 +27,7 @@ fn get(
     let mut evaluator = Evaluator::new(&arena, settings);
     let reference = Reference::parse(reference)?;
     let flake = flakes.get(&mut evaluator, &reference, options)?;
-    let mut json = |name: &&str| {
+    let json = |name: &&str| {
         let value = evaluator.attribute(flake.outputs, &[name])?;
         evaluator.json(value)
     };
