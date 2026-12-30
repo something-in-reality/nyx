@@ -19,6 +19,10 @@ pub(crate) enum Relation {
     Deriver,
     /// They are valid outputs of the path, a derivation.
     Output,
+    /// They are the outputs of which the path is the [`Deriver`](Self::Deriver).
+    Built,
+    /// They are the valid derivations of which the path is an [`Output`](Self::Output).
+    Derivation,
 }
 
 impl Relation {
@@ -45,6 +49,17 @@ impl Relation {
                  JOIN DerivationOutputs o ON o.drv = a.id
                  JOIN ValidPaths b ON b.path = o.path
                  WHERE a.path = ?1"
+            }
+            Self::Built => {
+                "SELECT b.path FROM ValidPaths a
+                 JOIN DerivationOutputs o ON o.drv = a.id
+                 JOIN ValidPaths b ON b.path = o.path AND b.deriver = a.path
+                 WHERE a.path = ?1"
+            }
+            Self::Derivation => {
+                "SELECT b.path FROM DerivationOutputs o
+                 JOIN ValidPaths b ON b.id = o.drv
+                 WHERE o.path = ?1"
             }
         }
     }
@@ -196,12 +211,13 @@ impl Database {
         Ok(())
     }
 
-    /// Makes a path that no other valid path refers to invalid.
-    pub(crate) fn invalidate(&self, path: &StorePath) -> Result<()> {
-        self.connection
-            .prepare_cached("DELETE FROM ValidPaths WHERE path = ?1")?
-            .execute([path.to_string()])?;
-        Ok(())
+    /// Makes a path invalid, unless another valid path refers to it. Returns whether it is invalid now.
+    pub(crate) fn invalidate(&self, path: &StorePath) -> Result<bool> {
+        let mut statement = self.connection.prepare_cached(
+            "DELETE FROM ValidPaths WHERE path = ?1 AND NOT EXISTS
+             (SELECT 1 FROM Refs WHERE reference = ValidPaths.id AND referrer != ValidPaths.id)",
+        )?;
+        Ok(statement.execute([path.to_string()])? > 0)
     }
 }
 

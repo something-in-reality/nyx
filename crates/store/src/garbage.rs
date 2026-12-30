@@ -70,6 +70,20 @@ impl Live<'_> {
     fn contains(&self, path: &StorePath) -> bool {
         self.hash_parts.contains(path.hash_part())
     }
+
+    /// Whether a kept path needs `path`. One that was not valid when a process asked to keep it did
+    /// not show what it needs then.
+    fn need(&self, path: &StorePath) -> Result<bool> {
+        let database = self.store.database();
+        let mut paths = database.related(path, Relation::Referrer)?;
+        if self.options.keep_derivations {
+            paths.extend(database.related(path, Relation::Built)?);
+        }
+        if self.options.keep_outputs {
+            paths.extend(database.related(path, Relation::Derivation)?);
+        }
+        Ok(paths.iter().any(|path| self.contains(path)))
+    }
 }
 
 impl LocalStore {
@@ -98,6 +112,10 @@ impl LocalStore {
     /// Other processes may use the store meanwhile. A path stays once a process has registered it
     /// with [`LocalStore::add_temp_root`].
     ///
+    /// Nix 2.35 records a path that it registers during a collection only after the collection has
+    /// confirmed it. If that collection ends and another one starts in between, the other one,
+    /// whether it is of this crate or of Nix, may remove the path.
+    ///
     /// # Errors
     ///
     /// If the roots cannot be read, or removing a path fails. The paths that remain are valid.
@@ -120,19 +138,18 @@ impl LocalStore {
             if live.contains(&path) || !self.is_valid(&path)? {
                 continue;
             }
-            let mut referrers = self.database().related(&path, Relation::Referrer)?;
-            referrers.retain(|referrer| *referrer != path);
-            if referrers.iter().any(|referrer| live.contains(referrer)) {
-                // The referrer became valid after a process had asked to keep it.
+            if live.need(&path)? {
                 live.keep(path)?;
                 continue;
             }
-            if !referrers.is_empty() {
+            if !self.database().invalidate(&path)? {
+                let referrers = self.database().related(&path, Relation::Referrer)?;
+                let referrers = referrers.into_iter().filter(|referrer| *referrer != path);
+                let referrers: Vec<_> = referrers.collect();
                 paths.push(path);
-                paths.append(&mut referrers);
+                paths.extend(referrers);
                 continue;
             }
-            self.database().invalidate(&path)?;
             garbage.freed += tree::remove(&self.real_path(&path))?;
             garbage.paths.push(path);
         }
@@ -143,34 +160,36 @@ impl LocalStore {
                 return Ok(garbage);
             }
             requests.serve(|path| live.keep(path))?;
-            let entry = entry.at(directory)?;
-            let name = entry.file_name();
-            if name != ".links" && !self.is_used(&name, &live)? {
-                garbage.freed += tree::remove(&entry.path())?;
-            }
+            garbage.freed += self.remove_unused(&entry.at(directory)?.file_name(), &live)?;
         }
         garbage.freed += self.remove_unused_links()?;
         Ok(garbage)
     }
 
-    /// Whether a file in the store directory belongs to a path that is valid or kept, or a process
-    /// holds a lock on it.
-    fn is_used(&self, name: &OsStr, live: &Live<'_>) -> Result<bool> {
-        let Some(text) = name.to_str() else { return Ok(false) };
-        if text.get(..32).is_some_and(|hash| live.hash_parts.contains(hash)) {
-            return Ok(true);
+    /// Removes a file in the store directory, unless it belongs to a path that is valid or kept, or
+    /// a process holds a lock on it. Returns the number of bytes that this frees.
+    fn remove_unused(&self, name: &OsStr, live: &Live<'_>) -> Result<u64> {
+        let text = name.to_str().unwrap_or_default();
+        let is_kept = text.get(..32).is_some_and(|hash| live.hash_parts.contains(hash));
+        if name == ".links" || is_kept {
+            return Ok(0);
         }
-        if name.as_bytes().starts_with(b"tmp-") {
-            let path = self.store_dir().join(name);
+        if let Ok(path) = StorePath::from_base_name(text)
+            && self.is_valid(&path)?
+        {
+            return Ok(0);
+        }
+        let path = self.store_dir().join(name);
+        let mut directory = None;
+        if name.as_bytes().starts_with(b"tmp-") && path.is_dir() {
             // The process that made it may remove it meanwhile.
-            return Ok(
-                path.is_dir() && File::open(&path).is_ok_and(|file| file.try_lock().is_err())
-            );
+            directory = File::open(&path).ok();
         }
-        match StorePath::from_base_name(text) {
-            Ok(path) => self.is_valid(&path),
-            Err(_) => Ok(false),
+        // A process that waits for the lock gets it after the directory is removed.
+        if directory.as_ref().is_some_and(|directory| directory.try_lock().is_err()) {
+            return Ok(0);
         }
+        tree::remove(&path)
     }
 
     /// Removes the files in `.links`, through which Nix shares equal files, that no path has.
@@ -186,5 +205,99 @@ impl LocalStore {
             }
         }
         Ok(freed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::thread;
+
+    use super::*;
+    use crate::{Algorithm, Derivation, Hash, HashModulo, Outputs, PathInfo, nar};
+
+    /// A process asks to keep a path, then adds it, and the collection goes on.
+    #[test]
+    fn a_path_that_becomes_valid_during_a_collection_keeps_what_it_needs() {
+        let directory = tempfile::tempdir().unwrap();
+        let process = LocalStore::open(directory.path()).unwrap();
+        let reference = process.add_text("reference", b"", BTreeSet::new()).unwrap();
+        let mut derivation = Derivation {
+            name: "output".to_owned(),
+            outputs: Outputs::InputAddressed(BTreeMap::new()),
+            input_derivations: BTreeMap::new(),
+            input_sources: BTreeSet::new(),
+            platform: "x86_64-linux".into(),
+            builder: "/bin/sh".into(),
+            arguments: Vec::new(),
+            environment: BTreeMap::new(),
+        };
+        let outputs = HashModulo::default()
+            .output_paths(&derivation, ["out"], |path| process.derivation(path))
+            .unwrap();
+        let output = outputs["out"].clone();
+        derivation.set_outputs(Outputs::InputAddressed(outputs)).unwrap();
+        let derivation = process.add_derivation(&derivation).unwrap();
+        // The paths are valid, and no process uses them.
+        drop(process);
+
+        let store = LocalStore::open(directory.path()).unwrap();
+        let mut live = store.live(GarbageOptions::default()).unwrap();
+        live.keep(output.clone()).unwrap();
+        let options =
+            GarbageOptions { keep_derivations: false, keep_outputs: true, max_freed: u64::MAX };
+        let mut with_outputs = store.live(options).unwrap();
+        with_outputs.keep(derivation.clone()).unwrap();
+        assert!(!live.need(&reference).unwrap() && !live.need(&derivation).unwrap());
+        assert!(store.database().invalidate(&reference).unwrap());
+
+        let process = LocalStore::open(directory.path()).unwrap();
+        process.add_text("reference", b"", BTreeSet::new()).unwrap();
+        let archive = nar::of_file(b"");
+        let info = PathInfo {
+            path: output.clone(),
+            nar_hash: Hash::of(Algorithm::Sha256, &archive),
+            nar_size: archive.len() as u64,
+            references: [reference.clone()].into(),
+            deriver: Some(derivation.clone()),
+            signatures: Vec::new(),
+            content_address: None,
+            is_built_here: true,
+        };
+        process.add(&info, archive.as_slice()).unwrap();
+        assert!(live.need(&reference).unwrap() && live.need(&derivation).unwrap());
+        assert!(with_outputs.need(&output).unwrap() && !live.need(&output).unwrap());
+        assert!(!store.database().invalidate(&reference).unwrap());
+        assert!(store.is_valid(&reference).unwrap());
+    }
+
+    /// Nix locks a new temporary directory, and uses it if it exists then.
+    #[test]
+    fn a_temporary_directory_is_locked_until_it_is_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let path = store.store_dir().join("tmp-1");
+        let mut was_seen = false;
+        while !was_seen {
+            fs::create_dir(&path).unwrap();
+            for i in 0..2000 {
+                fs::write(path.join(i.to_string()), "").unwrap();
+            }
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            let file = File::open(&path).unwrap();
+            thread::scope(|scope| {
+                let collector = scope.spawn(|| store.collect_garbage(GarbageOptions::default()));
+                // The collector changes the permissions, and then removes the files.
+                while file.metadata().unwrap().mode() & 0o777 == 0o755 {}
+                let is_locked = file.try_lock().is_err();
+                if path.exists() {
+                    assert!(is_locked, "the directory is removed without a lock");
+                    was_seen = true;
+                }
+                collector.join().unwrap().unwrap();
+            });
+            assert!(!path.exists());
+        }
     }
 }
