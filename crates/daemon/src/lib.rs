@@ -1,6 +1,6 @@
 //! Stores that a Nix daemon manages, on this machine or on another one.
 //!
-//! [`Daemon`] implements [`Store`] and [`Build`] with the protocol that Nix 2.24 and later speak. The
+//! [`Daemon`] implements [`Store`] and [`Build`] with the versions 1.37 and later of the protocol. The
 //! protocol itself is from [Harmonia](https://github.com/nix-community/harmonia), whose client is
 //! asynchronous. [`Daemon`] is synchronous, and its methods may be called from an asynchronous
 //! runtime, of which they block one thread.

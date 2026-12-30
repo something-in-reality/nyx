@@ -43,6 +43,15 @@ pub(crate) struct StoreOptions {
         value_name = "KEYS"
     )]
     trusted_public_keys: String,
+    /// Paths of this machine that builders in a local store see, separated by spaces, as in `/bin/sh=<path>`
+    #[arg(
+        long,
+        global = true,
+        default_value = "",
+        hide_default_value = true,
+        value_name = "PATHS"
+    )]
+    sandbox_paths: String,
 }
 
 /// A store, and what builds in it.
@@ -97,6 +106,9 @@ impl StoreOptions {
         if self.cores > 0 {
             options.cores = self.cores;
         }
+        let paths = self.sandbox_paths.split_whitespace();
+        let paths = paths.map(|path| path.split_once('=').unwrap_or((path, path)));
+        options.paths = paths.map(|(inside, outside)| (inside.into(), outside.into())).collect();
         let caches = self.substituters.split_whitespace();
         options.caches = caches.map(|url| BinaryCache::new(url, keys.clone())).collect();
         let builder = Arc::new(Builder::new(store.clone(), options, log));

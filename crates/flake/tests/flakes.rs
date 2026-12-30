@@ -1,7 +1,7 @@
 //! Locks and evaluates flakes, whose lock files and hashes are those of Nix.
 
 use eval::{Arena, Evaluator, Settings};
-use flake::{Flakes, LockOptions, Reference};
+use flake::{Flakes, LockFile, LockOptions, Reference};
 use std::{
     collections::BTreeSet, error::Error, fs, path::Path, process::Command, rc::Rc, sync::Arc,
 };
@@ -108,4 +108,24 @@ fn an_update_leaves_the_other_inputs() {
     let updates = BTreeSet::from([vec!["b".to_owned()]]);
     let options = LockOptions { updates, ..LockOptions::default() };
     assert_eq!(get(&url("flake"), &options, &["values"]).unwrap().1, ["[1,2]"]);
+}
+
+#[test]
+fn a_directory_in_a_repository_is_a_flake() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    commit(&root, "{ outputs = _: { }; }").unwrap();
+    fs::create_dir_all(root.join("a b/inner")).unwrap();
+    let resolve = |text: &str| Reference::resolve(text, &root.join("a b"));
+    assert_eq!(resolve("./inner").unwrap().to_string(), format!("git+file://{}", root.display()));
+    fs::write(root.join("a b/flake.nix"), "{ outputs = _: { }; }").unwrap();
+    let flake = resolve("./inner").unwrap();
+    assert_eq!(flake.to_string(), format!("git+file://{}?dir=a%20b", root.display()));
+    assert!(resolve("/").is_err());
+
+    assert_eq!(flake.write_lock(&LockFile::default()).unwrap(), root.join("a b/flake.lock"));
+    let git = Command::new("git").arg("-C").arg(&root).args(["ls-files", "a b"]).output().unwrap();
+    assert_eq!(git.stdout, b"a b/flake.lock\n");
+    let commit = Reference::parse(&format!("git+file://{}?ref=main", root.display())).unwrap();
+    assert!(commit.write_lock(&LockFile::default()).is_err());
 }

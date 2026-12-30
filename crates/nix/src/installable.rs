@@ -89,6 +89,7 @@ fn parse_attribute(text: &str) -> Result<Vec<String>> {
             Some(quoted) => quoted
                 .split_once('"')
                 .with_context(|| format!("a quote is missing in the attribute '{text}'"))?,
+            None if rest.starts_with('.') => bail!("the attribute '{text}' has an empty name"),
             None => rest.split_at(rest.find('.').unwrap_or(rest.len())),
         };
         names.push(name.to_owned());
