@@ -84,7 +84,7 @@ impl FromStr for Algorithm {
     }
 }
 
-/// A text encoding of a [`Hash`].
+/// A text encoding of a [`struct@Hash`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
     /// Lowercase hexadecimal digits.
@@ -208,7 +208,7 @@ impl FromStr for Hash {
     }
 }
 
-/// Computes the [`Hash`] of what is written to it.
+/// Computes the [`struct@Hash`] of what is written to it.
 pub struct Hasher {
     algorithm: Algorithm,
     state: Box<dyn DynDigest + Send>,
