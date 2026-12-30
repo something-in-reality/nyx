@@ -1,0 +1,12 @@
+# Read by rustup and by the flake (rust-overlay).
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = [
+  "rustfmt",
+  "clippy",
+  "rust-analyzer",
+  "rust-src",
+]
+# The target every component builds for.
+targets = ["wasm32-wasip3"]
