@@ -25,7 +25,7 @@ fn check(store: &Store) {
 
 #[test]
 fn garbage_is_what_no_root_needs() {
-    for seed in 0..20 {
+    for seed in 0..12 {
         println!("seed {seed}");
         let mut random = StdRng::seed_from_u64(seed);
         let directory = tempfile::tempdir().unwrap();

@@ -156,7 +156,11 @@ pub(crate) fn find(state: &Path) -> Result<BTreeSet<(StorePath, PathBuf)>> {
 fn find_links(directory: &Path, roots: &mut BTreeSet<(StorePath, PathBuf)>) -> Result<()> {
     let mut directories = vec![directory.to_owned()];
     while let Some(directory) = directories.pop() {
-        for entry in fs::read_dir(&directory).at(&directory)? {
+        let entries = match fs::read_dir(&directory) {
+            Err(error) if is_missing(&error) => continue,
+            entries => entries.at(&directory)?,
+        };
+        for entry in entries {
             let entry = entry.at(&directory)?;
             let path = entry.path();
             let kind = entry.file_type().at(&path)?;

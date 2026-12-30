@@ -87,7 +87,7 @@ impl Store {
 
     fn live(&self, options: GarbageOptions) -> Result<Live<'_>> {
         let mut live = Live { store: self, options, hash_parts: HashSet::new() };
-        for (root, _) in self.roots()? {
+        for (root, _) in roots::find(self.state_dir())? {
             live.keep(root)?;
         }
         Ok(live)
@@ -162,7 +162,10 @@ impl Store {
         }
         if name.as_bytes().starts_with(b"tmp-") {
             let path = self.store_dir().join(name);
-            return Ok(path.is_dir() && File::open(&path).at(&path)?.try_lock().is_err());
+            // The process that made it may remove it meanwhile.
+            return Ok(
+                path.is_dir() && File::open(&path).is_ok_and(|file| file.try_lock().is_err())
+            );
         }
         match StorePath::from_base_name(text) {
             Ok(path) => self.is_valid(&path),
