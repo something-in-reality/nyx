@@ -13,7 +13,7 @@ impl Client {
     pub(crate) fn new() -> Self {
         let roots = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
         let configuration = ureq::Agent::config_builder()
-            .user_agent("nix")
+            .user_agent("nyx")
             .tls_config(roots)
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_mins(1)))

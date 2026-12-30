@@ -44,7 +44,7 @@ pub enum Error {
         /// The cause.
         reason: String,
     },
-    /// The program `nix-sandbox` fails, for this reason. A [`Builder`](crate::Builder) returns
+    /// The program `nyx-sandbox` fails, for this reason. A [`Builder`](crate::Builder) returns
     /// [`Error::Start`] instead.
     #[error("{0}")]
     Sandbox(String),

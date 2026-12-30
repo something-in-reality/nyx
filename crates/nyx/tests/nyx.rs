@@ -1,6 +1,6 @@
 //! Runs the program, on its own and beside the installed Nix.
 //!
-//! The tests that need Nix run on request: `cargo test --test nix -- --ignored`.
+//! The tests that need Nix run on request: `cargo test -p nyx -- --ignored`.
 
 #![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 
@@ -48,8 +48,8 @@ impl Files {
     }
 
     /// The output of this program, which succeeds.
-    fn nix(&self, arguments: &[&str]) -> String {
-        let output = self.run(env!("CARGO_BIN_EXE_nix"), arguments);
+    fn nyx(&self, arguments: &[&str]) -> String {
+        let output = self.run(env!("CARGO_BIN_EXE_nyx"), arguments);
         assert!(output.status.success(), "{arguments:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap()
     }
@@ -100,25 +100,25 @@ fn wait_for(condition: impl Fn() -> bool) {
 fn flakes_are_locked_and_evaluated() {
     let files = Files::new();
     let store = files.path("store");
-    let nix = |arguments: &[&str]| {
-        files.nix(&[&["--store", store.to_str().unwrap()], arguments].concat())
+    let nyx = |arguments: &[&str]| {
+        files.nyx(&[&["--store", store.to_str().unwrap()], arguments].concat())
     };
-    nix(&["flake", "update"]);
+    nyx(&["flake", "update"]);
     let lock = fs::read_to_string(files.path("flake/flake.lock")).unwrap();
     assert!(lock.contains(r#""path": "./input""#), "{lock}");
-    assert_eq!(nix(&["eval", "--raw", ".#value.text"]), "text");
-    assert_eq!(nix(&["eval", "--json", ".#value.\"a.b\""]), "[1,null]\n");
+    assert_eq!(nyx(&["eval", "--raw", ".#value.text"]), "text");
+    assert_eq!(nyx(&["eval", "--json", ".#value.\"a.b\""]), "[1,null]\n");
     let apply = ["eval", "--json", "--apply", "text: text + \"!\"", ".#value.text"];
-    assert_eq!(nix(&apply), "\"text!\"\n");
+    assert_eq!(nyx(&apply), "\"text!\"\n");
 
-    let source = nix(&["path-info", ".#source"]);
-    let derivation = nix(&["path-info", "--derivation"]);
-    let closure = nix(&["path-info", "--recursive", derivation.trim()]);
+    let source = nyx(&["path-info", ".#source"]);
+    let derivation = nyx(&["path-info", "--derivation"]);
+    let closure = nyx(&["path-info", "--recursive", derivation.trim()]);
     assert!(closure.contains(&source) && closure.ends_with(&derivation), "{closure}");
     let to = files.path("other");
     let to = to.to_str().unwrap();
-    nix(&["copy", "--to", to, derivation.trim()]);
-    assert_eq!(files.nix(&["--store", to, "path-info", "-r", derivation.trim()]), closure);
+    nyx(&["copy", "--to", to, derivation.trim()]);
+    assert_eq!(files.nyx(&["--store", to, "path-info", "-r", derivation.trim()]), closure);
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn output_is_that_of_nix() {
     ];
     for command in commands {
         let arguments = [&["--store", &url], *command].concat();
-        let ours = files.run(env!("CARGO_BIN_EXE_nix"), &arguments);
+        let ours = files.run(env!("CARGO_BIN_EXE_nyx"), &arguments);
         let theirs = files.run("nix", &arguments);
         assert_eq!(ours.status.code(), theirs.status.code(), "{command:?}: {ours:?} {theirs:?}");
         let text = |output: Output| String::from_utf8(output.stdout).unwrap();
@@ -190,8 +190,8 @@ fn builds_on_another_machine() {
         files.path("user").display(),
         files.daemon("there").display(),
     );
-    let nix = |store: &str, arguments: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_nix"));
+    let nyx = |store: &str, arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nyx"));
         command.args(arguments).current_dir(files.path("flake"));
         command.env("NIX_SSHOPTS", format!("-F '{}'", client.display()));
         command.env("XDG_CACHE_HOME", files.path("cache")).env("NIX_REMOTE", store);
@@ -200,16 +200,16 @@ fn builds_on_another_machine() {
         String::from_utf8(output.stdout).unwrap()
     };
     let evaluate = ["build", "--no-link", "--print-out-paths", "--eval-store", &here];
-    let path = nix(&there, &[&evaluate[..], &[".#imported"]].concat());
-    // As Locket does: the evaluation writes the derivations, and then they are built.
-    let derivation = nix(&here, &["eval", "--raw", ".#packages", "--apply", SELECT]);
-    let outputs = nix(&there, &[&evaluate[..], &[&format!("{derivation}^*")]].concat());
+    let path = nyx(&there, &[&evaluate[..], &[".#imported"]].concat());
+    // The evaluation writes the derivations, and then they are built.
+    let derivation = nyx(&here, &["eval", "--raw", ".#packages", "--apply", SELECT]);
+    let outputs = nyx(&there, &[&evaluate[..], &[&format!("{derivation}^*")]].concat());
     assert_eq!(outputs.lines().count(), 2);
 
     let info =
-        |store: &str| nix(store, &["path-info", "--json", "--json-format", "1", path.trim()]);
+        |store: &str| nyx(store, &["path-info", "--json", "--json-format", "1", path.trim()]);
     assert_eq!(info(&here), format!("{{\"{}\":null}}\n", path.trim()));
-    nix(&here, &["copy", "--no-check-sigs", "--from", &there, path.trim()]);
+    nyx(&here, &["copy", "--no-check-sigs", "--from", &there, path.trim()]);
     assert_eq!(info(&here), info(&there).replace("\"ultimate\":true", "\"ultimate\":false"));
 }
 

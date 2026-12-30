@@ -4,7 +4,7 @@
 //! copies what a binary cache has, and builds the rest. A builder runs in a sandbox that has only
 //! its inputs, as the manual of Nix specifies.
 //!
-//! The sandbox is set up by the program `nix-sandbox` of this crate, which is installed beside the
+//! The sandbox is set up by the program `nyx-sandbox` of this crate, which is installed beside the
 //! program that builds; [`Options::sandbox`] names it.
 
 mod attributes;

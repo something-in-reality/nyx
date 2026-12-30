@@ -1,4 +1,4 @@
-//! The program `nix`: evaluates, locks and builds flakes, and copies and describes store paths.
+//! The program `nyx`: evaluates, locks and builds flakes, and copies and describes store paths.
 //!
 //! The commands and options are those of Nix 2.35.
 

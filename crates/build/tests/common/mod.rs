@@ -14,7 +14,7 @@ use store::{
 };
 use tempfile::TempDir;
 
-const SANDBOX: &str = "nix-sandbox";
+const SANDBOX: &str = "nyx-sandbox";
 
 /// A directory that contains a store and the program for the sandbox. It is removed with this value.
 #[derive(Debug)]
@@ -25,7 +25,7 @@ impl Root {
         // The users for builds have to reach the store and the program for the sandbox.
         let root = tempfile::tempdir_in("/tmp").unwrap();
         fs::set_permissions(root.path(), Permissions::from_mode(0o755)).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_nix-sandbox"), root.path().join(SANDBOX)).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_nyx-sandbox"), root.path().join(SANDBOX)).unwrap();
         Self(root)
     }
 
@@ -43,7 +43,7 @@ impl Drop for Root {
 
 /// The options that both this crate and Nix are run with.
 pub(crate) fn options() -> Options {
-    let mut options = Options::new(env!("CARGO_BIN_EXE_nix-sandbox"));
+    let mut options = Options::new(env!("CARGO_BIN_EXE_nyx-sandbox"));
     options.cores = 3;
     options.features = ["big-parallel".to_owned()].into();
     options.paths = [(PathBuf::from("/bin/sh"), shell().to_owned())].into();

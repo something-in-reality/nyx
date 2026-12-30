@@ -148,7 +148,7 @@ impl LockedFlake<'_> {
 pub fn cache_directory() -> Option<PathBuf> {
     let cache = env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
     let cache = cache.or_else(|| Some(env::home_dir()?.join(".cache")));
-    Some(cache?.join("nix/flakes"))
+    Some(cache?.join("nyx"))
 }
 
 impl Flakes {

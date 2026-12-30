@@ -15,7 +15,7 @@ use crate::stores::{Opened, StoreOptions};
 
 /// Evaluates and builds flakes, and copies and describes store paths
 #[derive(Debug, Parser)]
-#[command(name = "nix", version, propagate_version = true)]
+#[command(name = "nyx", version, propagate_version = true)]
 pub(crate) struct Arguments {
     #[command(flatten)]
     stores: StoreOptions,

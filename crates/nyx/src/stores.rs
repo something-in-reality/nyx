@@ -101,7 +101,7 @@ impl StoreOptions {
         let keys = keys.map(str::parse).collect::<store::Result<Vec<PublicKey>>>()?;
         let root = if directory == "local" { "/" } else { directory };
         let store = Arc::new(LocalStore::open(root)?.with_keys(keys.clone()));
-        let mut options = Options::new(env::current_exe()?.with_file_name("nix-sandbox"));
+        let mut options = Options::new(env::current_exe()?.with_file_name("nyx-sandbox"));
         options.jobs = self.max_jobs;
         if self.cores > 0 {
             options.cores = self.cores;

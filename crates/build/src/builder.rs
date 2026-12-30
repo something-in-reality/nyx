@@ -22,7 +22,7 @@ use crate::{Error, Result, builtins};
 /// How a [`Builder`] builds.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// The program `nix-sandbox`.
+    /// The program `nyx-sandbox`.
     pub sandbox: PathBuf,
     /// The binary caches from which outputs are copied instead of building them.
     pub caches: Vec<BinaryCache>,

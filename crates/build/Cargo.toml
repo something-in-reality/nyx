@@ -29,7 +29,7 @@ rand = "0.10"
 tempfile = "3"
 
 [[bin]]
-name = "nix-sandbox"
+name = "nyx-sandbox"
 path = "src/bin/sandbox.rs"
 
 [lints]

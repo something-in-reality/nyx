@@ -104,7 +104,7 @@ fn killed() {
         let mut lines = BufReader::new(process.stdout.take().unwrap()).lines().map(Result::unwrap);
         assert!(lines.any(|line| line.contains("ready")));
         let id = Pid::from_child(&process);
-        let program = root.path().join("nix-sandbox");
+        let program = root.path().join("nyx-sandbox");
         match victim {
             Victim::Main(signal) => kill_process(id, signal).unwrap(),
             Victim::Supervisor => {

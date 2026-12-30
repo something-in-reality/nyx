@@ -56,7 +56,7 @@ fn fetch(environment: Environment<'_>) -> Result<()> {
         .filter_map(|name| environment.get(name))
         .find(|proxy| !proxy.is_empty() && !is_exempt);
     let agent = ureq::Agent::config_builder()
-        .user_agent("nix")
+        .user_agent("nyx")
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_mins(5)))
         .proxy(proxy.map(ureq::Proxy::new).transpose().map_err(failed)?)

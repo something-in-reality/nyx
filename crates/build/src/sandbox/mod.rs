@@ -1,6 +1,6 @@
 //! Running a program in a sandbox.
 //!
-//! The process that builds has threads, so it executes the program `nix-sandbox` to set up the
+//! The process that builds has threads, so it executes the program `nyx-sandbox` to set up the
 //! sandbox. That process is the supervisor. It enters the namespaces and executes itself again; this
 //! second process confines itself and then executes the builder. The builder lives until its output
 //! ends or the process that builds ends, whichever is first: both close the socket on which the
@@ -144,7 +144,7 @@ fn open_terminal(user: Option<u32>) -> Result<(File, File)> {
     Ok((output.into(), terminal.into()))
 }
 
-/// Runs the program `nix-sandbox`, which [`Options::sandbox`](crate::Options::sandbox) names.
+/// Runs the program `nyx-sandbox`, which [`Options::sandbox`](crate::Options::sandbox) names.
 ///
 /// It is for this crate only, and reads what to do from its standard input.
 pub fn sandbox_main() -> ExitCode {
@@ -185,7 +185,7 @@ fn start(request: &[u8]) -> Result<(Child, platform::Confinement)> {
     let confinement = parse(request)?.confinement;
     platform::isolate(&confinement)?;
     let (mut socket, theirs) = UnixStream::pair().at("socket")?;
-    let this = env::current_exe().at("nix-sandbox")?;
+    let this = env::current_exe().at("nyx-sandbox")?;
     let mut command = Command::new(&this);
     command.arg(INSIDE).stdin(OwnedFd::from(theirs));
     let mut child = command.spawn().at(&this)?;

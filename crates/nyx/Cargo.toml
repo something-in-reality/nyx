@@ -1,5 +1,5 @@
 [package]
-name = "nix"
+name = "nyx"
 description = "Evaluates and builds flakes"
 version.workspace = true
 edition.workspace = true

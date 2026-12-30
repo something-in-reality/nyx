@@ -1230,24 +1230,6 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.1.0"
-dependencies = [
- "anstream",
- "anyhow",
- "build",
- "clap",
- "daemon",
- "eval",
- "flake",
- "percent-encoding",
- "serde_json",
- "shlex",
- "store",
- "tempfile",
-]
-
-[[package]]
-name = "nix"
 version = "0.31.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
@@ -1300,6 +1282,24 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.12",
+]
+
+[[package]]
+name = "nyx"
+version = "0.1.0"
+dependencies = [
+ "anstream",
+ "anyhow",
+ "build",
+ "clap",
+ "daemon",
+ "eval",
+ "flake",
+ "percent-encoding",
+ "serde_json",
+ "shlex",
+ "store",
+ "tempfile",
 ]
 
 [[package]]
