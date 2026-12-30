@@ -142,7 +142,8 @@ fn map_attrs<'e>(evaluator: &mut Evaluator<'e>, args: &[Ref<'e>], _: Pos) -> Res
     let attribute = |index: usize| {
         let attribute = attrs[index];
         let name = evaluator.slot(evaluator.str(evaluator.symbols.name(attribute.name)));
-        Attribute { value: evaluator.lazy_call(args[0], &[name, attribute.value]), ..attribute }
+        let value = evaluator.lazy_call(args[0], &[name, attribute.value]);
+        Attribute { name: attribute.name, pos: Pos::NONE, value }
     };
     Ok(Value::Attrs(Thin::from_fn(evaluator.arena, (), attrs.len(), attribute)))
 }

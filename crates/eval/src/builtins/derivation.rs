@@ -177,6 +177,9 @@ impl<'e> Evaluator<'e> {
             context = self.contexts.union(context, json.context);
             derivation.environment.insert(b"__json".into(), json.text.into());
         }
+        if derivation.name.ends_with(".drv") {
+            bail!(pos, "the name of a derivation cannot end in '.drv'");
+        }
         if derivation.builder.is_empty() {
             bail!(pos, "attribute 'builder' missing");
         }

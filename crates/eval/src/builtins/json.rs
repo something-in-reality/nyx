@@ -24,11 +24,9 @@ pub(super) const BUILTINS: &[Builtin] = &[
     }),
     builtin("fromTOML", 1, |evaluator, args, pos| {
         let text = evaluator.force_text(args[0])?;
-        let table = str::from_utf8(text)
-            .map_err(toml::de::Error::custom)
-            .and_then(toml::from_str::<toml::Table>);
-        match table.and_then(|table| Seed(evaluator).deserialize(table)) {
-            Ok(value) => Ok(value),
+        let table = str::from_utf8(text).map_err(toml::de::Error::custom).and_then(toml::from_str);
+        match table {
+            Ok(table) => from_toml(evaluator, toml::Value::Table(table), pos),
             Err(error) => bail!(pos, "invalid TOML: {error}"),
         }
     }),
@@ -40,7 +38,34 @@ pub(super) const BUILTINS: &[Builtin] = &[
     }),
 ];
 
-/// Reads a value of the language from any self-describing format.
+fn from_toml<'e>(evaluator: &mut Evaluator<'e>, value: toml::Value, pos: Pos) -> Result<Value<'e>> {
+    Ok(match value {
+        toml::Value::String(text) => evaluator.str(text.as_bytes()),
+        toml::Value::Integer(int) => Value::Int(int),
+        toml::Value::Float(float) => Value::Float(float),
+        toml::Value::Boolean(bool) => Value::Bool(bool),
+        toml::Value::Datetime(_) => bail!(pos, "dates and times are not supported"),
+        toml::Value::Array(elements) => {
+            let mut list = Vec::with_capacity(elements.len());
+            for element in elements {
+                let element = from_toml(evaluator, element, pos)?;
+                list.push(evaluator.slot(element));
+            }
+            evaluator.list(&list)
+        }
+        toml::Value::Table(table) => {
+            let mut attributes = Vec::with_capacity(table.len());
+            for (name, value) in table {
+                let value = from_toml(evaluator, value, pos)?;
+                let name = evaluator.symbols.intern(name.as_bytes());
+                attributes.push(Attribute { name, pos: Pos::NONE, value: evaluator.slot(value) });
+            }
+            evaluator.attrs(attributes)
+        }
+    })
+}
+
+/// Reads a value of the language from JSON.
 struct Seed<'e, 'v>(&'v mut Evaluator<'e>);
 
 impl<'e, 'de> DeserializeSeed<'de> for Seed<'e, '_> {
@@ -95,9 +120,6 @@ impl<'e, 'de> Visitor<'de> for Seed<'e, '_> {
     fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Value<'e>, A::Error> {
         let mut attributes = Vec::new();
         while let Some(name) = entries.next_key::<std::borrow::Cow<'_, str>>()? {
-            if name == "$__toml_private_datetime" {
-                return Err(A::Error::custom("dates and times are not supported"));
-            }
             let value = entries.next_value_seed(Seed(self.0))?;
             let value = self.0.slot(value);
             attributes.push(Attribute {
@@ -193,7 +215,7 @@ pub(super) fn write_string(out: &mut Vec<u8>, text: &[u8], pos: Pos) -> Result<(
     Ok(())
 }
 
-/// The shortest digits that give the same float, with an exponent if it is less than -5 or greater than 15.
+/// The shortest digits that give the same float, with an exponent if it is less than -4 or greater than 15.
 fn write_float(out: &mut Vec<u8>, float: f64) {
     if !float.is_finite() {
         out.extend_from_slice(b"null");
@@ -202,7 +224,7 @@ fn write_float(out: &mut Vec<u8>, float: f64) {
     let scientific = format!("{float:e}");
     let (digits, exponent) = scientific.split_once('e').expect("the format has an exponent");
     let exponent: i32 = exponent.parse().expect("the exponent is an integer");
-    if (-5..15).contains(&exponent) {
+    if (-4..15).contains(&exponent) {
         write!(out, "{float:?}")
     } else {
         let sign = if exponent < 0 { '-' } else { '+' };

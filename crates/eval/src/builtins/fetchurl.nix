@@ -11,23 +11,23 @@
   outputHash ?
     if hash != "" then
       hash
-    else if md5 != "" then
-      md5
     else if sha512 != "" then
       sha512
     else if sha1 != "" then
       sha1
+    else if md5 != "" then
+      md5
     else
       sha256,
   outputHashAlgo ?
     if hash != "" then
       ""
-    else if md5 != "" then
-      "md5"
     else if sha512 != "" then
       "sha512"
     else if sha1 != "" then
       "sha1"
+    else if md5 != "" then
+      "md5"
     else
       "sha256",
   executable ? false,

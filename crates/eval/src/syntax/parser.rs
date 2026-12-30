@@ -572,7 +572,8 @@ impl<'a> Parser<'a, '_, '_> {
                 }
                 Piece::Escaped(escape) => {
                     push_escape(&mut text, &escape);
-                    (line, remaining) = (None, 0);
+                    line = None;
+                    remaining = if text.ends_with(b"\n") { indentation } else { 0 };
                 }
                 Piece::Node(node) => {
                     self.push_text(&mut nodes, &mut text);

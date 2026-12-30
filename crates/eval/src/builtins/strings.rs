@@ -239,16 +239,15 @@ fn translate_class<'p>(mut rest: &'p [u8], out: &mut String) -> Option<&'p [u8]>
 /// The texts between the matches of a regular expression, and between them the groups of each match.
 fn split<'e>(evaluator: &mut Evaluator<'e>, args: &[Ref<'e>], pos: Pos) -> Result<Value<'e>> {
     let regex = evaluator.regex(args[0], false, pos)?;
-    let string = evaluator.force_string(args[1])?;
-    let (text, context) = (string.as_slice(), *string.header());
+    let text = evaluator.force_string(args[1])?;
     let mut parts = Vec::new();
     // The end of the last match, and where the next one may start.
     let (mut end, mut next) = (0, 0);
     while next <= text.len()
-        && let Some(captures) = regex.captures_at(text, next)
+        && let Some(captures) = regex.captures_at(&text, next)
     {
         let found = captures.get_match();
-        parts.push(evaluator.slot(evaluator.str_with(&text[end..found.start()], context)));
+        parts.push(evaluator.slot(evaluator.str(&text[end..found.start()])));
         parts.push(evaluator.slot(evaluator.groups(&captures)));
         end = found.end();
         next = if found.is_empty() { end + 1 } else { end };
@@ -256,7 +255,7 @@ fn split<'e>(evaluator: &mut Evaluator<'e>, args: &[Ref<'e>], pos: Pos) -> Resul
     if parts.is_empty() {
         return Ok(evaluator.list(&[args[1]]));
     }
-    parts.push(evaluator.slot(evaluator.str_with(&text[end..], context)));
+    parts.push(evaluator.slot(evaluator.str(&text[end..])));
     Ok(evaluator.list(&parts))
 }
 

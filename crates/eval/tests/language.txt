@@ -1,0 +1,1988 @@
+## Literals
+
+1
+=> 1
+
+007
+=> 7
+
+-3
+=> -3
+
+9223372036854775807
+=> 9223372036854775807
+
+9223372036854775808
+=> error
+
+[ 1.5 0.25 .5 1. 12.e3 1.5e-3 100.0E+2 ]
+=> [1.5,0.25,0.5,1.0,12000.0,0.0015,10000.0]
+
+[ 1e3 ]
+=> error
+
+01.5
+=> error
+
+[ null true false ]
+=> [null,true,false]
+
+"plain"
+=> "plain"
+
+"a\nb\rc\td\"e\\f\$g\q"
+=> "a\nb\rc\td\"e\\f$gq"
+
+"$a $$ $${1} $$${"x"} \${2}"
+=> "$a $$ $${1} $$x ${2}"
+
+"$"
+=> "$"
+
+"a$"
+=> "a$"
+
+"multi
+line"
+=> "multi\nline"
+
+"${"nested ${"deeper"}"}!"
+=> "nested deeper!"
+
+"a" "b"
+=> error
+
+"unterminated
+=> error
+
+"${1 }"
+=> error
+
+"é ü 漢"
+=> "é ü 漢"
+
+http://example.org/a?b=c&d
+=> "http://example.org/a?b=c&d"
+
+[ x:x ]
+=> ["x:x"]
+
+let x = 1; in x: x
+=> error
+## Indented strings
+
+
+''one''
+=> "one"
+
+''
+  a
+    b
+  c
+''
+=> "a\n  b\nc\n"
+
+''
+    a
+
+   b
+      
+  ''
+=> " a\n\nb\n   \n"
+
+''
+  ${"x"}
+    y ${"z"}
+  ''
+=> "x\n  y z\n"
+
+''a ''$ ''' ''\n ''\t ''\x ''${b} $${c} $ '''
+=> error
+
+''
+  ''\n  a
+   b''
+=> "\na\n b"
+
+''
+	tab
+  two
+''
+=> "\ttab\n  two\n"
+
+''  ''
+=> ""
+
+''
+   
+''
+=> "\n"
+
+''   x''
+=> "x"
+
+''
+  a
+  ''${x}
+''
+=> "a\n${x}\n"
+
+''$''
+=> "$"
+
+''a'b''
+=> "a'b"
+
+''
+  a'
+  b''
+=> "a'\nb"
+
+''
+  a ''\
+    b
+''
+=> "a \n  b\n"
+## Paths
+
+
+baseNameOf ./files/text
+=> "text"
+
+toString /a/b/../c
+=> "/a/c"
+
+toString /.
+=> "/"
+
+toString (/. + "etc")
+=> "/etc"
+
+toString (/a + "/../b")
+=> "/b"
+
+toString (/a + "b")
+=> "/ab"
+
+toString (/a + /b)
+=> "/a/b"
+
+/a/
+=> error
+
+/a//b
+=> error
+
+toString /a${"b"}/c
+=> "/ab/c"
+
+toString /a/${"b"}c/${"d"}
+=> "/a/bc/d"
+
+toString /a/${"b"}/
+=> error
+
+let x = "text"; in builtins.readFile ./files/${x}
+=> "hello\n"
+
+let x = "text"; in builtins.readFile (./files + "/${x}")
+=> "hello\n"
+
+/a/${./files/text}
+=> error
+
+"${./files/text}"
+=> "/nix/store/72f1hzld5g7dj6wknixkal0bd6zzy2mc-text"
+
+"${./files/directory}/default.nix"
+=> "/nix/store/a0lvchxz99xlqpgjd1q0yvp1vvm4cmvg-directory/default.nix"
+
+./files/text == ./files/../files/text
+=> true
+
+[ (/a < /b) (/b < /a) ]
+=> [true,false]
+
+/a < "/b"
+=> error
+
+baseNameOf (builtins.toString ~/x)
+=> "x"
+
+a/b
+=> error
+
+let a = 6; b = 2; in [ (a /b) (a / b) (a/ b) ]
+=> error
+
+<nixpkgs>
+=> error
+
+<nix/fetchurl.nix> == <nix/fetchurl.nix>
+=> true
+
+builtins.isPath ./.
+=> true
+
+./files/text + "a" == ./files/texta
+=> true
+## Comments and white space
+
+
+/* a */ 1 # b
+=> 1
+
+/* a /* b */ 1
+=> 1
+
+/* open
+=> error
+
+# only a comment
+=> error
+## Operators
+
+
+[ (1 + 2) (3 - 1) (2 * 3) (7 / 2) (-7 / 2) (7 / (-2)) ]
+=> [3,2,6,3,-3,-3]
+
+[ (1 + 2.5) (3.0 - 1) (2 * 0.5) (7 / 2.0) ]
+=> [3.5,2.0,1.0,3.5]
+
+1 - -1
+=> 2
+
+- - 1
+=> 1
+
+-(1.5)
+=> -1.5
+
+1 -1
+=> 0
+
+9223372036854775807 + 1
+=> error
+
+(-9223372036854775807) - 2
+=> error
+
+9223372036854775807 * 2
+=> error
+
+(-9223372036854775807 - 1) / (-1)
+=> error
+
+1 / 0
+=> error
+
+1.0 / 0.0
+=> error
+
+1 + "a"
+=> error
+
+"a" + 1
+=> error
+
+"a" + "b" + "c"
+=> "abc"
+
+{ } + { }
+=> error
+
+{ outPath = "a"; } + "b"
+=> "ab"
+
+{ __toString = self: self.x; x = "a"; } + "b"
+=> "ab"
+
+[ 1 ] + [ 2 ]
+=> error
+
+[ 1 ] ++ [ 2 ] ++ [ ] ++ [ 3 ]
+=> [1,2,3]
+
+[ 1 ] ++ 2
+=> error
+
+[ (1 < 2) (2 <= 2) (3 > 4) (4 >= 4) (1 < 1.5) (1.5 < 1) ]
+=> [true,true,false,true,true,false]
+
+[ ("a" < "b") ("a" < "ab") ("B" < "a") ("" < "") ]
+=> [true,true,true,false]
+
+[ ([ 1 2 ] < [ 1 3 ]) ([ 1 ] < [ 1 0 ]) ([ ] < [ ]) ([ [ 1 ] ] < [ [ 2 ] ]) ([ 1 "a" ] < [ 2 1 ]) ]
+=> [true,true,false,true,true]
+
+[ 1 ] < [ "a" ]
+=> error
+
+true < false
+=> error
+
+1 < "a"
+=> error
+
+1 < 2 < 3
+=> error
+
+1 == 1 == true
+=> error
+
+[ (1 == 1.0) (1 == "1") (null == null) (true == true) ("a" == "a") (1.5 == 1.5) ]
+=> [true,false,true,true,true,true]
+
+[ ([ 1 2 ] == [ 1 2 ]) ([ 1 ] == [ 1 2 ]) ({ a = 1; } == { a = 1; }) ({ a = 1; } == { b = 1; }) ({ a = 1; } != { a = 2; }) ]
+=> [true,false,true,false,true]
+
+(x: x) == (x: x)
+=> false
+
+let f = x: x; in [ (f == f) ([ f ] == [ f ]) ({ inherit f; } == { inherit f; }) ]
+=> [false,true,true]
+
+let a = { f = x: x; }; in a == a
+=> true
+
+{ type = "derivation"; outPath = "a"; x = 1; } == { type = "derivation"; outPath = "a"; x = 2; }
+=> true
+
+{ type = "derivation"; outPath = "a"; } == { type = "derivation"; outPath = "b"; }
+=> false
+
+let x = [ x ]; in x == x
+=> true
+
+[ 1 (throw "a") ] == [ 2 (throw "b") ]
+=> false
+
+[ (true && false) (true || false) (true -> false) (false -> true) ]
+=> [false,true,false,true]
+
+[ (false && throw "a") (true || throw "a") (false -> throw "a") ]
+=> [false,true,true]
+
+true && 1
+=> error
+
+1 || true
+=> error
+
+!true
+=> false
+
+! 1
+=> error
+
+!false && false
+=> false
+
+{ a = 1; b = 2; } // { b = 3; c = 4; }
+=> {"a":1,"b":3,"c":4}
+
+{ a.b = 1; } // { a.c = 2; }
+=> {"a":{"c":2}}
+
+{ a = 1; } // 1
+=> error
+
+{ } // { a = 1; } // { a = 2; }
+=> {"a":2}
+
+1 + 2 * 3 - 4 / 2
+=> 5
+
+[ 1 ] ++ [ 2 ] == [ 1 2 ]
+=> true
+
+1 < 2 && 2 < 3 || false
+=> true
+
+false && true || true
+=> true
+
+true -> false -> true
+=> true
+
+(false -> false) -> false
+=> false
+
+!{ a = 1; } ? a
+=> false
+
+-{ a = 1; }.a
+=> -1
+
+{ a = 1; } ? a && true
+=> true
+
+1 |> (x: x)
+=> error
+## Attribute sets
+
+
+{ }
+=> {}
+
+{ a = 1; b.c = 2; b.d.e = 3; "f g" = 4; }
+=> {"a":1,"b":{"c":2,"d":{"e":3}},"f g":4}
+
+{ a = 1; a = 2; }
+=> error
+
+{ a.b = 1; a.b = 2; }
+=> error
+
+{ a = 1; a.b = 2; }
+=> error
+
+{ a = { x = 1; }; a.y = 2; }
+=> {"a":{"x":1,"y":2}}
+
+{ a.x = 1; a = { y = 2; }; }
+=> {"a":{"x":1,"y":2}}
+
+{ a = { x = 1; }; a = { y = 2; }; }
+=> {"a":{"x":1,"y":2}}
+
+{ a = { x = 1; }; a = { x = 2; }; }
+=> error
+
+{ a.b.c = 1; a = { b = { d = 2; }; }; }
+=> {"a":{"b":{"c":1,"d":2}}}
+
+{ a = rec { x = 1; y = x; }; a.z = 3; }
+=> {"a":{"x":1,"y":1,"z":3}}
+
+{ a = rec { x = 1; }; a.y = x; }
+=> {"a":{"x":1,"y":1}}
+
+{ a.y = x; a = rec { x = 1; }; }
+=> error
+
+let x = 5; in { a = { inherit x; }; a.y = x; }
+=> {"a":{"x":5,"y":5}}
+
+let s = { x = 1; }; in { a = { inherit (s) x; }; a.y = 2; }
+=> {"a":{"x":1,"y":2}}
+
+rec { a = 1; b = a + c; c = 2; }
+=> {"a":1,"b":3,"c":2}
+
+rec { a = 1; b = { a = 2; c = a; }; }
+=> {"a":1,"b":{"a":2,"c":1}}
+
+let a = 1; in { inherit a; }
+=> {"a":1}
+
+let a = 1; in rec { inherit a; b = a; }
+=> {"a":1,"b":1}
+
+let s = { a = 1; b = 2; }; in { inherit (s) a b; c = 3; }
+=> {"a":1,"b":2,"c":3}
+
+let s = { a = 1; b = 2; }; in rec { inherit (s) a b; c = a + b; }
+=> {"a":1,"b":2,"c":3}
+
+rec { s = { a = 1; }; inherit (s) a; }
+=> {"a":1,"s":{"a":1}}
+
+{ inherit ({ a = 1; }) b; }
+=> error
+
+{ inherit ({ a = 1; }) b; }.b
+=> error
+
+{ inherit nonexistent; }
+=> error
+
+let a = 1; in { inherit a; a = 2; }
+=> error
+
+let a = 1; in { inherit "a"; }
+=> {"a":1}
+
+{ inherit ${"a"}; }
+=> error
+
+{ inherit; }
+=> {}
+
+{ inherit ({ }) ; }
+=> {}
+
+{ ${"a"} = 1; }
+=> {"a":1}
+
+let n = "x"; in { ${n} = 1; "${n}y" = 2; "z${n}" = 3; }
+=> {"x":1,"xy":2,"zx":3}
+
+let n = "x"; in { ${n}.b = 1; a.${n} = 2; }
+=> {"a":{"x":2},"x":{"b":1}}
+
+let n = "x"; in { ${n} = 1; x = 2; }
+=> error
+
+let n = "x"; in { ${n} = 1; ${n} = 2; }
+=> error
+
+{ ${null} = 1; a = 2; }
+=> {"a":2}
+
+{ ${1} = 1; }
+=> error
+
+{ a.${null} = 1; }
+=> {"a":{}}
+
+rec { ${"a"} = 1; b = a; }
+=> {"a":1,"b":1}
+
+let n = "a"; in rec { ${n} = 1; b = a; }
+=> error
+
+let n = "y"; in rec { x = 1; ${n} = x; }
+=> {"x":1,"y":1}
+
+let ${"a"} = 1; in a
+=> 1
+
+let n = "a"; in let ${n} = 1; in 1
+=> error
+
+let "a" = 1; in a
+=> 1
+
+{ a = 1; }.a
+=> 1
+
+{ a.b.c = 1; }.a.b.c
+=> 1
+
+{ a = 1; }.b
+=> error
+
+{ a = 1; }.b or 2
+=> 2
+
+{ a = 1; }.a.b or 2
+=> 2
+
+{ a = 1; }.a.b
+=> error
+
+{ a = 1; }."a"
+=> 1
+
+let n = "a"; in { a = 1; }.${n}
+=> 1
+
+{ a = 1; }.${null} or 1
+=> error
+
+{ a = throw "x"; }.a or 1
+=> error
+
+(throw "x").a or 1
+=> error
+
+{ a = 1; }.a or throw "x"
+=> error
+
+{ x.y = 1; }.x.z or { x = 2; }.x or 3
+=> 2
+
+[ ({ a = 1; } ? a) ({ a = 1; } ? b) ({ a.b = 1; } ? a.b) ({ a = 1; } ? a.b) (1 ? a) ]
+=> [true,false,true,false,false]
+
+let n = "a"; in { a = 1; } ? ${n}
+=> true
+
+{ or = 1; }.or
+=> 1
+
+{ or = 1; } ? or
+=> true
+
+{ outPath = "x"; a = 1; }
+=> "x"
+
+{ __toString = self: "x${toString self.a}"; a = 1; }
+=> "x1"
+
+rec { x = x; }.x
+=> error
+
+let { a = 1; body = a + 1; }
+=> 2
+
+{ a = 1
+=> error
+
+{ a = 1; } b
+=> error
+
+{ a }
+=> error
+
+{ if = 1; }
+=> error
+
+rec { }
+=> {}
+## Functions
+
+
+(x: x + 1) 1
+=> 2
+
+(x: y: x - y) 3 1
+=> 2
+
+({ a, b }: a + b) { a = 1; b = 2; }
+=> 3
+
+({ a, b ? 2 }: a + b) { a = 1; }
+=> 3
+
+({ a, b ? a }: a + b) { a = 1; }
+=> 2
+
+({ a ? b, b ? 1 }: a) { }
+=> 1
+
+({ a }: a) { }
+=> error
+
+({ a }: a) { a = 1; b = 2; }
+=> error
+
+({ a, ... }: a) { a = 1; b = 2; }
+=> 1
+
+({ ... }: 1) { a = 1; }
+=> 1
+
+({ }: 1) { a = 1; }
+=> error
+
+({ }: 1) { }
+=> 1
+
+({ a, ... }@s: s) { a = 1; b = 2; }
+=> {"a":1,"b":2}
+
+(s@{ a, ... }: s) { a = 1; b = 2; }
+=> {"a":1,"b":2}
+
+({ a ? 1 }@s: s) { }
+=> {}
+
+({ a ? s.b, b ? 2 }@s: a) { }
+=> error
+
+({ a ? s.b, ... }@s: a) { b = 2; }
+=> 2
+
+({ a, a }: a) { a = 1; }
+=> error
+
+({ a }@a: a) { a = 1; }
+=> error
+
+({ a }: a) 1
+=> error
+
+({ a, }: a) { a = 1; }
+=> 1
+
+({ a ? throw "x" }: 1) { }
+=> 1
+
+(x: 1) (throw "x")
+=> 1
+
+(x: x: x) 1 2
+=> 2
+
+1 2
+=> error
+
+let f = { __functor = self: x: x + self.n; n = 10; }; in f 1
+=> 11
+
+let f = { __functor = self: { __functor = self: x: x; }; }; in f 5
+=> 5
+
+let f = x: { __functor = _: y: x + y; }; in f 1 2
+=> 3
+
+{ } 1
+=> error
+
+let f = n: if n == 0 then 0 else 1 + f (n - 1); in f 9000
+=> 9000
+
+let f = n: if n == 0 then 0 else f (n - 1); in f 100000
+=> error
+
+let f = x: f x; in f 1
+=> error
+
+x: x
+=> error
+
+(x: x) (y: y)
+=> error
+
+let compose = f: g: x: f (g x); in compose (x: x * 2) (x: x + 1) 5
+=> 12
+
+builtins.map (x: x) [ 1 ] 2
+=> error
+
+builtins.add 1
+=> error
+
+(builtins.add 1) 2
+=> 3
+
+let add = builtins.add 1; in [ (add 1) (add 2) ]
+=> [2,3]
+## Let, with, if and assert
+
+
+let a = 1; b = a; in b
+=> 1
+
+let a = b; b = 1; in a
+=> 1
+
+let a = 1; in let a = 2; in a
+=> 2
+
+let in 1
+=> 1
+
+let a = 1; a = 2; in a
+=> error
+
+let a.b = 1; a.c = 2; in a
+=> {"b":1,"c":2}
+
+let x = x; in x
+=> error
+
+let x = y; y = x; in x
+=> error
+
+let inherit ({ a = 1; }) a; in a
+=> 1
+
+let a = 1; in let inherit a; in a
+=> 1
+
+let a = 1; b = 2; in a b
+=> error
+
+undefined
+=> error
+
+let f = x: undefined; in 1
+=> error
+
+with { a = 1; }; a
+=> 1
+
+with { a = 1; }; with { a = 2; }; a
+=> 2
+
+with { a = 1; }; with { b = 2; }; a
+=> 1
+
+let a = 1; in with { a = 2; }; a
+=> 1
+
+with { a = 2; }; let a = 1; in a
+=> 1
+
+with { }; a
+=> error
+
+with { }; { b = 1; a = c; }.b
+=> 1
+
+with 1; 2
+=> 2
+
+with 1; a
+=> error
+
+with throw "x"; 1
+=> 1
+
+with { map = 1; }; map (x: x) [ 1 ]
+=> [1]
+
+with { x = 1; y = with { x = 2; }; x; }; [ x y ]
+=> [1,2]
+
+with { a = { b = 1; }; }; with a; b
+=> 1
+
+(with { a = x: x; }; a) 1
+=> 1
+
+let s = { a = 1; }; in with s; { a = a; }
+=> {"a":1}
+
+if true then 1 else throw "x"
+=> 1
+
+if false then throw "x" else 2
+=> 2
+
+if 1 then 1 else 2
+=> error
+
+if true then 1
+=> error
+
+if true then if false then 1 else 2 else 3
+=> 2
+
+assert true; 1
+=> 1
+
+assert false; 1
+=> error
+
+assert 1; 1
+=> error
+
+builtins.tryEval (assert false; 1)
+=> {"success":false,"value":false}
+
+1 + if true then 1 else 2
+=> error
+
+1 + (if true then 1 else 2)
+=> 2
+
+[ if true then 1 else 2 ]
+=> error
+
+[ (x: x) 1 ] == [ ]
+=> false
+
+builtins.length [ 1 - 1 ]
+=> error
+
+builtins.length [ (1) - 1 ]
+=> error
+
+builtins.length [ -1 ]
+=> error
+## String conversion and context
+
+
+"${1}"
+=> error
+
+"${null}"
+=> error
+
+"${[ ]}"
+=> error
+
+"${{ }}"
+=> error
+
+"${x: x}"
+=> error
+
+"${{ outPath = "a"; }}${{ __toString = _: "b"; }}"
+=> "ab"
+
+"${{ __toString = _: 1; }}"
+=> error
+
+"${{ outPath = { outPath = "c"; }; }}"
+=> "c"
+
+let x = { outPath = x; }; in "${x}"
+=> error
+
+toString [ 1 "a" [ 2 [ ] 3 ] null true false 1.5 { outPath = "x"; } ]
+=> "1 a 2 3  1  1.500000 x"
+
+toString [ [ ] [ 1 [ ] ] 2 ]
+=> "1  2"
+
+toString [ [ [ ] ] [ ] 2 [ ] ]
+=> " 2 "
+
+[ (toString 1) (toString 1.0) (toString 1.0e10) (toString 0.1) (toString (-1.0e-9)) (toString null) (toString true) (toString false) ]
+=> ["1","1.000000","10000000000.000000","0.100000","-0.000000","","1",""]
+
+toString ./files/text == toString ./. + "/files/text"
+=> true
+
+toString (x: x)
+=> error
+
+builtins.getContext "a"
+=> {}
+
+builtins.getContext "${./files/text}"
+=> {"/nix/store/72f1hzld5g7dj6wknixkal0bd6zzy2mc-text":{"path":true}}
+
+builtins.getContext "${derivation { name = "a"; builder = "b"; system = "c"; }}"
+=> {"/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a.drv":{"outputs":["out"]}}
+
+builtins.getContext (derivation { name = "a"; builder = "b"; system = "c"; }).drvPath
+=> {"/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a.drv":{"allOutputs":true}}
+
+let d = derivation { name = "a"; builder = "b"; system = "c"; outputs = [ "x" "y" ]; }; in builtins.getContext "${d.x} ${d.y} ${d.drvPath} ${./files/text}"
+=> {"/nix/store/72f1hzld5g7dj6wknixkal0bd6zzy2mc-text":{"path":true},"/nix/store/jg0qhfgsq13filnh93fdzkim3i2pb4l0-a.drv":{"allOutputs":true,"outputs":["x","y"]}}
+
+builtins.getContext (builtins.unsafeDiscardOutputDependency (derivation { name = "a"; builder = "b"; system = "c"; }).drvPath)
+=> {"/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a.drv":{"path":true}}
+
+builtins.getContext (builtins.addDrvOutputDependencies (builtins.unsafeDiscardOutputDependency (derivation { name = "a"; builder = "b"; system = "c"; }).drvPath))
+=> {"/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a.drv":{"allOutputs":true}}
+
+builtins.addDrvOutputDependencies "a"
+=> error
+
+builtins.addDrvOutputDependencies "${./files/text}"
+=> error
+
+let s = "${derivation { name = "a"; builder = "b"; system = "c"; }}"; in builtins.getContext (builtins.appendContext "x" (builtins.getContext s)) == builtins.getContext s
+=> true
+
+builtins.appendContext "x" { "a" = { path = true; }; }
+=> error
+
+builtins.appendContext "x" { "/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a" = { outputs = [ "out" ]; }; }
+=> error
+
+let s = "${./files/text}"; h = builtins.hasContext; in [ (h s) (h "a") (h (builtins.unsafeDiscardStringContext s)) (h (builtins.substring 0 0 s)) (h (baseNameOf s)) (h (dirOf s)) (h (builtins.toJSON [ s ])) (h (builtins.concatStringsSep s [ ])) (h (builtins.concatStringsSep "" [ s ])) (h (builtins.replaceStrings [ "text" ] [ "x" ] s)) (h (builtins.replaceStrings [ "z" ] [ s ] "abc")) (h (builtins.replaceStrings [ "b" ] [ s ] "abc")) (h (builtins.head (builtins.split "x" s))) (h (builtins.head (builtins.match "(.*)" s))) (h (toString [ s ])) (h (s + "a")) (h ("a" + s)) (h (builtins.toXML s)) ]
+=> [true,false,false,true,true,true,true,true,true,true,false,true,false,false,true,true,true,true]
+
+./files + "${./files/text}"
+=> error
+
+{ ${"${./files/text}"} = 1; }
+=> error
+
+{ a = 1; }.${"${./files/text}"} or 1
+=> error
+
+"${./files/nonexistent}"
+=> error
+
+"a" + ./files/text
+=> "a/nix/store/72f1hzld5g7dj6wknixkal0bd6zzy2mc-text"
+
+{ outPath = "a"; } + ./files/text == "a" + toString ./files/text
+=> true
+## Builtins: types and control
+
+
+map builtins.typeOf [ 1 1.0 "a" ./. null true [ ] { } (x: x) map (map 1) ]
+=> ["int","float","string","path","null","bool","list","set","lambda","lambda","lambda"]
+
+let t = [ 1 1.0 "a" ./. null true [ ] { } (x: x) ]; in with builtins; map (f: map f t) [ isInt isFloat isString isPath isNull isBool isList isAttrs isFunction ]
+=> [[true,false,false,false,false,false,false,false,false],[false,true,false,false,false,false,false,false,false],[false,false,true,false,false,false,false,false,false],[false,false,false,true,false,false,false,false,false],[false,false,false,false,true,false,false,false,false],[false,false,false,false,false,true,false,false,false],[false,false,false,false,false,false,true,false,false],[false,false,false,false,false,false,false,true,false],[false,false,false,false,false,false,false,false,true]]
+
+builtins.isFunction { __functor = self: x: x; }
+=> false
+
+builtins.typeOf (throw "x")
+=> error
+
+builtins.seq (throw "x") 1
+=> error
+
+builtins.seq [ (throw "x") ] 1
+=> 1
+
+builtins.deepSeq [ (throw "x") ] 1
+=> error
+
+builtins.deepSeq { a.b = throw "x"; } 1
+=> error
+
+let x = { a = x; b = [ x ]; }; in builtins.deepSeq x 1
+=> 1
+
+builtins.tryEval (throw "x")
+=> {"success":false,"value":false}
+
+builtins.tryEval 1
+=> {"success":true,"value":1}
+
+builtins.tryEval (abort "x")
+=> error
+
+builtins.tryEval (1 + "a")
+=> error
+
+builtins.tryEval { }.a
+=> error
+
+builtins.tryEval <nonexistent>
+=> {"success":false,"value":false}
+
+builtins.tryEval [ (throw "x") ] == { success = true; value = [ ]; }
+=> false
+
+let x = throw "x"; in [ (builtins.tryEval x) (builtins.tryEval x) ]
+=> [{"success":false,"value":false},{"success":false,"value":false}]
+
+throw "a"
+=> error
+
+throw { outPath = "a"; }
+=> error
+
+throw 1
+=> error
+
+abort "a"
+=> error
+
+builtins.addErrorContext "a" 1
+=> 1
+
+builtins.addErrorContext "a" (throw "b")
+=> error
+
+builtins.trace "a" 1
+=> 1
+
+builtins.trace { a = throw "x"; } 1
+=> 1
+
+builtins.trace (throw "a") 1
+=> error
+
+builtins.traceVerbose "a" 1
+=> 1
+
+builtins.warn "a" 1
+=> 1
+
+builtins.warn 1 1
+=> error
+
+builtins.break 1
+=> 1
+
+builtins.functionArgs ({ a, b ? 1, ... }: a)
+=> {"a":false,"b":true}
+
+builtins.functionArgs (x: x)
+=> {}
+
+builtins.functionArgs map
+=> {}
+
+builtins.functionArgs { __functor = self: { a }: a; }
+=> error
+
+builtins.functionArgs 1
+=> error
+
+import ./files/directory { x = 2; }
+=> {"file":1,"x":2}
+
+import ./files/directory { }
+=> {"file":1,"x":1}
+
+import ./files/syntax-error.nix
+=> error
+
+import ./files/nonexistent.nix
+=> error
+
+import ./files
+=> error
+
+import "${toString ./files}/directory" { }
+=> {"file":1,"x":1}
+
+import (builtins.toFile "x.nix" "1 + 1")
+=> 2
+
+import 1
+=> error
+
+import { outPath = ./files/directory; } { }
+=> {"file":1,"x":1}
+
+builtins.scopedImport { y = 1; } ./files/scoped.nix
+=> 2
+
+builtins.scopedImport { y = 1; x = 2; } (builtins.toFile "x" "[ x y ]")
+=> [2,1]
+
+builtins.scopedImport { map = 1; } (builtins.toFile "x" "map")
+=> 1
+
+import ./files/scoped.nix
+=> error
+
+builtins.genericClosure { startSet = [ { key = 0; } ]; operator = { key }: if key < 5 then [ { key = key + 1; } { key = key + 2; } ] else [ ]; }
+=> [{"key":0},{"key":1},{"key":2},{"key":3},{"key":4},{"key":5},{"key":6}]
+
+builtins.genericClosure { startSet = [ ]; }
+=> []
+
+builtins.genericClosure { startSet = [ { key = 1; } { key = 1; a = 2; } { key = 1.5; } ]; operator = x: [ ]; }
+=> [{"key":1},{"key":1.5}]
+
+builtins.genericClosure { startSet = [ { key = 1; } { key = "a"; } ]; operator = x: [ ]; }
+=> error
+
+builtins.genericClosure { startSet = [ { key = [ 1 "a" ]; } { key = [ 1 "a" ]; } ]; operator = x: [ ]; }
+=> [{"key":[1,"a"]}]
+
+builtins.genericClosure { startSet = [ { } ]; operator = x: [ ]; }
+=> error
+
+builtins.genericClosure { startSet = [ { key = 1; } ]; operator = x: 1; }
+=> error
+
+builtins.length (builtins.genericClosure { startSet = [ { key = 0; } ]; operator = x: if x.key < 20000 then [ { key = x.key + 1; } ] else [ ]; })
+=> 20001
+
+builtins.langVersion
+=> 6
+
+builtins ? nixVersion
+=> true
+
+builtins.storeDir
+=> "/nix/store"
+
+builtins.isInt builtins.currentTime
+=> true
+
+builtins.isString builtins.currentSystem
+=> true
+
+builtins.isList builtins.nixPath
+=> true
+
+builtins.builtins.builtins.true
+=> true
+
+builtins.getEnv "SURELY_NOT_SET"
+=> ""
+
+[ (__add 1 2) (__length [ 1 ]) __langVersion ]
+=> [3,1,6]
+
+length [ ]
+=> error
+
+[ (isNull null) (isNull 1) ]
+=> [true,false]
+## Builtins: numbers
+
+
+with builtins; [ (add 1 2) (sub 1 2) (mul 2 3) (div 7 2) (add 1 2.5) (div 1 2.0) ]
+=> [3,-1,6,3,3.5,0.5]
+
+builtins.add 1 "a"
+=> error
+
+builtins.div 1 0
+=> error
+
+with builtins; [ (lessThan 1 2) (lessThan 2 1) (lessThan "a" "b") ]
+=> [true,false,true]
+
+with builtins; [ (bitAnd 12 10) (bitOr 12 10) (bitXor 12 10) (bitAnd (-1) 7) ]
+=> [8,14,6,7]
+
+builtins.bitAnd 1.0 1
+=> error
+
+with builtins; [ (ceil 1.2) (floor 1.8) (ceil (-1.2)) (floor (-1.2)) (ceil 1) (floor 2) ]
+=> [2,1,-1,-2,1,2]
+
+builtins.floor 1.0e30
+=> error
+
+builtins.floor (-9223372036854775808.0)
+=> -9223372036854775808
+
+builtins.ceil "a"
+=> error
+## Builtins: lists
+
+
+with builtins; [ (length [ 1 2 ]) (head [ 1 2 ]) (tail [ 1 2 ]) (elemAt [ 1 2 ] 1) (elem 2 [ 1 2 ]) (elem 3 [ 1 2 ]) ]
+=> [2,1,[2],2,true,false]
+
+builtins.head [ ]
+=> error
+
+builtins.tail [ ]
+=> error
+
+builtins.elemAt [ 1 ] 1
+=> error
+
+builtins.elemAt [ 1 ] (-1)
+=> error
+
+builtins.length { }
+=> error
+
+map (x: x + 1) [ 1 2 ]
+=> [2,3]
+
+map 1 [ ]
+=> []
+
+builtins.length (map 1 [ 1 ])
+=> error
+
+builtins.length (map (throw "x") [ 1 2 ])
+=> error
+
+builtins.length (map (x: throw "x") [ 1 2 ])
+=> 2
+
+builtins.filter (x: x > 1) [ 1 2 3 ]
+=> [2,3]
+
+builtins.filter (x: 1) [ 1 ]
+=> error
+
+builtins.filter 1 [ ]
+=> []
+
+with builtins; [ (all (x: x) [ ]) (any (x: x) [ ]) (all (x: x < 3) [ 1 2 ]) (any (x: x > 1) [ 1 2 ]) (any (x: true) [ (throw "x") ]) ]
+=> [true,false,true,true,true]
+
+builtins.any 1 [ ]
+=> error
+
+builtins.concatLists [ [ 1 ] [ ] [ 2 3 ] ]
+=> [1,2,3]
+
+builtins.concatLists [ 1 ]
+=> error
+
+builtins.concatMap (x: [ x x ]) [ 1 2 ]
+=> [1,1,2,2]
+
+builtins.concatMap (x: x) [ 1 ]
+=> error
+
+builtins.foldl' (a: b: a * 10 + b) 0 [ 1 2 3 ]
+=> 123
+
+builtins.foldl' (a: b: b) (throw "x") [ 1 ]
+=> 1
+
+builtins.foldl' (a: b: throw "x") 0 [ ]
+=> 0
+
+builtins.foldl' (a: b: b) 0 [ (throw "x") 1 ]
+=> error
+
+builtins.foldl' (a: b: 1) 0 [ (throw "x") 1 ]
+=> 1
+
+builtins.foldl' (a: b: a + b) 0 (builtins.genList (x: x) 100000)
+=> 4999950000
+
+builtins.genList (x: x * x) 5
+=> [0,1,4,9,16]
+
+builtins.genList (x: x) (-1)
+=> error
+
+builtins.genList (x: x) 0
+=> []
+
+builtins.length (builtins.genList (x: throw "x") 3)
+=> 3
+
+builtins.sort (a: b: a < b) [ 3 1 2 ]
+=> [1,2,3]
+
+builtins.sort builtins.lessThan [ "b" "a" "c" ]
+=> ["a","b","c"]
+
+builtins.sort (a: b: a.k < b.k) [ { k = 2; v = 1; } { k = 1; v = 2; } { k = 2; v = 3; } { k = 1; v = 4; } ]
+=> [{"k":1,"v":2},{"k":1,"v":4},{"k":2,"v":1},{"k":2,"v":3}]
+
+builtins.sort (a: b: 1) [ 1 2 ]
+=> error
+
+builtins.sort 1 [ ]
+=> []
+
+builtins.sort (a: b: a < b) [ 1 ]
+=> [1]
+
+builtins.length (builtins.sort (a: b: true) (builtins.genList (x: x) 100))
+=> 100
+
+builtins.partition (x: x > 1) [ 1 2 3 0 ]
+=> {"right":[2,3],"wrong":[1,0]}
+
+builtins.groupBy (x: if x > 1 then "big" else "small") [ 1 2 3 0 ]
+=> {"big":[2,3],"small":[1,0]}
+
+builtins.groupBy (x: x) [ 1 ]
+=> error
+## Builtins: attribute sets
+
+
+with builtins; [ (attrNames { b = 1; a = 2; C = 3; }) (attrValues { b = 1; a = 2; }) ]
+=> [["C","a","b"],[2,1]]
+
+builtins.attrNames [ ]
+=> error
+
+builtins.catAttrs "a" [ { a = 1; } { b = 2; } { a = 3; } ]
+=> [1,3]
+
+with builtins; [ (getAttr "a" { a = 1; }) (hasAttr "a" { a = 1; }) (hasAttr "b" { a = 1; }) ]
+=> [1,true,false]
+
+builtins.getAttr "b" { a = 1; }
+=> error
+
+builtins.intersectAttrs { a = 1; b = 2; } { b = 3; c = 4; }
+=> {"b":3}
+
+builtins.intersectAttrs { a = 1; } { a = 2; b = 3; c = 4; }
+=> {"a":2}
+
+builtins.listToAttrs [ { name = "a"; value = 1; } { name = "b"; value = 2; } { name = "a"; value = 3; } ]
+=> {"a":1,"b":2}
+
+builtins.listToAttrs [ { name = "a"; } ]
+=> error
+
+builtins.listToAttrs [ { value = 1; } ]
+=> error
+
+builtins.listToAttrs [ { name = 1; value = 1; } ]
+=> error
+
+builtins.attrNames (builtins.listToAttrs [ { name = "a"; value = throw "x"; } ])
+=> ["a"]
+
+builtins.mapAttrs (n: v: "${n}${toString v}") { a = 1; b = 2; }
+=> {"a":"a1","b":"b2"}
+
+builtins.attrNames (builtins.mapAttrs (throw "x") { a = 1; })
+=> ["a"]
+
+removeAttrs { a = 1; b = 2; c = 3; } [ "a" "c" "d" ]
+=> {"b":2}
+
+removeAttrs { a = 1; } [ 1 ]
+=> error
+
+removeAttrs { a = 1; } "a"
+=> error
+
+builtins.zipAttrsWith (n: vs: { inherit n vs; }) [ { a = 1; b = 2; } { b = 3; } ]
+=> {"a":{"n":"a","vs":[1]},"b":{"n":"b","vs":[2,3]}}
+
+builtins.zipAttrsWith (n: vs: vs) [ ]
+=> {}
+
+builtins.attrNames (builtins.zipAttrsWith (n: throw "x") [ { a = 1; } ])
+=> ["a"]
+
+builtins.unsafeGetAttrPos "a" { a = 1; }
+=> null
+
+builtins.unsafeGetAttrPos "a" { }
+=> null
+
+let p = import ./files/positions.nix; pos = n: s: let p = builtins.unsafeGetAttrPos n s; in if p == null then null else [ p.line p.column ]; in [ (pos "a" p) (pos "b" p) (pos "c" p.b) (pos "d" p) (pos "e" p) (pos "h" (builtins.functionArgs p.f)) (pos "a" (builtins.mapAttrs (n: v: v) p)) (pos "a" (p // { x = 1; })) (pos "a" (removeAttrs p [ "b" ])) (pos "a" (builtins.intersectAttrs p { a = 1; } // p)) ]
+=> [[2,3],[3,5],[3,5],[4,24],[5,3],[6,12],null,[2,3],[2,3],[2,3]]
+
+let p = import ./files/positions.nix; in baseNameOf (builtins.unsafeGetAttrPos "a" p).file
+=> "positions.nix"
+
+__curPos
+=> null
+## Builtins: strings
+
+
+with builtins; [ (stringLength "abc") (stringLength "é") (stringLength "") ]
+=> [3,2,0]
+
+builtins.stringLength 1
+=> error
+
+builtins.stringLength ./files/text
+=> 48
+
+with builtins; [ (substring 1 2 "abcd") (substring 2 10 "abcd") (substring 5 1 "abcd") (substring 1 (-1) "abcd") (substring 0 0 "abcd") ]
+=> ["bc","cd","","bcd",""]
+
+builtins.substring (-1) 1 "abc"
+=> error
+
+builtins.substring 0 3 { outPath = "abcdef"; }
+=> "abc"
+
+builtins.concatStringsSep ", " [ "a" "b" "c" ]
+=> "a, b, c"
+
+builtins.concatStringsSep ", " [ ]
+=> ""
+
+builtins.concatStringsSep ", " [ 1 ]
+=> error
+
+builtins.concatStringsSep "/" [ { outPath = "a"; } ./files/text ]
+=> "a//nix/store/72f1hzld5g7dj6wknixkal0bd6zzy2mc-text"
+
+builtins.replaceStrings [ "a" "b" ] [ "b" "a" ] "abcab"
+=> "bacba"
+
+builtins.replaceStrings [ "oo" "a" ] [ "a" "i" ] "foobar"
+=> "fabir"
+
+builtins.replaceStrings [ "" ] [ "-" ] "abc"
+=> "-a-b-c-"
+
+builtins.replaceStrings [ "" "a" ] [ "X" "Y" ] "abc"
+=> "XaXbXcX"
+
+builtins.replaceStrings [ "a" "" ] [ "X" "Y" ] "aba"
+=> "XYbXY"
+
+builtins.replaceStrings [ "" ] [ "-" ] ""
+=> "-"
+
+builtins.replaceStrings [ "a" ] [ (throw "x") ] "b"
+=> "b"
+
+builtins.replaceStrings [ "a" ] [ (throw "x") ] "a"
+=> error
+
+builtins.replaceStrings [ "a" ] [ ] "a"
+=> error
+
+builtins.replaceStrings [ 1 ] [ "a" ] "a"
+=> error
+
+builtins.replaceStrings [ "abc" "ab" ] [ "1" "2" ] "ababc"
+=> "21"
+
+builtins.match "ab" "abc"
+=> null
+
+builtins.match "a(b)(c)?" "ab"
+=> ["b",null]
+
+builtins.match "[[:space:]]*([^[:space:]]+)[[:space:]]*" "  foo "
+=> ["foo"]
+
+builtins.match "([0-9]+)\\.([0-9]+).*" "12.34pre"
+=> ["12","34"]
+
+builtins.match "(.*)\\.nix" "a.nix"
+=> ["a"]
+
+builtins.match ".*\n.*" "a\nb"
+=> []
+
+builtins.match "(a|ab)(c|bcd)(d*)" "abcd"
+=> ["a","bcd",""]
+
+builtins.match "((a)|b)*" "ab"
+=> ["b","a"]
+
+builtins.match "a{2,3}" "aaa"
+=> []
+
+builtins.match "a{2,}" "a"
+=> null
+
+builtins.match "a{,2}" "a"
+=> error
+
+builtins.match "a**" "aa"
+=> []
+
+builtins.match "a*?" "aa"
+=> []
+
+builtins.match "[]a]+" "]a"
+=> []
+
+builtins.match "[^]a]+" "bc"
+=> []
+
+builtins.match "[a-]+" "a-"
+=> []
+
+builtins.match "[-a]+" "a-"
+=> []
+
+builtins.match "[a\\]+" "a\\"
+=> []
+
+builtins.match "[a\\-z]+" "az"
+=> []
+
+builtins.match "[a&&b[~]+" "a&b[~"
+=> []
+
+builtins.match "\\." "."
+=> []
+
+builtins.match "\\d" "1"
+=> error
+
+builtins.match "\\-" "-"
+=> error
+
+builtins.match "(" ""
+=> error
+
+builtins.match "*a" "a"
+=> error
+
+builtins.match "(?:a)" "a"
+=> error
+
+builtins.match "[z-a]" "b"
+=> error
+
+builtins.match "" ""
+=> []
+
+builtins.match "é.." "éé"
+=> []
+
+builtins.match "}" "}"
+=> []
+
+builtins.match "a" 1
+=> error
+
+builtins.split "(a)b" "abc"
+=> ["",["a"],"c"]
+
+builtins.split "([ac])" "abc"
+=> ["",["a"],"b",["c"],""]
+
+builtins.split "(a)|(c)" "abc"
+=> ["",["a",null],"b",[null,"c"],""]
+
+builtins.split "([[:upper:]]+)" " FOO "
+=> [" ",["FOO"]," "]
+
+builtins.split "x" "abc"
+=> ["abc"]
+
+builtins.split "" "abc"
+=> ["",[],"a",[],"b",[],"c",[],""]
+
+builtins.split "a*" "baac"
+=> ["",[],"b",[],"",[],"c",[],""]
+
+builtins.split "^a" "aaa"
+=> ["",[],"aa"]
+
+builtins.split "a$" "aaa"
+=> ["aa",[],""]
+
+builtins.split "\n" "a\nb\n"
+=> ["a",[],"b",[],""]
+
+builtins.split "[/]" "/a//b"
+=> ["",[],"a",[],"",[],"b"]
+
+with builtins; map (v: compareVersions (head v) (elemAt v 1)) [ [ "1.0" "2.3" ] [ "2.1" "2.3" ] [ "2.3" "2.3" ] [ "2.5" "2.3" ] [ "3.1" "2.3" ] [ "2.3.1" "2.3" ] [ "2.3.1" "2.3a" ] [ "2.3pre1" "2.3" ] [ "2.3pre3" "2.3pre12" ] [ "2.3a" "2.3c" ] [ "2.3pre1" "2.3c" ] [ "2.3pre1" "2.3q" ] [ "" "a" ] [ "1" "1.0" ] [ "1-a" "1.a" ] [ "01" "1" ] [ "99999999999999999999" "1" ] ]
+=> [-1,-1,0,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,0,0,-1]
+
+map builtins.splitVersion [ "1.2.3" "1.2pre3" "a-b" "" "1..2" "-1" ]
+=> [["1","2","3"],["1","2","pre","3"],["a","b"],[],["1","2"],["1"]]
+
+map builtins.parseDrvName [ "nix-0.12pre12876" "hello" "a-b-1" "a-1-b" "a-" "-1" "a--1" "firefox-161.0-dev" ]
+=> [{"name":"nix","version":"0.12pre12876"},{"name":"hello","version":""},{"name":"a-b","version":"1"},{"name":"a","version":"1-b"},{"name":"a-","version":""},{"name":"","version":"1"},{"name":"a","version":"-1"},{"name":"firefox","version":"161.0-dev"}]
+
+map (a: builtins.hashString a "abc") [ "md5" "sha1" "sha256" "sha512" ]
+=> ["900150983cd24fb0d6963f7d28e17f72","a9993e364706816aba3e25717850c26c9cd0d89d","ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"]
+
+builtins.hashString "foo" "abc"
+=> error
+
+builtins.convertHash { hash = "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="; hashAlgo = "sha256"; toHashFormat = "nix32"; }
+=> "1b8m03r63zqhnjf7l5wnldhh7c134ap5vpj0850ymkq1iyzicy5s"
+
+map (toHashFormat: builtins.convertHash { hash = "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="; inherit toHashFormat; }) [ "base16" "nix32" "base32" "base64" "sri" ]
+=> ["ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","1b8m03r63zqhnjf7l5wnldhh7c134ap5vpj0850ymkq1iyzicy5s","1b8m03r63zqhnjf7l5wnldhh7c134ap5vpj0850ymkq1iyzicy5s","ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=","sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="]
+
+builtins.convertHash { hash = "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="; toHashFormat = "nix32"; }
+=> error
+
+builtins.convertHash { hash = "abc"; hashAlgo = "md5"; toHashFormat = "nix32"; }
+=> error
+
+builtins.placeholder "out"
+=> "/1rz4g4znpzjwh1xymhjpm42vipw92pr73vdgl6xs1hycac8kf2n9"
+## Builtins: files
+
+
+builtins.readFile ./files/text
+=> "hello\n"
+
+builtins.readFile ./files/link
+=> "hello\n"
+
+builtins.readFile ./files/directory
+=> error
+
+builtins.readFile ./files/nonexistent
+=> error
+
+builtins.readFile "files/text"
+=> error
+
+builtins.readFile (toString ./files/text)
+=> "hello\n"
+
+builtins.readDir ./files
+=> {"directory":"directory","link":"symlink","list.nix":"regular","positions.nix":"regular","scoped.nix":"regular","syntax-error.nix":"regular","text":"regular"}
+
+builtins.readDir ./files/text
+=> error
+
+with builtins; map readFileType [ ./files ./files/text ./files/link ]
+=> ["directory","regular","symlink"]
+
+builtins.readFileType ./files/nonexistent
+=> error
+
+with builtins; map pathExists [ ./files ./files/text ./files/link ./files/nonexistent ./files/text/a (toString ./files/text + "/") (toString ./files + "/") "/" ]
+=> [true,true,true,false,false,false,true,true]
+
+builtins.pathExists "files"
+=> error
+
+builtins.hashFile "sha256" ./files/text
+=> "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+
+map dirOf [ "/a/b" "/a" "/" "a/b" "a" "a/b/" "" ]
+=> ["/a","/","/","a",".","a/b","."]
+
+map baseNameOf [ "/a/b" "/a" "/" "a/b" "a" "a/b/" "" "a//" ]
+=> ["b","a","","b","a","b","",""]
+
+toString (dirOf /a/b)
+=> "/a"
+
+builtins.typeOf (dirOf /a/b)
+=> "path"
+
+baseNameOf 1
+=> error
+
+builtins.toPath "/a/../b"
+=> "/b"
+
+builtins.toPath "a"
+=> error
+
+builtins.toFile "x" "abc"
+=> "/nix/store/vylz2d5mzcgx8z67q4xi43zhzf5zrld5-x"
+
+builtins.toFile "x" "${./files/text}"
+=> "/nix/store/kix30alk7qgylbqfcaby7prrxn2rl8cd-x"
+
+builtins.toFile "x" "${derivation { name = "a"; builder = "b"; system = "c"; }}"
+=> error
+
+builtins.toFile "x y" ""
+=> error
+
+builtins.readFile (builtins.toFile "x" "abc")
+=> "abc"
+
+builtins.path { path = ./files; }
+=> "/nix/store/qp5ab7r6jr8656j1z0v1gnpdcxfhfds0-files"
+
+builtins.path { path = ./files; name = "x"; }
+=> "/nix/store/lany4m3jpv432x1j22mv7218yapasq79-x"
+
+builtins.path { path = ./files; filter = path: type: type != "symlink"; }
+=> "/nix/store/cn4s63hi38ci4d185ambzmf1xlb9xmyj-files"
+
+builtins.path { path = ./files; filter = path: type: baseNameOf path != "directory"; name = "y"; }
+=> "/nix/store/hjm22rri8kjfwdxf72vj1jahhj5s848j-y"
+
+builtins.path { path = ./files; filter = path: type: 1; }
+=> error
+
+builtins.path { path = ./files/text; recursive = false; }
+=> "/nix/store/s6dyls6qd1ckykspwawxhfq9243s2cl0-text"
+
+builtins.path { path = ./files/text; recursive = false; sha256 = builtins.hashFile "sha256" ./files/text; }
+=> "/nix/store/s6dyls6qd1ckykspwawxhfq9243s2cl0-text"
+
+builtins.path { path = ./files/text; sha256 = builtins.hashFile "sha256" ./files/text; }
+=> error
+
+builtins.path { path = ./files; foo = 1; }
+=> error
+
+builtins.path { }
+=> error
+
+builtins.filterSource (path: type: type == "regular") ./files
+=> "/nix/store/prifnbgbnzjqcgrrf57yabaqlfwhniis-files"
+
+builtins.readDir (builtins.filterSource (path: type: type == "regular") ./files)
+=> {"list.nix":"regular","positions.nix":"regular","scoped.nix":"regular","syntax-error.nix":"regular","text":"regular"}
+
+builtins.readFile "${./files}/text"
+=> "hello\n"
+
+builtins.getContext (builtins.path { path = ./files; })
+=> {"/nix/store/qp5ab7r6jr8656j1z0v1gnpdcxfhfds0-files":{"path":true}}
+
+toString (builtins.findFile [ { prefix = "a"; path = toString ./files; } ] "a/text") == toString ./files/text
+=> true
+
+toString (builtins.findFile [ { prefix = ""; path = ./files; } ] "text") == toString ./files/text
+=> true
+
+toString (builtins.findFile [ { prefix = "a"; path = ./nonexistent; } { prefix = "a"; path = ./files; } ] "a") == toString ./files
+=> true
+
+builtins.findFile [ { prefix = "a"; path = ./files; } ] "ab"
+=> error
+
+builtins.storePath "/a"
+=> error
+## Builtins: JSON, TOML and XML
+
+
+builtins.toJSON { b = [ 1 1.5 null true "a\"\\\n\t\b\f\u" ]; a = { }; c = [ ]; }
+=> "{\"a\":{},\"b\":[1,1.5,null,true,\"a\\\"\\\\\\n\\tbfu\"],\"c\":[]}"
+
+builtins.toJSON "é/<>\r"
+=> "\"é/<>\\r\""
+
+builtins.toJSON [ 1.0 0.1 1.0e10 1.0e15 1.0e16 123456789012345678.0 1.0e100 0.0001 0.00001 0.000001 1.5e-7 (1.0 / 3) (-0.0) ]
+=> "[1.0,0.1,10000000000.0,1e+15,1e+16,1.2345678901234568e+17,1e+100,0.0001,1e-05,1e-06,1.5e-07,0.3333333333333333,0.0]"
+
+builtins.toJSON { outPath = "x"; a = 1; }
+=> "\"x\""
+
+builtins.toJSON { __toString = self: "x"; }
+=> "\"x\""
+
+builtins.toJSON ./files/text
+=> "\"/nix/store/72f1hzld5g7dj6wknixkal0bd6zzy2mc-text\""
+
+builtins.toJSON (x: x)
+=> error
+
+builtins.toJSON { a = x: x; }
+=> error
+
+let x = { a = x; }; in builtins.toJSON x
+=> error
+
+builtins.fromJSON "{\"a\": [1, 1.5, -2, 1e3, true, null, \"\\u00e9\\n\"], \"b\": {}}"
+=> {"a":[1,1.5,-2,1000.0,true,null,"é\n"],"b":{}}
+
+builtins.fromJSON "{\"a\": 1, \"a\": 2}"
+=> {"a":2}
+
+builtins.fromJSON "[1,]"
+=> error
+
+builtins.fromJSON "1 2"
+=> error
+
+builtins.fromJSON ""
+=> error
+
+builtins.fromJSON "9223372036854775807"
+=> 9223372036854775807
+
+builtins.fromJSON "9223372036854775808"
+=> error
+
+builtins.fromJSON " [ ] "
+=> []
+
+fromTOML "a = 1\nb = [1.5, 'x']\n[c.d]\ne = true\n[[f]]\ng = \"é\"\n[[f]]\ng = 0x10"
+=> {"a":1,"b":[1.5,"x"],"c":{"d":{"e":true}},"f":[{"g":"é"},{"g":16}]}
+
+fromTOML "a = 1979-05-27"
+=> error
+
+fromTOML "a = "
+=> error
+
+fromTOML "a = 1\na = 2"
+=> error
+
+builtins.toXML { b = [ 1 1.5 null true "a<b>&\"'\n" ]; a = { }; }
+=> "<?xml version='1.0' encoding='utf-8'?>\n<expr>\n  <attrs>\n    <attr name=\"a\">\n      <attrs>\n      </attrs>\n    </attr>\n    <attr name=\"b\">\n      <list>\n        <int value=\"1\" />\n        <float value=\"1.5\" />\n        <null />\n        <bool value=\"true\" />\n        <string value=\"a&lt;b&gt;&amp;&quot;'&#xA;\" />\n      </list>\n    </attr>\n  </attrs>\n</expr>\n"
+
+builtins.toXML [ (x: x) ({ b, a ? 1 }: 1) ({ a, ... }@s: 1) map ]
+=> "<?xml version='1.0' encoding='utf-8'?>\n<expr>\n  <list>\n    <function>\n      <varpat name=\"x\" />\n    </function>\n    <function>\n      <attrspat>\n        <attr name=\"a\" />\n        <attr name=\"b\" />\n      </attrspat>\n    </function>\n    <function>\n      <attrspat ellipsis=\"1\" name=\"s\">\n        <attr name=\"a\" />\n      </attrspat>\n    </function>\n    <unevaluated />\n  </list>\n</expr>\n"
+
+builtins.toXML [ 1.0 0.1 100000.0 1000000.0 1234567.0 0.0001 0.00001 (1.0 / 3) ]
+=> "<?xml version='1.0' encoding='utf-8'?>\n<expr>\n  <list>\n    <float value=\"1\" />\n    <float value=\"0.1\" />\n    <float value=\"100000\" />\n    <float value=\"1e+06\" />\n    <float value=\"1.23457e+06\" />\n    <float value=\"0.0001\" />\n    <float value=\"1e-05\" />\n    <float value=\"0.333333\" />\n  </list>\n</expr>\n"
+
+builtins.toXML (derivation { name = "a"; builder = "b"; system = "c"; })
+=> "<?xml version='1.0' encoding='utf-8'?>\n<expr>\n  <derivation drvPath=\"/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a.drv\" outPath=\"/nix/store/s6glliw064sgl7vix22p91cxsx7ml1rf-a\">\n    <attr name=\"all\">\n      <list>\n        <derivation drvPath=\"/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a.drv\" outPath=\"/nix/store/s6glliw064sgl7vix22p91cxsx7ml1rf-a\">\n          <repeated />\n        </derivation>\n      </list>\n    </attr>\n    <attr name=\"builder\">\n      <string value=\"b\" />\n    </attr>\n    <attr name=\"drvAttrs\">\n      <attrs>\n        <attr name=\"builder\">\n          <string value=\"b\" />\n        </attr>\n        <attr name=\"name\">\n          <string value=\"a\" />\n        </attr>\n        <attr name=\"system\">\n          <string value=\"c\" />\n        </attr>\n      </attrs>\n    </attr>\n    <attr name=\"drvPath\">\n      <string value=\"/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a.drv\" />\n    </attr>\n    <attr name=\"name\">\n      <string value=\"a\" />\n    </attr>\n    <attr name=\"out\">\n      <derivation drvPath=\"/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a.drv\" outPath=\"/nix/store/s6glliw064sgl7vix22p91cxsx7ml1rf-a\">\n        <repeated />\n      </derivation>\n    </attr>\n    <attr name=\"outPath\">\n      <string value=\"/nix/store/s6glliw064sgl7vix22p91cxsx7ml1rf-a\" />\n    </attr>\n    <attr name=\"outputName\">\n      <string value=\"out\" />\n    </attr>\n    <attr name=\"system\">\n      <string value=\"c\" />\n    </attr>\n    <attr name=\"type\">\n      <string value=\"derivation\" />\n    </attr>\n  </derivation>\n</expr>\n"
+## Derivations
+
+
+(derivation { name = "a"; builder = "b"; system = "c"; }).drvPath
+=> "/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a.drv"
+
+let d = derivation { name = "a"; builder = "b"; system = "c"; outputs = [ "out" "dev" ]; x = 1; }; in [ d.out.outPath d.dev.outPath d.outPath d.outputName d.dev.outputName d.type d.name d.x (builtins.length d.all) (builtins.attrNames d) (builtins.attrNames d.dev) d.drvAttrs ]
+=> ["/nix/store/vcl58rlc24sxmp4fqdhskfliqzb5cr3i-a","/nix/store/i1697n20fkln5966zylv0fhyq1ndz0wv-a-dev","/nix/store/vcl58rlc24sxmp4fqdhskfliqzb5cr3i-a","out","dev","derivation","a",1,2,["all","builder","dev","drvAttrs","drvPath","name","out","outPath","outputName","outputs","system","type","x"],["all","builder","dev","drvAttrs","drvPath","name","out","outPath","outputName","outputs","system","type","x"],{"builder":"b","name":"a","outputs":["out","dev"],"system":"c","x":1}]
+
+builtins.derivationStrict { name = "a"; builder = "b"; system = "c"; outputs = [ "out" "dev" ]; }
+=> {"dev":"/nix/store/cgj4j3kg3pgzh99kp728zw39qhvgrjrh-a-dev","drvPath":"/nix/store/658hk0cj0g4qzp007dmlgmwnaibzdjcq-a.drv","out":"/nix/store/bpdnvwvxfb0r8fs524w9cnnbd068y4kz-a"}
+
+derivation { name = "a"; }
+=> error
+
+(derivation { name = "a"; }).drvPath
+=> error
+
+(derivation { builder = "b"; system = "c"; }).drvPath
+=> error
+
+(derivation { name = 1; builder = "b"; system = "c"; }).drvPath
+=> error
+
+(derivation { name = "a b"; builder = "b"; system = "c"; }).drvPath
+=> error
+
+(derivation { name = "a.drv"; builder = "b"; system = "c"; }).drvPath
+=> error
+
+(derivation { name = "a"; builder = "b"; system = "c"; x = y: y; }).drvPath
+=> error
+
+(derivation { name = "a"; builder = "b"; system = "c"; outputs = [ ]; }).drvPath
+=> error
+
+(derivation { name = "a"; builder = "b"; system = "c"; outputs = [ "out" "out" ]; }).drvPath
+=> error
+
+(derivation { name = "a"; builder = ./files/text; system = "c"; args = [ "x" 1 null true ./files/directory [ 1 2 ] ]; e = null; f = 1.5; g = [ "a" "b" ]; h = true; i = false; }).drvPath
+=> "/nix/store/5l27j49k6zfaj6bkns83v41ldn50l1as-a.drv"
+
+(derivation { name = "a"; builder = "b"; system = "c"; __ignoreNulls = true; e = null; }).drvPath
+=> "/nix/store/arhvjaf6zmlyn8vh8fgn55rpwnxq0n7l-a.drv"
+
+(derivation { name = "a"; builder = "b"; system = "c"; __structuredAttrs = true; e = null; f = [ 1 { a = 1.5; } ./files/text ]; outputs = [ "x" "y" ]; args = [ "a" ]; }).drvPath
+=> "/nix/store/fnxsmbclay213lrpczib4rgmzzg37aal-a.drv"
+
+(derivation { name = "a"; builder = "b"; system = "c"; __structuredAttrs = true; __ignoreNulls = true; e = null; }).drvPath
+=> "/nix/store/c7d432qs93j2vlab512n3r5j8bbj7pi7-a.drv"
+
+(derivation { name = "a"; builder = "b"; system = "c"; __structuredAttrs = false; }).drvPath
+=> "/nix/store/qby4pd5krc21m5qqs34c6h3yix4vfk51-a.drv"
+
+let d = derivation { name = "d"; builder = "b"; system = "c"; outputs = [ "out" "dev" ]; }; e = derivation { name = "e"; builder = d; system = "c"; x = d.dev; }; in (derivation { name = "a"; builder = "b"; system = "c"; x = e; y = d.dev; }).drvPath
+=> "/nix/store/rh7mmar5scpsw6aka81vbvba18c94mfl-a.drv"
+
+let d = derivation { name = "d"; builder = "b"; system = "c"; s = ./files/text; }; e = derivation { name = "e"; builder = d; system = "c"; }; in (derivation { name = "a"; builder = "b"; system = "c"; x = e.drvPath; }).drvPath
+=> "/nix/store/ica9v9s7vnxm855mwk2cjwhw9xqcnlsx-a.drv"
+
+let d = derivation { name = "d"; builder = "b"; system = "c"; }; in (derivation { name = "a"; builder = "b"; system = "c"; x = builtins.unsafeDiscardOutputDependency d.drvPath; }).drvPath
+=> "/nix/store/samr82fima5hijrc4ysnl1rbrnqaiawn-a.drv"
+
+let f = a: derivation ({ name = "a"; builder = "b"; system = "c"; outputHash = "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="; } // a); in map (a: let d = f a; in [ d.drvPath d.outPath ]) [ { } { outputHashMode = "recursive"; } { outputHashMode = "flat"; } { outputHashAlgo = "sha256"; } { outputHashAlgo = null; } { outputHashAlgo = "sha256"; outputHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; } { outputHash = ""; outputHashAlgo = "sha256"; } { outputHashMode = "nar"; } ]
+=> [["/nix/store/4g3ma5zr8w39l8qkpni1ghnkd98cv8d0-a.drv","/nix/store/hm7xj7kx3cg3vih6zn1m6pqma1yjax0b-a"],["/nix/store/0khiqs87aals1jac0f0bf5fziy8izvg5-a.drv","/nix/store/3mz2kmkbxnij9rd20kqn10g6x9gjy1pq-a"],["/nix/store/qhd7w799s4214disk5l8vl7i5i6nf4gr-a.drv","/nix/store/hm7xj7kx3cg3vih6zn1m6pqma1yjax0b-a"],["/nix/store/0gkf71gs85him61cyqwl315lhzp7jlk3-a.drv","/nix/store/hm7xj7kx3cg3vih6zn1m6pqma1yjax0b-a"],["/nix/store/n2cqq6mzn3zwlzhpksp82bc5cahpbrhl-a.drv","/nix/store/hm7xj7kx3cg3vih6zn1m6pqma1yjax0b-a"],["/nix/store/man1dbi6xlcbh656cyini459pjxxa6hy-a.drv","/nix/store/hm7xj7kx3cg3vih6zn1m6pqma1yjax0b-a"],["/nix/store/zh1smrbl2ibvs5a4ycq0i3kkzc4rvfwi-a.drv","/nix/store/19k94y693b5mi3rbb0f3y9c4zq1jc3z0-a"],["/nix/store/3b7ji6mvv6m17ls3iyqgn9ni6waycmrb-a.drv","/nix/store/3mz2kmkbxnij9rd20kqn10g6x9gjy1pq-a"]]
+
+(derivation { name = "a"; builder = "b"; system = "c"; outputHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; }).drvPath
+=> error
+
+(derivation { name = "a"; builder = "b"; system = "c"; outputHash = "x"; outputHashAlgo = "sha256"; }).drvPath
+=> error
+
+(derivation { name = "a"; builder = "b"; system = "c"; outputs = [ "dev" ]; outputHash = ""; outputHashAlgo = "sha256"; }).drvPath
+=> error
+
+(derivation { name = "a"; builder = "b"; system = "c"; outputHash = ""; outputHashMode = "foo"; outputHashAlgo = "sha256"; }).drvPath
+=> error
+
+let f = derivation { name = "f"; builder = "b"; system = "c"; outputHash = ""; outputHashAlgo = "sha1"; }; in (derivation { name = "a"; builder = f; system = "c"; }).outPath
+=> "/nix/store/gqad4f5znjc532ichsj4vqni67s27rf0-a"
+
+(import <nix/fetchurl.nix> { url = "http://example.org/a.tar.gz"; sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; }).drvPath
+=> "/nix/store/6dy9f02iayh4s3xs3ywh7vj96g77pgb5-a.tar.gz.drv"
+
+map (a: (import <nix/fetchurl.nix> ({ url = "http://example.org/a.tar.gz"; } // a)).drvAttrs) [ { hash = "x"; } { md5 = "x"; } { sha1 = "x"; } { sha512 = "x"; sha256 = "y"; } { sha1 = "x"; sha256 = "y"; } { md5 = "x"; sha512 = "y"; } { hash = "x"; md5 = "y"; } { executable = true; } { unpack = true; name = "n"; } { outputHash = "x"; } { impure = true; } { system = "s"; } ]
+=> [{"builder":"builtin:fetchurl","executable":false,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"a.tar.gz","outputHash":"x","outputHashAlgo":"","outputHashMode":"flat","preferLocalBuild":true,"system":"builtin","unpack":false,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]},{"builder":"builtin:fetchurl","executable":false,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"a.tar.gz","outputHash":"x","outputHashAlgo":"md5","outputHashMode":"flat","preferLocalBuild":true,"system":"builtin","unpack":false,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]},{"builder":"builtin:fetchurl","executable":false,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"a.tar.gz","outputHash":"x","outputHashAlgo":"sha1","outputHashMode":"flat","preferLocalBuild":true,"system":"builtin","unpack":false,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]},{"builder":"builtin:fetchurl","executable":false,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"a.tar.gz","outputHash":"x","outputHashAlgo":"sha512","outputHashMode":"flat","preferLocalBuild":true,"system":"builtin","unpack":false,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]},{"builder":"builtin:fetchurl","executable":false,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"a.tar.gz","outputHash":"x","outputHashAlgo":"sha1","outputHashMode":"flat","preferLocalBuild":true,"system":"builtin","unpack":false,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]},{"builder":"builtin:fetchurl","executable":false,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"a.tar.gz","outputHash":"y","outputHashAlgo":"sha512","outputHashMode":"flat","preferLocalBuild":true,"system":"builtin","unpack":false,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]},{"builder":"builtin:fetchurl","executable":false,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"a.tar.gz","outputHash":"x","outputHashAlgo":"","outputHashMode":"flat","preferLocalBuild":true,"system":"builtin","unpack":false,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]},{"builder":"builtin:fetchurl","executable":true,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"a.tar.gz","outputHash":"","outputHashAlgo":"sha256","outputHashMode":"recursive","preferLocalBuild":true,"system":"builtin","unpack":false,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]},{"builder":"builtin:fetchurl","executable":false,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"n","outputHash":"","outputHashAlgo":"sha256","outputHashMode":"recursive","preferLocalBuild":true,"system":"builtin","unpack":true,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]},{"builder":"builtin:fetchurl","executable":false,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"a.tar.gz","outputHash":"x","outputHashAlgo":"sha256","outputHashMode":"flat","preferLocalBuild":true,"system":"builtin","unpack":false,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]},{"__impure":true,"builder":"builtin:fetchurl","executable":false,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"a.tar.gz","outputHashMode":"flat","preferLocalBuild":true,"system":"builtin","unpack":false,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]},{"builder":"builtin:fetchurl","executable":false,"impureEnvVars":["http_proxy","https_proxy","ftp_proxy","all_proxy","no_proxy"],"name":"a.tar.gz","outputHash":"","outputHashAlgo":"sha256","outputHashMode":"flat","preferLocalBuild":true,"system":"builtin","unpack":false,"url":"http://example.org/a.tar.gz","urls":["http://example.org/a.tar.gz"]}]
+
+builtins.functionArgs (import <nix/fetchurl.nix>)
+=> {"executable":true,"hash":true,"impure":true,"md5":true,"name":true,"outputHash":true,"outputHashAlgo":true,"sha1":true,"sha256":true,"sha512":true,"system":true,"unpack":true,"url":false}
+
+builtins.functionArgs derivation
+=> {"outputs":true}
+
+{ d = derivation { name = "a"; builder = "b"; system = "c"; }; }
+=> {"d":"/nix/store/s6glliw064sgl7vix22p91cxsx7ml1rf-a"}
+## Recursion
+
+
+(builtins.foldl' (a: x: a + x) 0 (builtins.genList (x: x) 10000))
+=> 49995000
+
+builtins.stringLength (builtins.foldl' (a: x: a + "x") "" (builtins.genList (x: x) 5000))
+=> 5000
+
+let fix = f: let x = f x; in x; in (fix (self: { a = 1; b = self.a + 1; })).b
+=> 2
+
+let xs = builtins.genList (i: if i == 0 then 0 else builtins.elemAt xs (i - 1) + 1) 3000; in builtins.elemAt xs 2999
+=> 2999
+
+let xs = builtins.genList (i: if i == 0 then 0 else builtins.elemAt xs (i - 1) + 1) 6000; in builtins.elemAt xs 5999
+=> error
+
+let even = n: if n == 0 then true else odd (n - 1); odd = n: if n == 0 then false else even (n - 1); in even 1001
+=> false
+
+''
+    ''\n  a
+   b
+''
+=> " \na\nb\n"
+
+''a''\n  ''
+=> "a\n  "
+
+''
+   ''\   b
+   ''
+=> "   b\n"
+
+let l = builtins.listToAttrs (import ./files/list.nix); pos = n: let p = builtins.unsafeGetAttrPos n l; in if p == null then null else [ p.line p.column ]; in [ (pos "a") (pos "b") ]
+=> [[2,17],[3,5]]

@@ -56,6 +56,8 @@ impl Scope {
 /// A definition whose name is one element of an attribute path.
 #[derive(Clone, Copy)]
 struct Entry<'a> {
+    /// Where the path starts.
+    pos: Pos,
     name: syntax::Name<'a>,
     /// The rest of the path.
     rest: &'a [syntax::Name<'a>],
@@ -84,6 +86,7 @@ impl<'a> Entries<'a> {
             match *binding {
                 Binding::Define { path, value } => {
                     self.entries.push(Entry {
+                        pos: path[0].pos,
                         name: path[0],
                         rest: &path[1..],
                         value: EntryValue::Node(value),
@@ -96,7 +99,7 @@ impl<'a> Entries<'a> {
                     });
                     self.entries.extend(names.iter().map(|&(pos, name)| {
                         let name = syntax::Name { pos, kind: syntax::NameKind::Static(name) };
-                        Entry { name, rest: &[], value }
+                        Entry { pos, name, rest: &[], value }
                     }));
                 }
             }
@@ -355,15 +358,11 @@ impl<'e> Compiler<'e, '_> {
         let sources = self.slice(&sources, |compiler, source| compiler.lazy(source))?;
         let attributes = self.slice(&groups, |compiler, group| {
             let (name, first) = group[0];
-            Ok(Definition {
-                name,
-                pos: first.name.pos,
-                value: compiler.definition(name, group, scope)?,
-            })
+            Ok(Definition { name, pos: first.pos, value: compiler.definition(name, group, scope)? })
         })?;
         let dynamic = self.slice(&dynamic, |compiler, &(name, entry)| {
             let value = compiler.entry(None, &entry, scope)?;
-            Ok((entry.name.pos, compiler.expression(name)?, value))
+            Ok((entry.pos, compiler.expression(name)?, value))
         })?;
         let body = body(self)?;
         if has_scope {
@@ -391,13 +390,13 @@ impl<'e> Compiler<'e, '_> {
                     recursive.get_or_insert(set.recursive);
                 }
                 ([next, rest @ ..], value) => {
-                    entries.entries.push(Entry { name: *next, rest, value });
+                    entries.entries.push(Entry { pos: entry.pos, name: *next, rest, value });
                     recursive.get_or_insert(false);
                 }
                 _ => {
                     let message =
                         format!("attribute '{}' is already defined", self.symbols.display(name));
-                    let pos = group.last().map_or(Pos::NONE, |(_, last)| last.name.pos);
+                    let pos = group.last().map_or(Pos::NONE, |(_, last)| last.pos);
                     return Err(Error::new(ErrorKind::Syntax, pos, message));
                 }
             }
@@ -415,7 +414,7 @@ impl<'e> Compiler<'e, '_> {
     ) -> Result<ExprId> {
         let value = match (entry.rest, entry.value, name) {
             ([next, rest @ ..], value, _) => {
-                let entries = vec![Entry { name: *next, rest, value }];
+                let entries = vec![Entry { pos: entry.pos, name: *next, rest, value }];
                 Expr::Set(self.set(false, Entries { entries, sources: Vec::new() }, |_| Ok(()))?.0)
             }
             ([], EntryValue::Node(Node { pos, kind: Kind::Lambda(parameter, body) }), label) => {
@@ -423,12 +422,12 @@ impl<'e> Compiler<'e, '_> {
             }
             ([], EntryValue::Node(node), _) => self.expression(&node)?,
             ([], EntryValue::Inherited, Some(name)) => {
-                self.variable(name, entry.name.pos, scope.enclosing)?
+                self.variable(name, entry.pos, scope.enclosing)?
             }
             ([], EntryValue::InheritedFrom(source), Some(name)) => {
                 let index =
                     u32::try_from(scope.first_source + source).expect("fewer than 2^32 sources");
-                let path = [Name { pos: entry.name.pos, kind: NameKind::Static(name) }];
+                let path = [Name { pos: entry.pos, kind: NameKind::Static(name) }];
                 Expr::Select(self.arena.alloc(Select {
                     subject: Expr::Variable { depth: 0, index },
                     path: self.arena.alloc_slice_copy(&path),

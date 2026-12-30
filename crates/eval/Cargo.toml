@@ -16,5 +16,8 @@ stacker = "0.1"
 store = { path = "../store" }
 toml = "1"
 
+[dev-dependencies]
+rand = "0.10"
+
 [lints]
 workspace = true
