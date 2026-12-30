@@ -96,7 +96,7 @@ struct Update<'a, 'e> {
     overrides: BTreeMap<InputPath, Wanted>,
     /// Where the flakes of the graph are.
     locations: BTreeMap<InputPath, Location>,
-    /// The sources between the flake and the current input.
+    /// The flakes that were fetched between the root and the current input, by what they were fetched from.
     ancestors: Vec<Reference>,
     lock: LockFile,
 }
@@ -169,6 +169,7 @@ impl Update<'_, '_> {
     ) -> Result<()> {
         for (name, mut wanted) in inputs {
             let path = concat(path, std::slice::from_ref(&name));
+            let declared = wanted.source.clone();
             if let Some(replacement) = self.overrides.get(&path) {
                 wanted = Wanted { is_flake: wanted.is_flake, ..replacement.clone() };
             }
@@ -176,7 +177,7 @@ impl Update<'_, '_> {
             let edge = match (wanted.source, replacement) {
                 (Err(target), None) => Edge::Follows(target),
                 (source, _) => {
-                    let original = match (source, replacement) {
+                    let original = match (source.or(declared), replacement) {
                         (Ok(original), _) => original,
                         (Err(_), Some(replacement)) => replacement.clone(),
                         (Err(_), None) => unreachable!("the input follows another one"),
@@ -208,14 +209,18 @@ impl Update<'_, '_> {
     ) -> Result<usize> {
         let old = old.filter(|(old, source)| {
             source.original == input.original
-                && source.is_flake == input.is_flake
                 && input.parent.as_ref().is_none_or(|parent| *parent == old.parent(source))
                 && !self.options.overrides.contains_key(path)
                 && !self.options.updates.contains(path)
         });
+        let wanted = input.locked.clone();
         if let Some((_, source)) = &old {
             input.locked = source.locked.clone();
+            input.is_flake = source.is_flake;
         } else if input.parent.is_none() || input.locked != input.original {
+            if input.is_flake && self.ancestors.contains(&wanted) {
+                return Err(Error::Cycle(wanted.to_string()));
+            }
             if self.options.is_final && !input.locked.is_locked() {
                 return Err(Error::Unlocked(input.locked.to_string()));
             }
@@ -226,21 +231,19 @@ impl Update<'_, '_> {
                 .locations
                 .get(parent)
                 .ok_or_else(|| Error::MissingInput(parent.join("/")))?
-                .relative(&input.locked)?,
-            _ => Location::new(&input.locked)?,
+                .relative(&input.locked),
+            _ => Location::new(&input.locked),
         };
         self.locations.insert(path.clone(), location.clone());
         let number = self.lock.nodes.len();
-        let (locked, is_flake) = (input.locked.clone(), input.is_flake);
+        let is_flake = input.is_flake;
         self.lock.nodes.push(Node { inputs: BTreeMap::new(), source: Some(input) });
         if !is_flake {
             return Ok(number);
         }
-        if !locked.is_relative() {
-            if self.ancestors.contains(&locked) {
-                return Err(Error::Cycle(locked.to_string()));
-            }
-            self.ancestors.push(locked.clone());
+        let is_fetched = old.is_none();
+        if is_fetched {
+            self.ancestors.push(wanted);
         }
         match old {
             Some((old, _)) if !self.is_changed(path, path, &old) => {
@@ -254,7 +257,7 @@ impl Update<'_, '_> {
                 self.lock_inputs(number, path, wanted, old.map(|(old, _)| old).or(own).as_ref())?;
             }
         }
-        if !locked.is_relative() {
+        if is_fetched {
             self.ancestors.pop();
         }
         Ok(number)

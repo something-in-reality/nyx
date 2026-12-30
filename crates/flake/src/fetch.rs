@@ -49,11 +49,13 @@ impl Fetcher {
         Self { store, others, cache, client: Client::new(), fetched: RefCell::default() }
     }
 
-    /// Fetches a source, unless a store has it.
+    /// Fetches a source, unless the reference is from a lock file and a store has it.
     pub(crate) fn fetch(&self, reference: &Reference) -> Result<Source> {
         let name = reference.text("name").unwrap_or("source");
         let expected = reference.nar_hash()?;
-        if let Some(hash) = expected {
+        if let Some(hash) = expected
+            && reference.flag("__final")
+        {
             let path = fixed_path(name, Method::Nar, hash)?;
             if let Some(files) = self.find(&path)? {
                 return Ok(Source { path, files, locked: reference.clone() });
@@ -82,8 +84,7 @@ impl Fetcher {
     pub(crate) fn find(&self, path: &StorePath) -> Result<Option<PathBuf>> {
         for store in [&self.store].into_iter().chain(&self.others) {
             if store.is_valid(path)? {
-                let files = store.real_path(path);
-                return Ok(Some(files.canonicalize().at(files)?));
+                return Ok(Some(store.real_path(path)));
             }
         }
         Ok(None)
@@ -173,7 +174,11 @@ impl Fetcher {
             locked.0.entry("lastModified".to_owned()).or_insert(Attribute::Int(0));
             return self.source(object, locked);
         }
-        let files = path.canonicalize().at(path)?;
+        // A symbolic link at the end is the source itself.
+        let files = match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => parent.canonicalize().at(path)?.join(name),
+            _ => path.to_owned(),
+        };
         if !locked.0.contains_key("lastModified") {
             locked.set("lastModified", Attribute::Int(last_modified(&files)?));
         }

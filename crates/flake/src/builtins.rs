@@ -93,6 +93,8 @@ impl Flakes {
             argument => BTreeMap::from([("url".to_owned(), Attribute::String(to_text(argument)?))]),
         };
         attributes.insert("type".to_owned(), "git".into());
+        let has_submodules = attributes.get("submodules") == Some(&Attribute::Bool(true));
+        attributes.entry("exportIgnore".to_owned()).or_insert(Attribute::Bool(!has_submodules));
         let reference = Reference::from_attributes(attributes)?;
         let mut source = self.fetch_allowed(evaluator, &reference)?;
         source.locked.0.entry("rev".to_owned()).or_insert(NO_REV.into());
@@ -144,7 +146,10 @@ impl Flakes {
             ]);
             attributes.extend(name.map(|name| ("name".to_owned(), Attribute::String(name))));
             let hash = hash.map(|hash| Attribute::String(hash.encode(Encoding::Sri)));
-            attributes.extend(hash.map(|hash| ("narHash".to_owned(), hash)));
+            if let Some(hash) = hash {
+                attributes.insert("narHash".to_owned(), hash);
+                attributes.insert("__final".to_owned(), Attribute::Bool(true));
+            }
             let source = self.fetcher.fetch(&Reference::from_attributes(attributes)?)?;
             (source.path, source.files)
         } else {

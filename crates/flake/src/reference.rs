@@ -183,7 +183,7 @@ impl Reference {
 
     /// The directory of the flake in the source.
     pub(crate) fn directory(&self) -> &str {
-        self.text("dir").unwrap_or_default().trim_matches('/')
+        self.text("dir").unwrap_or_default()
     }
 
     /// The hash that the archive of the source must have.
@@ -212,7 +212,8 @@ impl Reference {
 
     /// Whether the reference always leads to the same source.
     pub(crate) fn is_locked(&self) -> bool {
-        self.text("narHash").is_some() || (self.kind() == "git" && self.text("rev").is_some())
+        let has_rev = self.is_archive() || self.kind() == "git";
+        self.text("narHash").is_some() || (has_rev && self.text("rev").is_some())
     }
 }
 

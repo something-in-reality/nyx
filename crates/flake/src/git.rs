@@ -4,7 +4,7 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Seek, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{PermissionsExt, symlink},
@@ -48,7 +48,11 @@ impl Repository {
 
     /// The output of a command.
     fn run(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Vec<u8>> {
-        let output = self.command().args(arguments).output().at("git")?;
+        Self::output(self.command().args(arguments))
+    }
+
+    fn output(command: &mut Command) -> Result<Vec<u8>> {
+        let output = command.output().at("git")?;
         if output.status.success() {
             return Ok(output.stdout);
         }
@@ -69,18 +73,58 @@ impl Repository {
         self.run(["cat-file", "-e", &format!("{rev}^{{commit}}")]).is_ok()
     }
 
+    /// Adds the name of the branch that is checked out, if there is one.
+    fn set_branch(&self, locked: &mut Reference) {
+        if let Ok(branch) = self.line(&["symbolic-ref", "--quiet", "HEAD"]) {
+            locked.set("ref", branch.as_str().into());
+        }
+    }
+
+    /// The files of a commit, or those of the working tree that git tracks.
+    fn entries(&self, rev: Option<&str>, reference: &Reference) -> Result<Vec<Entry>> {
+        // Both commands print `<mode> <object> <number>\t<path>` for each file.
+        let format = "--format=%(objectmode) %(objectname) 0%x09%(path)";
+        let list = match rev {
+            Some(rev) => self.run(["ls-tree", "-r", "-z", "--full-tree", format, rev])?,
+            None => self.run(["ls-files", "-z", "--stage"])?,
+        };
+        let entry = |entry: &[u8]| {
+            let tab = entry.iter().position(|&byte| byte == b'\t')?;
+            let mut fields = entry[..tab].split(|&byte| byte == b' ');
+            let (mode, object) = (fields.next()?.to_vec(), fields.next()?.to_vec());
+            Some(Entry { mode, object, path: OsStr::from_bytes(&entry[tab + 1..]).into() })
+        };
+        let mut entries: Vec<_> = list.split(|&byte| byte == 0).filter_map(entry).collect();
+        if reference.flag("submodules") && entries.iter().any(Entry::is_submodule) {
+            return Err(Error::Unsupported("a git repository with submodules".to_owned()));
+        }
+        if reference.flag("exportIgnore") {
+            let ignored = self.ignored(rev, &entries)?;
+            entries.retain(|entry| !entry.path.ancestors().any(|path| ignored.contains(path)));
+        }
+        Ok(entries)
+    }
+
+    /// The files and directories with the attribute `export-ignore`.
+    fn ignored(&self, rev: Option<&str>, entries: &[Entry]) -> Result<HashSet<PathBuf>> {
+        let paths = entries.iter().flat_map(|entry| entry.path.ancestors());
+        let paths: HashSet<_> = paths.filter(|path| !path.as_os_str().is_empty()).collect();
+        let paths: Vec<_> = paths.into_iter().map(|path| path.as_os_str().as_bytes()).collect();
+        let mut input = tempfile::tempfile().at("a temporary file")?;
+        input.write_all(&paths.join(&0)).at("a temporary file")?;
+        input.rewind().at("a temporary file")?;
+        let mut command = self.command();
+        command.args(["check-attr", "--stdin", "-z"]);
+        command.args(rev.map(|rev| format!("--source={rev}"))).arg("export-ignore");
+        let output = Self::output(command.stdin(input))?;
+        // The output is `<path>\0<attribute>\0<value>\0` for each path.
+        let fields: Vec<_> = output.split(|&byte| byte == 0).collect();
+        let ignored = fields.as_chunks::<3>().0.iter().filter(|fields| fields[2] == b"set");
+        Ok(ignored.map(|fields| OsStr::from_bytes(fields[0]).into()).collect())
+    }
+
     /// Writes the files of a commit to the empty `directory`.
-    fn write(&self, rev: &str, directory: &Path) -> Result<()> {
-        let list = self.run(["ls-tree", "-r", "-z", "--full-tree", rev])?;
-        // Each entry is `<mode> <type> <hash>\t<path>`.
-        let entries: Vec<_> = list
-            .split(|&byte| byte == 0)
-            .filter_map(|entry| {
-                let tab = entry.iter().position(|&byte| byte == b'\t')?;
-                let mut fields = entry[..tab].split(|&byte| byte == b' ');
-                Some((fields.next()?, fields.nth(1)?, OsStr::from_bytes(&entry[tab + 1..])))
-            })
-            .collect();
+    fn write(&self, entries: &[Entry], directory: &Path) -> Result<()> {
         let mut contents = self
             .command()
             .args(["cat-file", "--batch"])
@@ -92,32 +136,31 @@ impl Repository {
         else {
             unreachable!("both are pipes");
         };
-        let is_file = |mode: &[u8]| mode != b"160000";
+
         thread::scope(|scope| {
             scope.spawn(|| {
                 // If git ends early, reading its output fails.
-                for (_, hash, _) in entries.iter().filter(|(mode, ..)| is_file(mode)) {
-                    let _ = names.write_all(&[hash, &b"\n"[..]].concat());
+                for entry in entries.iter().filter(|entry| !entry.is_submodule()) {
+                    let _ = names.write_all(&[&entry.object[..], b"\n"].concat());
                 }
                 drop(names);
             });
             let mut output = BufReader::new(output);
-            for &(mode, _, path) in &entries {
-                let file = directory.join(path);
+            for entry in entries {
+                let file = directory.join(&entry.path);
                 let parent = file.parent().unwrap_or(directory);
                 fs::create_dir_all(parent).at(parent)?;
-                if !is_file(mode) {
-                    // A submodule.
+                if entry.is_submodule() {
                     fs::create_dir(&file).at(&file)?;
                     continue;
                 }
                 let contents = read_object(&mut output).at("git")?;
-                if mode == b"120000" {
+                if entry.mode == b"120000" {
                     symlink(OsStr::from_bytes(&contents), &file).at(&file)?;
                     continue;
                 }
                 fs::write(&file, contents).at(&file)?;
-                if mode == b"100755" {
+                if entry.mode == b"100755" {
                     fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).at(&file)?;
                 }
             }
@@ -126,20 +169,18 @@ impl Repository {
         contents.wait().at("git")?;
         Ok(())
     }
+}
 
-    /// The files of the working tree that git tracks, and the directories that have them.
-    fn tracked(&self) -> Result<HashSet<PathBuf>> {
-        let list = self.run(["ls-files", "-z"])?;
-        let mut files = HashSet::new();
-        for name in list.split(|&byte| byte == 0).filter(|name| !name.is_empty()) {
-            let file = self.0.join(OsStr::from_bytes(name));
-            for path in file.ancestors().take_while(|path| *path != self.0) {
-                if !files.insert(path.to_owned()) {
-                    break;
-                }
-            }
-        }
-        Ok(files)
+/// A file in a git repository.
+struct Entry {
+    mode: Vec<u8>,
+    object: Vec<u8>,
+    path: PathBuf,
+}
+
+impl Entry {
+    fn is_submodule(&self) -> bool {
+        self.mode == b"160000"
     }
 }
 
@@ -163,7 +204,7 @@ pub(crate) fn fetch(
     cache: &Path,
     directory: &Path,
 ) -> Result<(Reference, Files)> {
-    for name in ["exportIgnore", "lfs", "submodules", "verifyCommit"] {
+    for name in ["lfs", "verifyCommit"] {
         if reference.flag(name) {
             return Err(Error::Unsupported(format!("'{name}' of a git repository")));
         }
@@ -208,11 +249,10 @@ pub(crate) fn fetch(
         }
         fetch_commit(&repository, &url, branch.as_deref(), rev, is_shallow)?
     };
-    if branch.is_none() && reference.text("rev").is_none() && local.is_some() {
-        let head = repository.line(&["symbolic-ref", "HEAD"])?;
-        locked.set("ref", head.as_str().into());
+    if branch.is_none() && local.is_some() {
+        repository.set_branch(&mut locked);
     }
-    repository.write(&rev, directory)?;
+    repository.write(&repository.entries(Some(&rev), reference)?, directory)?;
     if !is_shallow {
         locked.set("revCount", Attribute::Int(repository.number(&["rev-list", "--count", &rev])?));
     }
@@ -239,6 +279,14 @@ fn fetch_commit(
     rev: Option<&str>,
     is_shallow: bool,
 ) -> Result<String> {
+    // A name is that of a branch if it does not say otherwise.
+    let branch = branch.map(|name| {
+        if name == "HEAD" || name.starts_with("refs/") {
+            name.to_owned()
+        } else {
+            format!("refs/heads/{name}")
+        }
+    });
     let is_complete = |rev: &str| {
         repository.has_commit(rev) && (is_shallow || !repository.0.join("shallow").exists())
     };
@@ -260,14 +308,14 @@ fn fetch_commit(
     if let Some(rev) = rev {
         // Some servers give only the ends of branches and tags.
         if fetch(rev).is_err() {
-            fetch(branch.unwrap_or("refs/*:refs/*"))?;
+            fetch(branch.as_deref().unwrap_or("refs/*:refs/*"))?;
         }
         if !repository.has_commit(rev) {
             return Err(Error::Git(format!("'{url}' has no commit {rev}")));
         }
         return Ok(rev.to_ascii_lowercase());
     }
-    fetch(branch.unwrap_or("HEAD"))?;
+    fetch(branch.as_deref().unwrap_or("HEAD"))?;
     repository.line(&["rev-parse", "FETCH_HEAD^{commit}"])
 }
 
@@ -284,6 +332,7 @@ fn working_tree(reference: &Reference, repository: &Repository) -> Result<(Refer
         locked.set("lastModified", Attribute::Int(time));
         if repository.run(changes)?.is_empty() {
             locked.set("rev", head.as_str().into());
+            repository.set_branch(&mut locked);
             if !reference.flag("shallow") {
                 let count = repository.number(&["rev-list", "--count", "HEAD"])?;
                 locked.set("revCount", Attribute::Int(count));
@@ -294,5 +343,13 @@ fn working_tree(reference: &Reference, repository: &Repository) -> Result<(Refer
             locked.set("dirtyShortRev", Attribute::String(format!("{short}-dirty")));
         }
     }
-    Ok((locked, Files::WorkingTree(repository.0.clone(), repository.tracked()?)))
+    let mut files = HashSet::new();
+    for entry in repository.entries(None, reference)? {
+        for path in entry.path.ancestors() {
+            if !files.insert(repository.0.join(path)) {
+                break;
+            }
+        }
+    }
+    Ok((locked, Files::WorkingTree(repository.0.clone(), files)))
 }

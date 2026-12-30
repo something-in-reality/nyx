@@ -15,7 +15,7 @@ use crate::{
     reference::is_identifier,
 };
 
-/// Where a flake is: a source, and a directory in it without `.` and `..`.
+/// Where a flake is: a source, and a directory in it, which may contain `.` and `..`.
 #[derive(Clone, Debug)]
 pub(crate) struct Location {
     pub(crate) source: Reference,
@@ -43,23 +43,25 @@ pub(crate) struct Input {
 
 impl Location {
     /// The location of a flake whose source is locked.
-    pub(crate) fn new(locked: &Reference) -> Result<Self> {
+    pub(crate) fn new(locked: &Reference) -> Self {
         let mut source = locked.clone();
         source.0.remove("dir");
-        Ok(Self { source, directory: join("", locked.directory())? })
+        source.set("__final", Attribute::Bool(true));
+        Self { source, directory: locked.directory().to_owned() }
     }
 
     /// The location that a relative path in the flake leads to.
-    pub(crate) fn relative(&self, reference: &Reference) -> Result<Self> {
+    pub(crate) fn relative(&self, reference: &Reference) -> Self {
         let path = reference.text("path").unwrap_or_default();
-        let directory = join(&join(&self.directory, path)?, reference.directory())?;
-        Ok(Self { source: self.source.clone(), directory })
+        let separator = if self.directory.is_empty() { "" } else { "/" };
+        let directory = format!("{}{separator}{path}", self.directory);
+        Self { source: self.source.clone(), directory }
     }
 }
 
-/// The directory that `path` leads to from `directory`.
-fn join(directory: &str, path: &str) -> Result<String> {
-    let mut parts: Vec<_> = directory.split('/').filter(|part| !part.is_empty()).collect();
+/// The path without `.` and `..`.
+fn normalize(path: &str) -> Result<String> {
+    let mut parts = Vec::new();
     for part in path.split('/') {
         match part {
             "" | "." => {}
@@ -81,12 +83,13 @@ impl Flake {
         location: &Location,
     ) -> Result<Self> {
         let source = fetcher.fetch(&location.source)?;
-        let directory = source.files.join(&location.directory);
+        let relative = normalize(&location.directory)?;
+        let directory = source.files.join(&relative);
         if !directory.join("flake.nix").is_file() {
             return Err(Error::Flake(format!(
                 "'{}' has no file '{}'",
                 location.source,
-                Path::new(&location.directory).join("flake.nix").display()
+                Path::new(&relative).join("flake.nix").display()
             )));
         }
         let lock = directory.join("flake.lock");
@@ -95,8 +98,7 @@ impl Flake {
         } else {
             None
         };
-        let inputs =
-            Reader { evaluator, source: &source, directory: &location.directory }.read()?;
+        let inputs = Reader { evaluator, source: &source, directory: &relative }.read()?;
         Ok(Self { inputs, lock })
     }
 }

@@ -37,11 +37,12 @@
 //!
 //! A [`Reference`] is a set of attributes. Fetching it adds a source to the store and gives a reference with the
 //! attributes `narHash`, `rev`, `lastModified` and others, which leads to this source only. The hash determines the
-//! store path, so a locked source that a store has is not fetched, and nothing else has to remember what was fetched.
+//! store path, so a source in a lock file is not
+//! fetched if a store has it, and nothing else has to remember what was fetched.
 //!
 //! The program `git` reads repositories. Those of other machines are copied to bare repositories in the cache
-//! directory. Commits are read as objects, so that attributes such as `export-subst` have no effect, and the files of a
-//! working tree with changes are those that git tracks.
+//! directory. Commits are read as objects, so that the attribute `export-subst` has no effect, and the files of a
+//! working tree are those that git tracks.
 //!
 //! # Lock files
 //!
@@ -56,10 +57,12 @@
 //! # Differences from Nix
 //!
 //! - There is no registry, so references such as `nixpkgs` are an error.
-//! - Submodules, files in LFS, signatures of commits, Mercurial, and sources of the types `gitlab` and `sourcehut`
+//! - Repositories with submodules if these are asked for, files in LFS, signatures of commits, Mercurial, and sources of the types `gitlab` and `sourcehut`
 //!   are an error.
 //! - Archives compressed with bzip2 and zip archives are an error.
 //! - Updating or replacing an input that does not exist is an error and not a warning.
+//! - If [`LockOptions::overrides`] replaces an input of an input, what the flake between them says about the inputs of
+//!   the replaced one still applies. `nix flake lock --override-input` ignores it.
 
 mod archive;
 mod builtins;
@@ -126,7 +129,7 @@ impl Flakes {
         options: &LockOptions,
     ) -> Result<LockedFlake<'e>> {
         let source = self.fetcher.fetch(reference)?;
-        let location = Location::new(&source.locked)?;
+        let location = Location::new(&source.locked);
         let lock = update::update(&self.fetcher, evaluator, location.clone(), options)?;
         let outputs = Self::outputs(evaluator, &source, &location, &lock)?;
         Ok(LockedFlake { locked: source.locked, lock, outputs })
@@ -162,9 +165,7 @@ impl Flakes {
                 ("isFlake".to_owned(), evaluator.thunk(Data::Bool(is_flake))),
             ];
             attributes.push(if owner == number {
-                let mut locked = location.source;
-                locked.0.remove("__final");
-                ("locked".to_owned(), builtins::attributes(evaluator, &locked))
+                ("locked".to_owned(), builtins::attributes(evaluator, &location.source))
             } else {
                 ("owner".to_owned(), evaluator.thunk(Data::String(names[owner].clone())))
             });
@@ -187,9 +188,9 @@ impl Flakes {
             Some(parent) if source.locked.is_relative() => {
                 let parent = lock.find(parent)?;
                 let (owner, location) = Self::locate(lock, parent, root)?;
-                Ok((owner, location.relative(&source.locked)?))
+                Ok((owner, location.relative(&source.locked)))
             }
-            _ => Ok((number, Location::new(&source.locked)?)),
+            _ => Ok((number, Location::new(&source.locked))),
         }
     }
 }

@@ -13,7 +13,8 @@ use crate::{Error, Result, error::IoContext as _};
 
 /// Unpacks a tar archive, which may be compressed, to the empty `directory`.
 ///
-/// Returns the path of the one file or directory at its top, and the time of its latest change in seconds.
+/// Returns where its files are, without the directory at its top if it has only one, and the time of its latest change in
+/// seconds.
 pub(crate) fn unpack(url: &str, archive: impl Read, directory: &Path) -> Result<(PathBuf, u64)> {
     let failed = |message: String| Error::Archive { url: url.to_owned(), message };
     let mut archive = BufReader::new(archive);
@@ -43,8 +44,9 @@ pub(crate) fn unpack(url: &str, archive: impl Read, directory: &Path) -> Result<
     }
     let entries =
         fs::read_dir(directory).and_then(Iterator::collect::<Result<Vec<_>, _>>).at(directory)?;
-    match &entries[..] {
-        [entry] => Ok((entry.path(), last_modified)),
-        entries => Err(failed(format!("it has {} files at its top and not one", entries.len()))),
-    }
+    let files = match &entries[..] {
+        [entry] if entry.path().is_dir() => entry.path(),
+        _ => directory.to_owned(),
+    };
+    Ok((files, last_modified))
 }
