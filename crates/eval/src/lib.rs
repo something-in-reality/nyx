@@ -119,12 +119,13 @@ pub use data::{Data, Sources, Thunk};
 pub use error::{Error, ErrorKind};
 pub use eval::Evaluator;
 
+use context::Element;
 use eval::Builder;
 use source::Pos;
 use std::{fmt::Write, path::Path, rc::Rc, sync::Arc};
-use store::{Build, Store, StorePath};
+use store::{Build, DerivingPath, Store, StorePath};
 use symbol::sym;
-use value::{Ref, Value};
+use value::Value;
 
 /// What an evaluation knows of the machine.
 #[derive(Clone, Debug, Default)]
@@ -166,35 +167,26 @@ impl<'e> Evaluator<'e> {
         self.import(path.as_os_str().as_encoded_bytes(), None).map(Thunk)
     }
 
-    /// The attribute of `thunk` at `path`. A function on the way is called with an empty set, as by `nix-instantiate`.
+    /// The attribute of `thunk` at `path`, unless a value on the way is no set or does not have it.
     ///
     /// # Errors
     ///
-    /// If the evaluation fails, or there is no such attribute.
-    pub fn attribute(&mut self, thunk: Thunk<'e>, path: &[&str]) -> Result<Thunk<'e>, Error> {
+    /// If the evaluation of a value on the way fails.
+    pub fn attribute(
+        &mut self,
+        thunk: Thunk<'e>,
+        path: &[impl AsRef<str>],
+    ) -> Result<Option<Thunk<'e>>, Error> {
         stack::with_large_stack(|| {
-            let mut value = self.call_with_defaults(thunk.0)?;
+            let mut slot = thunk.0;
             for name in path {
-                let attrs = self.force_attrs(self.slot(value))?;
-                let Some(slot) =
-                    self.symbols.find(name.as_bytes()).and_then(|name| attrs.get(name))
-                else {
-                    error::bail!(Pos::NONE, "attribute '{name}' missing");
-                };
-                value = self.call_with_defaults(slot)?;
+                let Value::Attrs(attrs) = self.force(slot)? else { return Ok(None) };
+                let name = self.symbols.find(name.as_ref().as_bytes());
+                let Some(value) = name.and_then(|name| attrs.get(name)) else { return Ok(None) };
+                slot = value;
             }
-            Ok(Thunk(self.slot(value)))
+            Ok(Some(Thunk(slot)))
         })
-    }
-
-    /// The value in `slot`, called with an empty set if it is a function whose parameters have defaults.
-    fn call_with_defaults(&mut self, slot: Ref<'e>) -> Result<Value<'e>, Error> {
-        match self.force(slot)? {
-            value @ Value::Lambda(id, _) if self.code.lambda(id).formals.is_some() => {
-                self.call(value, &[self.slot(self.attrs(Vec::new()))], Pos::NONE)
-            }
-            value => Ok(value),
-        }
     }
 
     /// The value as JSON, as `builtins.toJSON` gives it.
@@ -224,6 +216,39 @@ impl<'e> Evaluator<'e> {
             };
             let path = self.force_string(path)?;
             Ok(String::from_utf8_lossy(&path).parse()?)
+        })
+    }
+
+    /// What the store path that is the value of `thunk` comes from. The value is a string that refers to this path only,
+    /// or another path, which is copied to the store by [`Self::write`].
+    ///
+    /// # Errors
+    ///
+    /// If the evaluation fails, or the value is something else.
+    pub fn deriving_path(&mut self, thunk: Thunk<'e>) -> Result<DerivingPath, Error> {
+        stack::with_large_stack(|| {
+            let value = self.force(thunk.0)?;
+            if let Value::Path(path) = value {
+                return Ok(DerivingPath::Constant(self.copy_as_source(&path)?));
+            }
+            let text = self.coerce(value, eval::PATH_TEXT, Pos::NONE)?;
+            let is_text = |path: &StorePath| path.to_string().as_bytes() == &*text;
+            let elements: Vec<_> = self.contexts.elements(*text.header()).collect();
+            match elements.as_slice() {
+                [Element::Path(path)] if is_text(path) => {
+                    return Ok(DerivingPath::Constant(path.clone()));
+                }
+                [Element::Output(derivation, output)] => {
+                    let paths = self.files.derivation(derivation)?;
+                    if paths.output_paths()?.get(&**output).is_some_and(is_text) {
+                        let (derivation, output) = (derivation.clone(), output.to_string());
+                        return Ok(DerivingPath::Output { derivation, output });
+                    }
+                }
+                _ => {}
+            }
+            let text = String::from_utf8_lossy(&text);
+            error::bail!(Pos::NONE, "the string '{text}' is not the store path that it refers to")
         })
     }
 

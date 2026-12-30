@@ -101,15 +101,17 @@ struct Update<'a, 'e> {
     lock: LockFile,
 }
 
-/// Computes the lock file of the flake at `location`, in which inputs that have not changed stay as they are.
+/// Computes the lock file of the flake at `location`, in which inputs that have not changed stay as they are. Returns it
+/// and the file that exists.
 pub(crate) fn update(
     fetcher: &Fetcher,
     evaluator: &mut Evaluator<'_>,
     location: Location,
     options: &LockOptions,
-) -> Result<LockFile> {
+) -> Result<(LockFile, Option<LockFile>)> {
     let mut flake = Flake::read(fetcher, evaluator, &location)?;
-    let old = flake.lock.take().filter(|_| !options.update_all).unwrap_or_default();
+    let previous = flake.lock.take();
+    let old = previous.clone().filter(|_| !options.update_all).unwrap_or_default();
     let mut update = Update {
         fetcher,
         evaluator,
@@ -127,7 +129,7 @@ pub(crate) fn update(
     for path in options.updates.iter().chain(options.overrides.keys()) {
         lock.find(path)?;
     }
-    Ok(lock)
+    Ok((lock, previous))
 }
 
 impl Update<'_, '_> {

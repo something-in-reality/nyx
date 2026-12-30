@@ -30,7 +30,7 @@ fn get(
     let reference = Reference::parse(reference)?;
     let flake = flakes.get(&mut evaluator, &reference, options)?;
     let json = |name: &&str| {
-        let value = evaluator.attribute(flake.outputs, &[name])?;
+        let value = evaluator.attribute(flake.outputs, &[name])?.expect("an attribute");
         evaluator.json(value)
     };
     let values = attributes.iter().map(json).collect::<std::result::Result<_, eval::Error>>()?;

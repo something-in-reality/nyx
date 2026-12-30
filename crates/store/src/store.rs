@@ -229,6 +229,7 @@ pub enum Signatures {
 }
 
 /// Copies `paths` with their closures from one store to another, except for what is valid there.
+/// `log` receives an [`Event::Copying`] for each path.
 ///
 /// # Errors
 ///
@@ -238,6 +239,7 @@ pub fn copy(
     to: &dyn Store,
     paths: &BTreeSet<StorePath>,
     signatures: Signatures,
+    log: &(dyn Fn(Event<'_>) + Sync),
 ) -> Result<()> {
     if to.valid(paths)?.len() == paths.len() {
         return Ok(());
@@ -248,7 +250,10 @@ pub fn copy(
     for info in &mut objects {
         info.is_built_here = false;
     }
-    to.add_all(&objects, signatures, &mut |info, writer| from.archive(&info.path, writer))
+    to.add_all(&objects, signatures, &mut |info, writer| {
+        log(Event::Copying(&info.path));
+        from.archive(&info.path, writer)
+    })
 }
 
 /// Makes paths valid.

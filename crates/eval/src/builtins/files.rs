@@ -205,6 +205,11 @@ impl<'e> Evaluator<'e> {
         Ok(copy)
     }
 
+    /// The store path of a copy of `path` with the name `source`.
+    pub(crate) fn copy_as_source(&mut self, path: &[u8]) -> Result<StorePath> {
+        self.make_copy(&Copy { name: b"source".to_vec(), ..Copy::new(path) }, Pos::NONE)
+    }
+
     fn make_copy(&mut self, copy: &Copy<'_, 'e>, pos: Pos) -> Result<StorePath> {
         // The name may be that of a store path itself, but the source is what the evaluation can read.
         let source = match self.files.kind(copy.source)? {

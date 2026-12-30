@@ -1,0 +1,25 @@
+[package]
+name = "nix"
+description = "Evaluates and builds flakes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anstream = "1"
+anyhow = "1"
+build = { path = "../build" }
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
+daemon = { path = "../daemon" }
+eval = { path = "../eval" }
+flake = { path = "../flake" }
+percent-encoding = "2"
+serde_json = "1"
+shlex = "2"
+store = { path = "../store" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

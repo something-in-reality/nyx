@@ -223,7 +223,7 @@ fn copies() {
     let paths: BTreeSet<_> = roots.iter().flat_map(|root| closure(&from, root.clone())).collect();
     let directory = tempfile::tempdir().unwrap();
     let to = LocalStore::open(directory.path()).unwrap();
-    copy(&from, &to, &roots.into(), Signatures::Ignored).unwrap();
+    copy(&from, &to, &roots.into(), Signatures::Ignored, &|_| {}).unwrap();
     verify(directory.path());
 
     // Nix copies the paths again, and both stores are equal.

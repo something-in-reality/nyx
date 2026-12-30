@@ -30,6 +30,7 @@
 //! | `fetch` | Fetching a reference to the store |
 //! | `git`, `http`, `archive` | Git repositories, requests and archives |
 //! | `flake` | Reading `flake.nix` |
+//! | `local` | Flakes in directories that a user works on |
 //! | `lock`, `update` | The lock file, and computing it |
 //! | `builtins` | The builtin functions |
 //!
@@ -74,6 +75,7 @@ mod fetch;
 mod flake;
 mod git;
 mod http;
+mod local;
 mod lock;
 mod reference;
 mod update;
@@ -106,8 +108,10 @@ pub struct Flakes {
 pub struct LockedFlake<'e> {
     /// The reference of its source, with the revision and the hash.
     pub locked: Reference,
-    /// The locked inputs. This may differ from the file `flake.lock` in the source.
+    /// The locked inputs.
     pub lock: LockFile,
+    /// The file `flake.lock` in the source, if there is one. [`Reference::write_lock`] replaces it.
+    pub previous: Option<LockFile>,
     /// What `getFlake` returns.
     pub outputs: Thunk<'e>,
 }
@@ -135,9 +139,9 @@ impl Flakes {
     ) -> Result<LockedFlake<'e>> {
         let source = self.fetcher.fetch(reference)?;
         let location = Location::new(&source.locked);
-        let lock = update::update(&self.fetcher, evaluator, location.clone(), options)?;
+        let (lock, previous) = update::update(&self.fetcher, evaluator, location.clone(), options)?;
         let outputs = Self::outputs(evaluator, &source, &location, &lock)?;
-        Ok(LockedFlake { locked: source.locked, lock, outputs })
+        Ok(LockedFlake { locked: source.locked, lock, previous, outputs })
     }
 
     fn outputs<'e>(

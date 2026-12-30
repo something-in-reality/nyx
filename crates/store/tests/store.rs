@@ -194,8 +194,8 @@ fn copies_have_their_closure_and_their_signatures() {
         }
         let is_trusted =
             closure.iter().all(|info| info.is_trusted(&[]) || to.is_valid(&info.path).unwrap());
-        assert_eq!(copy(&from, &to, &paths, Signatures::Checked).is_ok(), is_trusted);
-        copy(&from, &to, &paths, Signatures::Ignored).unwrap();
+        assert_eq!(copy(&from, &to, &paths, Signatures::Checked, &|_| {}).is_ok(), is_trusted);
+        copy(&from, &to, &paths, Signatures::Ignored, &|_| {}).unwrap();
         for info in closure {
             let expected = PathInfo { is_built_here: false, ..info };
             assert_eq!(to.info(&expected.path).unwrap(), Some(expected));

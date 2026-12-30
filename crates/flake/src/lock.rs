@@ -5,9 +5,10 @@ use std::{
     fmt::{self, Display},
 };
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Reference, Result};
+use crate::{Attribute, Error, Reference, Result};
 
 /// The names of the inputs that lead from a flake to one of its direct or indirect inputs.
 pub type InputPath = Vec<String>;
@@ -47,6 +48,19 @@ pub(crate) struct LockedSource {
     pub(crate) is_flake: bool,
     /// The flake that a relative path starts at.
     pub(crate) parent: Option<InputPath>,
+}
+
+impl LockedSource {
+    /// The locked reference with its date.
+    fn describe(&self) -> String {
+        let date = match self.locked.0.get("lastModified") {
+            Some(Attribute::Int(seconds)) => i64::try_from(*seconds).ok(),
+            _ => None,
+        };
+        let date = date.and_then(|seconds| Timestamp::from_second(seconds).ok());
+        let date = date.map_or_default(|date| date.strftime(" (%Y-%m-%d)").to_string());
+        format!("'{}'{date}", self.locked)
+    }
 }
 
 /// The file as JSON.
@@ -164,6 +178,49 @@ impl LockFile {
             }
         }
         Ok(())
+    }
+
+    /// What differs from an older lock file, as Nix displays it: a line for each input that was added, updated or
+    /// removed, with its sources.
+    #[must_use]
+    pub fn changes(&self, old: &Self) -> String {
+        let (old, new) = (old.sources(), self.sources());
+        let paths: BTreeSet<_> = old.keys().chain(new.keys()).collect();
+        let change = |path: &InputPath| {
+            let name = path.join("/");
+            match (old.get(path), new.get(path)) {
+                (Some(old), Some(new)) if old != new => {
+                    Some(format!("• Updated input '{name}':\n    {old}\n  → {new}\n"))
+                }
+                (None, Some(new)) => Some(format!("• Added input '{name}':\n    {new}\n")),
+                (Some(_), None) => Some(format!("• Removed input '{name}'\n")),
+                _ => None,
+            }
+        };
+        paths.into_iter().filter_map(change).collect()
+    }
+
+    /// What each input leads to.
+    fn sources(&self) -> BTreeMap<InputPath, String> {
+        let mut sources = BTreeMap::new();
+        let mut visited = BTreeSet::from([0]);
+        let mut nodes = vec![(InputPath::new(), 0)];
+        while let Some((prefix, number)) = nodes.pop() {
+            for (name, edge) in &self.nodes[number].inputs {
+                let path = [prefix.as_slice(), std::slice::from_ref(name)].concat();
+                let source = match edge {
+                    Edge::Follows(target) => format!("follows '{}'", target.join("/")),
+                    Edge::Node(node) => {
+                        if visited.insert(*node) {
+                            nodes.push((path.clone(), *node));
+                        }
+                        self.nodes[*node].source.as_ref().map_or_default(LockedSource::describe)
+                    }
+                };
+                sources.insert(path, source);
+            }
+        }
+        sources
     }
 
     /// The source of an input that has uncommitted changes, so that the lock file cannot lead to it later.

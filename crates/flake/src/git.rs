@@ -196,6 +196,29 @@ fn read_object(output: &mut impl BufRead) -> std::io::Result<Vec<u8>> {
     Ok(contents)
 }
 
+/// The directory of a repository on this machine.
+fn local_repository(url: &str) -> Result<Option<PathBuf>> {
+    let url = Url::parse(url)?;
+    Ok((url.scheme == "file").then(|| PathBuf::from(url.path.join("/"))))
+}
+
+/// The working tree that a reference leads to, unless it names a branch, a tag or a commit.
+pub(crate) fn working_directory(reference: &Reference) -> Result<Option<PathBuf>> {
+    let url = git_url(reference.text("url").unwrap_or_default());
+    let is_commit = reference.text("ref").is_some() || reference.text("rev").is_some();
+    let Some(path) = local_repository(&url)?.filter(|_| !is_commit) else { return Ok(None) };
+    let repository = Repository(path);
+    let is_bare = repository.line(&["rev-parse", "--is-bare-repository"])? != "false";
+    Ok((!is_bare).then_some(repository.0))
+}
+
+/// Lets git track a file of a working tree, without its contents.
+pub(crate) fn track(directory: &Path, file: &Path) -> Result<()> {
+    let arguments = ["add", "--intent-to-add", "--force", "--"].map(OsStr::new);
+    let repository = Repository(directory.to_owned());
+    repository.run(arguments.into_iter().chain([file.as_os_str()])).map(drop)
+}
+
 /// Fetches a source. Returns what is known about it, and where its files are.
 ///
 /// The files of a commit are written to the empty `directory`. Repositories of other machines are kept in `cache`.
@@ -209,16 +232,12 @@ pub(crate) fn fetch(
             return Err(Error::Unsupported(format!("'{name}' of a git repository")));
         }
     }
-    let url = git_url(reference.text("url").unwrap_or_default());
-    let parsed = Url::parse(&url)?;
-    let local = (parsed.scheme == "file").then(|| PathBuf::from(parsed.path.join("/")));
-    let (branch, rev) = (reference.text("ref"), reference.text("rev"));
-    if let (Some(path), None, None) = (&local, branch, rev) {
-        let repository = Repository(path.clone());
-        if repository.line(&["rev-parse", "--is-bare-repository"])? == "false" {
-            return working_tree(reference, &repository);
-        }
+    if let Some(directory) = working_directory(reference)? {
+        return working_tree(reference, &Repository(directory));
     }
+    let url = git_url(reference.text("url").unwrap_or_default());
+    let local = local_repository(&url)?;
+    let (branch, rev) = (reference.text("ref"), reference.text("rev"));
     let repository =
         Repository(local.clone().unwrap_or_else(|| {
             cache.join(Hash::of(Algorithm::Sha256, &url).encode(Encoding::Nix32))

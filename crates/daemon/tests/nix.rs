@@ -83,7 +83,7 @@ fn build_elsewhere(root: &Path, remote: &Daemon, events: &Mutex<Vec<String>>) {
     let local = LocalStore::open(root.join("local")).unwrap();
     let (derivation, path) = add_derivation(&local, "echo log; echo $source > $out");
     let derivations = BTreeSet::from([derivation.clone()]);
-    copy(&local, remote, &derivations, Signatures::Checked).unwrap();
+    copy(&local, remote, &derivations, Signatures::Checked, &|_| {}).unwrap();
     assert_eq!(remote.closure(&derivations).unwrap(), local.closure(&derivations).unwrap());
     assert!(!remote.is_valid(&path).unwrap());
     assert_eq!(remote.info(&path).unwrap(), None);
@@ -92,8 +92,8 @@ fn build_elsewhere(root: &Path, remote: &Daemon, events: &Mutex<Vec<String>>) {
     assert!(events.lock().unwrap().contains(&format!("{derivation}: log\n")));
     let paths = BTreeSet::from([path.clone()]);
     // The output has no signature.
-    assert!(copy(remote, &local, &paths, Signatures::Checked).is_err());
-    copy(remote, &local, &paths, Signatures::Ignored).unwrap();
+    assert!(copy(remote, &local, &paths, Signatures::Checked, &|_| {}).is_err());
+    copy(remote, &local, &paths, Signatures::Ignored, &|_| {}).unwrap();
     let info = remote.info(&path).unwrap().unwrap();
     assert!(info.is_built_here && info.references.len() == 1);
     assert_eq!(local.info(&path).unwrap(), Some(PathInfo { is_built_here: false, ..info }));

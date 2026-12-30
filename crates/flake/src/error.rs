@@ -70,6 +70,9 @@ pub enum Error {
     /// `flake.lock` is malformed.
     #[error("cannot read the lock file: {0}")]
     Lock(String),
+    /// The lock file of a flake cannot change, as its source is not a directory of this machine.
+    #[error("cannot write the lock file of '{0}', which is not a directory of this machine")]
+    NotWritable(String),
     /// An input that another one follows, or that is to be updated, does not exist.
     #[error("the flake has no input '{0}'")]
     MissingInput(String),
