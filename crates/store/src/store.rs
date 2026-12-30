@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File, FileType};
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
@@ -49,7 +49,7 @@ impl Store {
     ///
     /// If the store cannot be created or read, or has another version.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
-        let (directory, state) = directories(root.as_ref());
+        let (directory, state) = directories(root.as_ref())?;
         let links = directory.join(".links");
         let state_dirs = ["db", "gc-socket", "gcroots/auto", "profiles", "temproots"];
         for directory in state_dirs.map(|name| state.join(name)).iter().chain([&links]) {
@@ -76,7 +76,7 @@ impl Store {
     ///
     /// If the store cannot be read, or has another version.
     pub fn open_read_only(root: impl AsRef<Path>) -> Result<Self> {
-        let (directory, state) = directories(root.as_ref());
+        let (directory, state) = directories(root.as_ref())?;
         let path = state.join("db/big-lock");
         let big_lock = File::open(&path).at(&path)?;
         Self::open_existing(directory, state, big_lock, true)
@@ -401,8 +401,9 @@ impl Store {
 }
 
 /// The directories of the store paths and of the state.
-fn directories(root: &Path) -> (PathBuf, PathBuf) {
-    (root.join(STORE_DIR.trim_start_matches('/')), root.join("nix/var/nix"))
+fn directories(root: &Path) -> Result<(PathBuf, PathBuf)> {
+    let root = path::absolute(root).at(root)?;
+    Ok((root.join(STORE_DIR.trim_start_matches('/')), root.join("nix/var/nix")))
 }
 
 /// The hash of a file, which is regular.

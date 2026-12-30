@@ -111,6 +111,15 @@ fn paths_in_use_stay_during_collection() {
 }
 
 #[test]
+fn a_relative_root_becomes_absolute() {
+    let directory = tempfile::tempdir_in(".").unwrap();
+    let store =
+        Store::open(directory.path().strip_prefix(".").unwrap_or(directory.path())).unwrap();
+    let path = store.add_text("text", b"", BTreeSet::new()).unwrap();
+    assert!(store.real_path(&path).is_absolute());
+}
+
+#[test]
 fn what_is_added_is_checked() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
