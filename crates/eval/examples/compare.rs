@@ -1,10 +1,11 @@
 //! Compares the evaluator with the installed Nix.
 //!
 //! - `compare language <file>`: evaluates each case of the file with both and records the results of Nix in it.
-//! - `compare packages <nixpkgs> <attribute>…`: the derivation paths of packages.
-//! - `compare sample <nixpkgs> <count> [<seed>]`: those of a random sample of the attributes of nixpkgs.
+//! - `compare nixpkgs <nixpkgs>`: the tests of `lib`, and the derivation paths of some packages and a NixOS system.
+//! - `compare sample <nixpkgs> <count> [<seed>]`: the derivation paths of a random sample of the packages.
 //!
-//! Nix writes to a store of its own in the directory for temporary files. A comparison that fails is printed, and the program then fails.
+//! Nix writes to a store of its own in the directory for temporary files. The program prints each difference, and fails
+//! if there is one.
 
 use eval::{Arena, Evaluator, Settings};
 use rand::{SeedableRng as _, rngs::StdRng, seq::index};
@@ -21,7 +22,7 @@ fn main() -> ExitCode {
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let differences = match arguments[..] {
         ["language", file] => language(Path::new(file)),
-        ["packages", nixpkgs, ref names @ ..] => packages(nixpkgs, names),
+        ["nixpkgs", path] => nixpkgs(path),
         ["sample", nixpkgs, count] => sample(nixpkgs, count, rand::random()),
         ["sample", nixpkgs, count, seed] => {
             sample(nixpkgs, count, seed.parse().expect("a number as the seed"))
@@ -116,12 +117,12 @@ fn show(result: Option<&String>) -> &str {
     result.map_or("error", String::as_str)
 }
 
-fn packages(nixpkgs: &str, names: &[&str]) -> usize {
+/// Compares the values of named expressions, and the time that they take.
+fn compare(expressions: impl IntoIterator<Item = (String, String)>) -> usize {
     let mut differences = 0;
     let (mut equal, mut failed) = (0, 0);
     let mut times = [Duration::ZERO; 2];
-    for name in names {
-        let expression = format!("(import {nixpkgs} {{ }}).{name}.drvPath");
+    for (name, expression) in expressions {
         let mut run = |index: usize, evaluate: fn(&str, &Path) -> Option<String>| {
             let start = Instant::now();
             let result = evaluate(&expression, Path::new("/"));
@@ -142,10 +143,32 @@ fn packages(nixpkgs: &str, names: &[&str]) -> usize {
         }
     }
     println!(
-        "{equal} equal paths, {failed} fail with both; {:.1?} against {:.1?} of Nix",
+        "{equal} equal values, {failed} errors with both; {:.1?} against {:.1?} of Nix",
         times[0], times[1]
     );
     differences
+}
+
+fn package(nixpkgs: &str, name: &str) -> (String, String) {
+    (name.to_owned(), format!("(import {nixpkgs} {{ }}).{name}.drvPath"))
+}
+
+fn nixpkgs(path: &str) -> usize {
+    let system = format!(
+        r#"(import {path}/nixos/lib/eval-config.nix {{
+          system = builtins.currentSystem;
+          modules = [
+            {{
+              boot.loader.grub.device = "nodev";
+              fileSystems."/" = {{ device = "/dev/vda1"; fsType = "ext4"; }};
+              system.stateVersion = "26.11";
+            }}
+          ];
+        }}).config.system.build.toplevel.drvPath"#
+    );
+    let lib = format!("import {path}/lib/tests/misc.nix");
+    let packages = ["stdenv", "hello", "python3", "firefox"].map(|name| package(path, name));
+    compare([("lib".to_owned(), lib), ("NixOS".to_owned(), system)].into_iter().chain(packages))
 }
 
 fn sample(nixpkgs: &str, count: &str, seed: u64) -> usize {
@@ -155,6 +178,5 @@ fn sample(nixpkgs: &str, count: &str, seed: u64) -> usize {
     let names: Vec<String> = serde_json::from_str(&names).expect("a list of names");
     let count = count.parse().expect("a number of packages");
     let chosen = index::sample(&mut StdRng::seed_from_u64(seed), names.len(), count);
-    let chosen: Vec<_> = chosen.into_iter().map(|index| format!("\"{}\"", names[index])).collect();
-    packages(nixpkgs, &chosen.iter().map(String::as_str).collect::<Vec<_>>())
+    compare(chosen.into_iter().map(|index| package(nixpkgs, &format!("\"{}\"", names[index]))))
 }

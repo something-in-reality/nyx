@@ -1,4 +1,105 @@
-//! The Nix language.
+//! The Nix language: a parser, a lazy evaluator and the builtin functions.
+//!
+//! An [`Evaluator`] turns expressions into [`Thunk`]s, and a thunk into JSON or the path of a derivation. The behaviour
+//! is that of Nix 2.35 without flakes. Evaluation writes nothing: the derivations and files that it adds to the store
+//! are in [`Evaluator::objects`].
+//!
+//! ```
+//! use eval::{Arena, Evaluator, Settings};
+//! use std::path::Path;
+//!
+//! let arena = Arena::new();
+//! let settings = Settings { system: "x86_64-linux".into(), search_path: Vec::new() };
+//! let mut evaluator = Evaluator::new(&arena, settings);
+//! let thunk = evaluator.expression("map (x: x * 2) [ 1 2 ]", Path::new("/"))?;
+//! assert_eq!(evaluator.json(thunk)?, "[2,4]");
+//! # Ok::<(), eval::Error>(())
+//! ```
+//!
+//! # Structure
+//!
+//! | Module | Contents |
+//! | --- | --- |
+//! | `syntax` | The lexer and the parser, which return a syntax tree |
+//! | `compile`, `code` | The compiler, and its output |
+//! | `eval` | The evaluation of compiled code, and the conversions between values |
+//! | `builtins` | The builtin functions, by subject |
+//! | `value`, `attrs`, `context` | Values, attribute sets and string contexts |
+//! | `files` | The files that an evaluation reads, and the store objects that it makes |
+//! | `symbol`, `source`, `error` | Interned names, positions and errors |
+//! | `thin`, `stack` | Thin pointers into the arena, and the growth of the native stack |
+//!
+//! # Memory
+//!
+//! Everything that an evaluation allocates lives in one arena until the evaluation ends. Values, thunks and
+//! environments are references into it, so they are `Copy`, and cycles, which every `let` and `rec` makes, need no
+//! care.
+//!
+//! Nix allocates 0.5 GB in total to evaluate a minimal NixOS system and 0.2 GB for `firefox`, so nothing has to be
+//! freed before the end. In a prototype with 18 million allocations of 1 GB, an arena took 0.7 s to 1.9 s, most of it
+//! page faults. Reference counts took 0.5 s in their best case, where every allocation is freed at once and its memory
+//! used again. But they leak cycles, and they need a write for each copy of a value and a destructor that doesn't
+//! recurse. A tracing collector would need to find the roots on the native stack, or `unsafe` code throughout the
+//! evaluator.
+//!
+//! A process that evaluates many configurations should have an arena for each of them.
+//!
+//! # Values
+//!
+//! A value takes 16 bytes: a tag, and a number or a pointer. Strings, lists, attribute sets and environments are thin
+//! pointers to a header and a slice; `thin` implements them and is the only module with `unsafe` code.
+//!
+//! A slot is a mutable cell of 16 bytes with a value, a thunk, a call that is not evaluated yet, or a mark that its
+//! evaluation has begun. A thunk is the number of an expression and an environment. To force a slot is to replace its
+//! content by the mark, to evaluate, and to store the value. A slot that has the mark when it is forced depends on
+//! itself, which is an infinite recursion. If the evaluation fails, the slot gets its thunk back, so that the next use
+//! after a `tryEval` fails in the same way.
+//!
+//! # Attribute sets
+//!
+//! Names are interned as symbols of 32 bits. An attribute set is a slice of names, positions and slots that is sorted by
+//! symbol. A lookup is a binary search, and `//` merges two slices. If the right operand is much smaller than the left
+//! one, the result is the right slice with a reference to the left one. Functions such as `attrNames` sort by the text
+//! of the names.
+//!
+//! # Compiled code
+//!
+//! The parser is written by hand: the lexer needs the state of the parser for strings, and precedence climbing suits
+//! the operators. It returns a tree in a temporary arena. The compiler resolves each variable to the number of scopes
+//! between its use and its definition and an index, so an environment is a slice of slots without names. It reports
+//! undefined variables, combines attribute paths into nested sets, sorts the attributes of sets, and gives each constant
+//! its slot. Only variables that a `with` defines are looked up by name.
+//!
+//! # String contexts
+//!
+//! The context of a string is a sorted slice of numbers of interned elements. A string without a context has a null
+//! pointer. Most concatenations return the context of one operand.
+//!
+//! # Errors
+//!
+//! A position is an offset of 32 bits into the concatenation of all sources, as in rustc. It is converted to a file, a
+//! line and a column only for a message, for `unsafeGetAttrPos` and for `__curPos`. An error collects the calls and
+//! definitions around it while it returns. [`Evaluator::report`] displays them.
+//!
+//! # Recursion
+//!
+//! The evaluator recurses on the native stack, which grows on the heap when it is short. As in Nix, calls may
+//! be nested 10,000 deep, so an infinite recursion of functions ends with an error. Calls in tail position count as well.
+//! `foldl'` and `genericClosure` are loops and evaluate each accumulator and each key as they go, so their length is not
+//! limited.
+//!
+//! # Differences from Nix
+//!
+//! - The fetchers (`fetchurl`, `fetchTree` and others) and `getFlake` return an error, and `parseFlakeRef` and
+//!   `flakeRefToString` are missing.
+//! - Import from derivation returns an error.
+//! - Content-addressed and impure derivations return an error.
+//! - A definition of `__sub`, `__lessThan` or a similar name does not change the operators, and `__overrides` in a
+//!   recursive set has no effect.
+//! - Where several alternatives of a regular expression match in `split`, the first is taken and not the longest.
+//!   Collating symbols such as `[[.a.]]` are an error.
+//! - A path in a context is not checked for existence, and `readFile` adds no references of the file to the context.
+//! - `trace` prints only the type of a value that is not a string.
 
 mod attrs;
 mod builtins;
@@ -131,12 +232,17 @@ impl<'e> Evaluator<'e> {
     #[must_use]
     pub fn report(&self, error: &Error) -> String {
         let mut report = format!("error: {error}");
-        for frame in error.trace() {
+        for frames in error.trace().chunk_by(PartialEq::eq) {
+            let frame = &frames[0];
             if !frame.message.is_empty() {
                 write!(report, "\n  … {}", frame.message).expect("a string accepts all writes");
             }
             if let Some(location) = self.sources.locate(frame.pos) {
                 write!(report, "\n    at {location}").expect("a string accepts all writes");
+            }
+            if frames.len() > 1 {
+                write!(report, "\n    {} times", frames.len())
+                    .expect("a string accepts all writes");
             }
         }
         report

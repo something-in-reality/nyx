@@ -21,7 +21,7 @@ struct Inner {
 }
 
 /// One step of a trace.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Frame {
     pub(crate) pos: Pos,
     pub(crate) message: Cow<'static, str>,
