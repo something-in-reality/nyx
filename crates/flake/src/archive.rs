@@ -13,8 +13,8 @@ use crate::{Error, Result, error::IoContext as _};
 
 /// Unpacks a tar archive, which may be compressed, to the empty `directory`.
 ///
-/// Returns where its files are, without the directory at its top if it has only one, and the time of its latest change in
-/// seconds.
+/// Returns where its files are, without the directory at its top if there is only one, and the time of its latest
+/// change in seconds.
 pub(crate) fn unpack(url: &str, archive: impl Read, directory: &Path) -> Result<(PathBuf, u64)> {
     let failed = |message: String| Error::Archive { url: url.to_owned(), message };
     let mut archive = BufReader::new(archive);

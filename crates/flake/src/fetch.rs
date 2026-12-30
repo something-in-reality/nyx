@@ -18,7 +18,6 @@ use crate::{
     error::IoContext as _,
     git::{self, Files},
     http::Client,
-    reference::is_rev,
 };
 
 /// Fetches sources to a store.
@@ -112,12 +111,17 @@ impl Fetcher {
                 }
             }
             "github" => {
-                let rev = self.github_rev(reference)?;
+                let text = |name| reference.text(name).unwrap_or_default();
+                let host = reference.text("host").unwrap_or("github.com");
+                let repository = format!("https://{host}/{}/{}", text("owner"), text("repo"));
+                let rev = match reference.text("rev") {
+                    Some(rev) => rev.to_ascii_lowercase(),
+                    None => git::find_commit(&repository, reference.text("ref"))?,
+                };
                 let mut locked = reference.clone();
                 locked.0.remove("ref");
                 locked.set("rev", rev.as_str().into());
-                let (host, owner, repo) = github_parts(reference);
-                let url = format!("https://{host}/{owner}/{repo}/archive/{rev}.tar.gz");
+                let url = format!("{repository}/archive/{rev}.tar.gz");
                 self.fetch_archive(&url, name, locked)
             }
             "tarball" => {
@@ -131,25 +135,6 @@ impl Fetcher {
             }
             kind => Err(Error::Unsupported(format!("fetching a source of type '{kind}'"))),
         }
-    }
-
-    /// The commit that the reference of a repository at GitHub leads to now.
-    fn github_rev(&self, reference: &Reference) -> Result<String> {
-        if let Some(rev) = reference.text("rev") {
-            return Ok(rev.to_ascii_lowercase());
-        }
-        let (host, owner, repo) = github_parts(reference);
-        let api = match host {
-            "github.com" => "https://api.github.com".to_owned(),
-            host => format!("https://{host}/api/v3"),
-        };
-        let name = reference.text("ref").unwrap_or("HEAD");
-        let url = format!("{api}/repos/{owner}/{repo}/commits/{name}");
-        let rev = self.client.text(&url, "application/vnd.github.sha")?;
-        if is_rev(&rev) {
-            return Ok(rev);
-        }
-        Err(Error::Archive { url, message: "the answer is not the hash of a commit".to_owned() })
     }
 
     fn fetch_archive(&self, url: &str, name: &str, mut locked: Reference) -> Result<Source> {
@@ -254,12 +239,6 @@ impl Fetcher {
 fn fixed_path(name: &str, method: Method, hash: Hash) -> Result<StorePath> {
     let address = ContentAddress { method, hash };
     Ok(StorePath::from_contents(name, &address, &std::iter::empty().collect())?)
-}
-
-/// The host, the owner and the name of a repository at GitHub.
-fn github_parts(reference: &Reference) -> (&str, &str, &str) {
-    let text = |name| reference.text(name).unwrap_or_default();
-    (reference.text("host").unwrap_or("github.com"), text("owner"), text("repo"))
 }
 
 /// The time of the latest change of a file or of anything in a directory, in seconds.

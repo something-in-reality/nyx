@@ -239,11 +239,7 @@ pub(crate) fn fetch(
             repository.run(["init", "--quiet", "--bare"])?;
         }
         let needs_branch = branch.is_none() && rev.is_none();
-        let branch = if needs_branch {
-            default_branch(&repository, &url)?
-        } else {
-            branch.map(str::to_owned)
-        };
+        let branch = if needs_branch { default_branch(&url)? } else { branch.map(str::to_owned) };
         if needs_branch && let Some(branch) = &branch {
             locked.set("ref", branch.as_str().into());
         }
@@ -264,11 +260,37 @@ pub(crate) fn fetch(
     Ok((locked, Files::Directory))
 }
 
+/// The branches and tags with the given names in a repository of another machine, each with its object.
+fn list_remote(url: &str, names: &[&str]) -> Result<Vec<(String, String)>> {
+    let mut git = Command::new("git");
+    let output = Repository::output(git.args(["ls-remote", "--symref", "--", url]).args(names))?;
+    let lines = String::from_utf8_lossy(&output);
+    let lines = lines.lines().filter_map(|line| line.split_once('\t'));
+    Ok(lines.map(|(object, name)| (name.to_owned(), object.to_owned())).collect())
+}
+
 /// The branch that a repository of another machine has checked out.
-fn default_branch(repository: &Repository, url: &str) -> Result<Option<String>> {
-    let head = repository.line(&["ls-remote", "--symref", "--", url, "HEAD"])?;
-    let name = head.lines().find_map(|line| line.strip_prefix("ref: ")?.split('\t').next());
-    Ok(name.map(str::to_owned))
+fn default_branch(url: &str) -> Result<Option<String>> {
+    let list = list_remote(url, &["HEAD"])?;
+    Ok(list.iter().find_map(|(_, object)| Some(object.strip_prefix("ref: ")?.to_owned())))
+}
+
+/// The hash of the commit of a branch or tag in a repository of another machine.
+pub(crate) fn find_commit(url: &str, name: Option<&str>) -> Result<String> {
+    let name = name.unwrap_or("HEAD");
+    // `^{}` is the commit of a tag with a message.
+    let names = [
+        name.to_owned(),
+        format!("refs/heads/{name}"),
+        format!("refs/tags/{name}^{{}}"),
+        format!("refs/tags/{name}"),
+    ];
+    let list = list_remote(url, &names.each_ref().map(String::as_str))?;
+    let mut commits = names.iter().filter_map(|name| {
+        list.iter().find(|(found, object)| found == name && !object.starts_with("ref: "))
+    });
+    let commit = commits.next().map(|(_, object)| object.clone());
+    commit.ok_or_else(|| Error::Git(format!("'{url}' has no branch or tag '{name}'")))
 }
 
 /// Copies a commit and what it needs to `repository`, and returns its hash.

@@ -37,12 +37,13 @@
 //!
 //! A [`Reference`] is a set of attributes. Fetching it adds a source to the store and gives a reference with the
 //! attributes `narHash`, `rev`, `lastModified` and others, which leads to this source only. The hash determines the
-//! store path, so a source in a lock file is not
-//! fetched if a store has it, and nothing else has to remember what was fetched.
+//! store path, so a source in a lock file is not fetched if a store has it, and nothing else has to remember what was
+//! fetched.
 //!
 //! The program `git` reads repositories. Those of other machines are copied to bare repositories in the cache
 //! directory. Commits are read as objects, so that the attribute `export-subst` has no effect, and the files of a
-//! working tree are those that git tracks.
+//! working tree are those that git tracks. For a repository at GitHub, `git` finds the commit of a branch or tag, and
+//! the source is the archive of the commit.
 //!
 //! # Lock files
 //!
@@ -57,8 +58,10 @@
 //! # Differences from Nix
 //!
 //! - There is no registry, so references such as `nixpkgs` are an error.
-//! - Repositories with submodules if these are asked for, files in LFS, signatures of commits, Mercurial, and sources of the types `gitlab` and `sourcehut`
-//!   are an error.
+//! - Submodules, files in LFS, signatures of commits, Mercurial, and sources of the types `gitlab` and `sourcehut` are
+//!   an error.
+//! - A reference to GitHub needs the name of a branch or tag or a whole hash, and not the start of a hash. There are no
+//!   access tokens for it.
 //! - Archives compressed with bzip2 and zip archives are an error.
 //! - Updating or replacing an input that does not exist is an error and not a warning.
 //! - If [`LockOptions::overrides`] replaces an input of an input, what the flake between them says about the inputs of

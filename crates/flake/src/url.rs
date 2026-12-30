@@ -27,7 +27,8 @@ impl Url {
                 .bytes()
                 .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'+' | b'-' | b'.'));
         // `[` and `]` are only in the address of a host.
-        let is_allowed = |byte| matches!(byte, b'!' | b'$'..=b';' | b'=' | b'?'..=b'[' | b']' | b'_' | b'a'..=b'z' | b'~');
+        let is_allowed =
+            |byte: u8| byte.is_ascii_alphanumeric() || b"!$%&'()*+,-./:;=?@[]_~".contains(&byte);
         if !is_scheme || !rest.bytes().all(is_allowed) {
             return Err(invalid());
         }
