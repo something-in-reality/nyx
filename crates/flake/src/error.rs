@@ -73,6 +73,12 @@ pub enum Error {
     /// The lock file of a flake cannot change, as its source is not a directory of this machine.
     #[error("cannot write the lock file of '{0}', which is not a directory of this machine")]
     NotWritable(String),
+    /// A flake does not have an output.
+    #[error("the flake has no output '{0}'")]
+    MissingOutput(String),
+    /// There is no directory for what is fetched.
+    #[error("there is no home directory")]
+    NoHome,
     /// An input that another one follows, or that is to be updated, does not exist.
     #[error("the flake has no input '{0}'")]
     MissingInput(String),

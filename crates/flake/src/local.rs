@@ -2,11 +2,117 @@
 
 use std::{
     collections::BTreeMap,
+    fmt::{self, Debug},
     fs,
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
 };
 
-use crate::{Error, LockFile, Reference, Result, error::IoContext as _, git, url::Url};
+use eval::{Arena, Evaluator, Settings, Thunk};
+use store::{Build, Event, Log, Store};
+
+use crate::{
+    Error, Flakes, LockFile, LockOptions, Reference, Result, cache_directory,
+    error::IoContext as _, git, url::Url,
+};
+
+/// The flake in a directory of this machine, whose lock file follows its `flake.nix`.
+///
+/// The evaluation is pure, and fetches to the [`cache_directory`].
+pub struct LocalFlake {
+    /// The store of this machine.
+    pub store: Arc<dyn Store>,
+    /// What builds in the store what the evaluation reads.
+    pub builder: Option<Arc<dyn Build>>,
+    /// The directory of the flake.
+    pub directory: PathBuf,
+    /// The command with which `git` connects to other machines, in place of `ssh`.
+    pub ssh: Option<String>,
+    /// Receives a message if the lock file changes.
+    pub log: Log,
+}
+
+impl LocalFlake {
+    /// The flake in the current directory, with what builds in the store of this machine.
+    #[must_use]
+    pub fn new(store: Arc<impl Store + Build + 'static>) -> Self {
+        let builder = Some(store.clone() as Arc<dyn Build>);
+        Self { store, builder, directory: ".".into(), ssh: None, log: Box::new(|_| {}) }
+    }
+
+    /// Evaluates an output, such as `packages.x86_64-linux`, and returns it as JSON. The derivations and files of the
+    /// evaluation are in the store then.
+    ///
+    /// # Errors
+    ///
+    /// If the evaluation fails, or the flake does not have the output.
+    pub fn json(&self, output: &str) -> Result<String> {
+        let names: Vec<_> = output.split('.').collect();
+        self.read(&LockOptions::default(), |evaluator, outputs| {
+            let Some(value) = evaluator.attribute(outputs, &names)? else {
+                return Err(Error::MissingOutput(output.to_owned()));
+            };
+            let json = evaluator.json(value)?;
+            evaluator.write()?;
+            Ok(json)
+        })
+    }
+
+    /// Locks an input, such as `a` or its input `a/b`, again, or all inputs.
+    ///
+    /// # Errors
+    ///
+    /// If there is no such input, or fetching one fails.
+    pub fn update(&self, input: Option<&str>) -> Result<()> {
+        let options = LockOptions {
+            update_all: input.is_none(),
+            updates: input
+                .iter()
+                .map(|input| input.split('/').map(str::to_owned).collect())
+                .collect(),
+            ..LockOptions::default()
+        };
+        self.read(&options, |_, _| Ok(()))
+    }
+
+    fn read<T>(
+        &self,
+        options: &LockOptions,
+        read: impl for<'e> FnOnce(&mut Evaluator<'e>, Thunk<'e>) -> Result<T>,
+    ) -> Result<T> {
+        let directory = path::absolute(&self.directory).at(&self.directory)?;
+        let mut flakes = Flakes::new(self.store.clone(), cache_directory().ok_or(Error::NoHome)?)?;
+        if let Some(ssh) = &self.ssh {
+            flakes = flakes.with_ssh(ssh);
+        }
+        let flakes = Rc::new(flakes);
+        let settings = Settings {
+            store: Some(self.store.clone()),
+            builder: self.builder.clone(),
+            is_pure: true,
+            sources: Some(flakes.clone()),
+            ..Settings::default()
+        };
+        let arena = Arena::new();
+        let mut evaluator = Evaluator::new(&arena, settings)?;
+        let reference = Reference::resolve(".", &directory)?;
+        let flake = flakes.get(&mut evaluator, &reference, options)?;
+        if let Some(change) = flake.write_lock(&reference)? {
+            (self.log)(Event::Message(&change));
+        }
+        read(&mut evaluator, flake.outputs)
+    }
+}
+
+impl Debug for LocalFlake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalFlake")
+            .field("store", &self.store)
+            .field("directory", &self.directory)
+            .finish_non_exhaustive()
+    }
+}
 
 impl Reference {
     /// Parses a reference as [`Self::parse`] does, or as a path from `directory` that starts with `.` or `/`.

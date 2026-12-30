@@ -308,5 +308,19 @@ pub enum Event<'a> {
     Message(&'a str),
 }
 
+impl fmt::Display for Event<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = |path: &StorePath| path.derivation_name().unwrap_or(path.name()).to_owned();
+        match self {
+            Self::Copying(path) => write!(f, "copying {}", name(path)),
+            Self::Building(path) => write!(f, "building {}", name(path)),
+            Self::Output(path, output) => {
+                write!(f, "{}> {}", name(path), String::from_utf8_lossy(output).trim_end())
+            }
+            Self::Message(message) => f.write_str(message),
+        }
+    }
+}
+
 /// Receives the events, from several threads.
 pub type Log = Box<dyn Fn(Event<'_>) + Send + Sync>;

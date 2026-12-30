@@ -22,6 +22,8 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! [`LocalFlake`] does this for the flake in a directory.
+//!
 //! # Structure
 //!
 //! | Module | Contents |
@@ -82,6 +84,7 @@ mod update;
 mod url;
 
 pub use error::{Error, Result};
+pub use local::LocalFlake;
 pub use lock::{InputPath, LockFile};
 pub use reference::{Attribute, Reference};
 pub use update::LockOptions;

@@ -1,9 +1,15 @@
 //! Locks and evaluates flakes, whose lock files and hashes are those of Nix.
 
 use eval::{Arena, Evaluator, Settings};
-use flake::{Flakes, LockFile, LockOptions, Reference};
+use flake::{Flakes, LocalFlake, LockFile, LockOptions, Reference};
 use std::{
-    collections::BTreeSet, error::Error, fs, path::Path, process::Command, rc::Rc, sync::Arc,
+    collections::BTreeSet,
+    error::Error,
+    fs,
+    path::Path,
+    process::Command,
+    rc::Rc,
+    sync::{Arc, Mutex},
 };
 use store::LocalStore;
 
@@ -108,6 +114,37 @@ fn an_update_leaves_the_other_inputs() {
     let updates = BTreeSet::from([vec!["b".to_owned()]]);
     let options = LockOptions { updates, ..LockOptions::default() };
     assert_eq!(get(&url("flake"), &options, &["values"]).unwrap().1, ["[1,2]"]);
+}
+
+#[test]
+fn the_flake_in_a_directory_is_locked_and_evaluated() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    commit(&root.join("a"), "{ outputs = _: { value.b = 1; }; }").unwrap();
+    let url = format!("git+file://{}", root.join("a").display());
+    let text = format!("{{ inputs.a.url = \"{url}\"; outputs = {{ a, ... }}: a; }}");
+    commit(&root.join("flake"), &text).unwrap();
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let log = changes.clone();
+    let flake = LocalFlake {
+        store: Arc::new(LocalStore::open(root.join("store")).unwrap()),
+        builder: None,
+        directory: root.join("flake"),
+        ssh: None,
+        log: Box::new(move |event| log.lock().unwrap().push(event.to_string())),
+    };
+    let lock = || fs::read_to_string(root.join("flake/flake.lock")).unwrap();
+    assert_eq!(flake.json("value.b").unwrap(), "1");
+    let first = lock();
+    assert_eq!(flake.json("value").unwrap(), r#"{"b":1}"#);
+    assert!(changes.lock().unwrap()[0].starts_with("creating lock file"));
+    commit(&root.join("a"), "{ outputs = _: { value.b = 2; }; }").unwrap();
+    assert_eq!((flake.json("value.b").unwrap(), lock()), ("1".to_owned(), first));
+    flake.update(Some("a")).unwrap();
+    assert_eq!(flake.json("value.b").unwrap(), "2");
+    assert_eq!(changes.lock().unwrap().len(), 2);
+    assert!(matches!(flake.json("value.c"), Err(flake::Error::MissingOutput(_))));
+    assert!(matches!(flake.update(Some("c")), Err(flake::Error::MissingInput(_))));
 }
 
 #[test]
