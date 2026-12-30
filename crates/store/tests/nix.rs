@@ -5,6 +5,8 @@
 
 #![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -15,11 +17,15 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::Duration;
 
+use common::{fill, some};
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use serde_json::Value;
 use store::{
-    BinaryCache, Derivation, Encoding, HashModulo, NarInfo, Outputs, PublicKey, STORE_DIR,
-    SecretKey, Store, StorePath, nar,
+    BinaryCache, Derivation, Encoding, GarbageOptions, HashModulo, NarInfo, Outputs, PublicKey,
+    STORE_DIR, SecretKey, Store, StorePath, nar,
 };
 
 /// Calls `check` with each item, on all cores, and panics if any check fails.
@@ -50,6 +56,16 @@ fn system() -> Store {
 /// The path that the link at `link` leads to.
 fn installed(link: &str) -> StorePath {
     StorePath::split(fs::canonicalize(link).unwrap().to_str().unwrap()).unwrap().0
+}
+
+/// The derivation of a path that the system needs.
+fn derivation(store: &Store) -> StorePath {
+    let system = store.closure([installed("/run/current-system")]).unwrap();
+    let deriver = system.iter().find_map(|path| {
+        let deriver = store.info(path).unwrap().unwrap().deriver?;
+        store.is_valid(&deriver).unwrap().then_some(deriver)
+    });
+    deriver.unwrap()
 }
 
 /// The output of a program of Nix, without its messages.
@@ -191,12 +207,7 @@ fn derivations() {
 fn copies() {
     let from = system();
     let mut paths = from.closure([installed("/run/current-system/sw/bin/bash")]).unwrap();
-    let system = from.closure([installed("/run/current-system")]).unwrap();
-    let deriver = system.iter().find_map(|path| {
-        let deriver = from.info(path).unwrap().unwrap().deriver?;
-        from.is_valid(&deriver).unwrap().then_some(deriver)
-    });
-    paths.extend(from.closure([deriver.unwrap()]).unwrap());
+    paths.extend(from.closure([derivation(&from)]).unwrap());
     let directory = tempfile::tempdir().unwrap();
     let to = Store::open(directory.path()).unwrap();
     copy(&from, &paths, &to);
@@ -333,4 +344,88 @@ fn public_cache() {
     assert_eq!(to.paths().unwrap(), paths);
     verify(directory.path());
     println!("cache.nixos.org: {} paths copied", paths.len());
+}
+
+#[test]
+#[ignore = "runs nix"]
+fn garbage() {
+    let mut count = 0;
+    for seed in 0..40 {
+        println!("seed {seed}");
+        let mut random = StdRng::seed_from_u64(seed);
+        let directory = tempfile::tempdir().unwrap();
+        let paths = fill(&Store::open(directory.path()).unwrap(), &mut random, 40);
+        let store = Store::open(directory.path()).unwrap();
+        for (i, path) in some(&mut random, &paths, 3).iter().enumerate() {
+            store.add_root(&directory.path().join(format!("root-{i}")), path).unwrap();
+        }
+        drop(store);
+        let store = Store::open(directory.path()).unwrap();
+        for path in some(&mut random, &paths, 2) {
+            store.add_temp_root(&path).unwrap();
+        }
+        let options = GarbageOptions {
+            keep_derivations: seed % 2 == 0,
+            keep_outputs: seed % 4 < 2,
+            ..GarbageOptions::default()
+        };
+        let output = nix(
+            "nix-store",
+            &[
+                "--store",
+                directory.path().to_str().unwrap(),
+                "--option",
+                "keep-derivations",
+                if options.keep_derivations { "true" } else { "false" },
+                "--option",
+                "keep-outputs",
+                if options.keep_outputs { "true" } else { "false" },
+                "--gc",
+                "--print-dead",
+            ],
+        );
+        let expected: BTreeSet<StorePath> =
+            output.lines().map(|line| line.parse().unwrap()).collect();
+        assert_eq!(BTreeSet::from_iter(store.dead_paths(options).unwrap()), expected);
+        assert_eq!(BTreeSet::from_iter(store.collect_garbage(options).unwrap().paths), expected);
+        verify(directory.path());
+        count += paths.len();
+    }
+    println!("garbage: {count} paths compared, 0 differ");
+}
+
+/// Nix adds paths during collections, each time to an empty store: `nix copy` keeps the paths that
+/// it adds, and not those that are valid when it starts.
+#[test]
+#[ignore = "runs nix"]
+fn garbage_while_nix_adds() {
+    // No process has files of derivations open, which would keep them.
+    let derivation = derivation(&system());
+    let paths = system().closure([derivation.clone()]).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let copy = || {
+        let to = directory.path().to_str().unwrap();
+        nix("nix", &["copy", "--no-check-sigs", "--to", to, &derivation.to_string()]);
+    };
+    thread::scope(|scope| {
+        let copies = scope.spawn(|| {
+            for _ in 0..20 {
+                while !store.paths().unwrap().is_empty() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                copy();
+            }
+        });
+        let (mut collections, mut count) = (0, 0);
+        while !copies.is_finished() {
+            count += store.collect_garbage(GarbageOptions::default()).unwrap().paths.len();
+            collections += 1;
+            // Nix writes a path to its file shortly after a collector has confirmed it.
+            thread::sleep(Duration::from_millis(100));
+        }
+        println!("garbage while nix adds: {count} paths in {collections} collections");
+        assert!(count >= 19 * paths.len());
+    });
+    verify(directory.path());
 }

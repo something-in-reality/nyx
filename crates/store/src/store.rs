@@ -55,11 +55,19 @@ impl Store {
         for directory in state_dirs.map(|name| state.join(name)).iter().chain([&links]) {
             fs::create_dir_all(directory).at(directory)?;
         }
+        let big_lock = lock::open(&state.join("db/big-lock"))?;
         let schema = state.join("db/schema");
-        if !schema.try_exists().at(&schema)? {
-            fs::write(&schema, SCHEMA).at(&schema)?;
+        while !schema.try_exists().at(&schema)? {
+            if big_lock.try_lock().is_err() {
+                // Another process creates the store.
+                big_lock.lock_shared().at(&schema)?;
+                big_lock.unlock().at(&schema)?;
+            } else if !schema.try_exists().at(&schema)? {
+                Database::create(&state.join("db/db.sqlite"))?;
+                fs::write(&schema, SCHEMA).at(&schema)?;
+            }
         }
-        Self::open_existing(directory, state, false)
+        Self::open_existing(directory, state, big_lock, false)
     }
 
     /// Opens the store below `root` to read it. Operations that change it fail.
@@ -69,14 +77,19 @@ impl Store {
     /// If the store cannot be read, or has another version.
     pub fn open_read_only(root: impl AsRef<Path>) -> Result<Self> {
         let (directory, state) = directories(root.as_ref());
-        Self::open_existing(directory, state, true)
+        let path = state.join("db/big-lock");
+        let big_lock = File::open(&path).at(&path)?;
+        Self::open_existing(directory, state, big_lock, true)
     }
 
-    fn open_existing(directory: PathBuf, state: PathBuf, is_read_only: bool) -> Result<Self> {
-        let path = state.join("db/big-lock");
-        let big_lock = if is_read_only { File::open(&path).at(&path)? } else { lock::open(&path)? };
-        big_lock.lock_shared().at(&path)?;
+    fn open_existing(
+        directory: PathBuf,
+        state: PathBuf,
+        big_lock: File,
+        is_read_only: bool,
+    ) -> Result<Self> {
         let schema = state.join("db/schema");
+        big_lock.lock_shared().at(&schema)?;
         let version = fs::read_to_string(&schema).at(&schema)?;
         if version != SCHEMA {
             return Err(Error::Schema(version));

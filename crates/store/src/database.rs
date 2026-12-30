@@ -56,28 +56,30 @@ pub(crate) struct Database {
 }
 
 impl Database {
-    /// Opens the database at `path`, which is created if it is written and does not exist.
+    /// Creates a database without paths at `path`, unless it exists. Nothing else has it open.
+    pub(crate) fn create(path: &Path) -> Result<()> {
+        let mut connection = Connection::open(path)?;
+        connection.pragma_update(None, "journal_mode", "wal")?;
+        let transaction = connection.transaction()?;
+        if !transaction.table_exists(None, "ValidPaths")? {
+            transaction.execute_batch(include_str!("schema.sql"))?;
+        }
+        Ok(transaction.commit()?)
+    }
+
+    /// Opens the database at `path`.
     pub(crate) fn open(path: &Path, is_read_only: bool) -> Result<Self> {
-        let flags = if is_read_only {
+        let access = if is_read_only {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         } else {
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
+            OpenFlags::SQLITE_OPEN_READ_WRITE
         };
-        let mut connection =
-            Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let connection =
+            Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         connection.busy_timeout(Duration::from_hours(1))?;
         connection.set_prepared_statement_cache_capacity(32);
-        if !is_read_only {
-            connection.pragma_update(None, "journal_mode", "wal")?;
-            connection.pragma_update(None, "synchronous", "normal")?;
-            connection.pragma_update(None, "foreign_keys", true)?;
-            let transaction =
-                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if !transaction.table_exists(None, "ValidPaths")? {
-                transaction.execute_batch(include_str!("schema.sql"))?;
-            }
-            transaction.commit()?;
-        }
+        connection.pragma_update(None, "synchronous", "normal")?;
+        connection.pragma_update(None, "foreign_keys", true)?;
         Ok(Self { connection })
     }
 

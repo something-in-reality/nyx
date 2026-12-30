@@ -49,20 +49,16 @@ impl TempRoots {
 
     /// Keeps `path` until `self` is dropped, whether it is valid or not.
     pub(crate) fn add(&mut self, path: &StorePath) -> Result<()> {
+        // A collection that starts from here on reads the file.
+        self.file.file.write_all(format!("{path}\0").as_bytes()).at(&self.file.path)?;
         while self.gc_lock.try_lock_shared().is_err() {
             if request(&self.socket, path).is_ok() {
-                return self.write(path);
+                return Ok(());
             }
             // The collector has not opened its socket yet, or has ended.
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(10));
         }
-        let result = self.write(path);
-        self.gc_lock.unlock().at(&self.file.path)?;
-        result
-    }
-
-    fn write(&mut self, path: &StorePath) -> Result<()> {
-        self.file.file.write_all(format!("{path}\0").as_bytes()).at(&self.file.path)
+        self.gc_lock.unlock().at(&self.file.path)
     }
 }
 

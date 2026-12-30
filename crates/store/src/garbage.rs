@@ -122,6 +122,11 @@ impl Store {
             }
             let mut referrers = self.database().related(&path, Relation::Referrer)?;
             referrers.retain(|referrer| *referrer != path);
+            if referrers.iter().any(|referrer| live.contains(referrer)) {
+                // The referrer became valid after a process had asked to keep it.
+                live.keep(path)?;
+                continue;
+            }
             if !referrers.is_empty() {
                 paths.push(path);
                 paths.append(&mut referrers);
