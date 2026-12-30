@@ -5,6 +5,7 @@
 mod derivation;
 mod error;
 mod hash;
+pub mod nar;
 mod path;
 
 pub use derivation::{Derivation, HashModulo, Outputs, placeholder};

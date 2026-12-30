@@ -1,0 +1,509 @@
+//! Nix archives: file system objects as streams of bytes.
+//!
+//! An archive holds what identifies a file system object: names, contents, targets of symbolic
+//! links and whether a file is executable. The same object always gives the same archive.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::fs::{self, File, FileType, OpenOptions};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, symlink};
+use std::path::{Path, PathBuf};
+
+use bstr::ByteSlice as _;
+
+use crate::error::IoContext as _;
+use crate::{Algorithm, Error, Hash, Hasher, Result};
+
+const MAGIC: &[u8] = b"nix-archive-1";
+
+/// The length of the longest name of a file.
+const NAME_MAX: u64 = 255;
+
+/// The length of the longest target of a symbolic link.
+const TARGET_MAX: u64 = 4095;
+
+const BUFFER: usize = 1 << 16;
+
+/// Whether names that differ only in case get a suffix on disk, as Nix does on macOS, where file
+/// systems usually ignore case.
+const CASE_HACK: bool = cfg!(target_os = "macos");
+
+const CASE_SUFFIX: &[u8] = b"~nix~case~hack~";
+
+/// Writes the archive of the object at `path` to `out`.
+///
+/// # Errors
+///
+/// If reading or writing fails, or a file is neither regular, a directory nor a symbolic link.
+pub fn dump(path: &Path, out: impl Write) -> Result<()> {
+    dump_filtered(path, |_, _| Ok(true), out)
+}
+
+/// Writes the archive of the object at `path` to `out`, without the files inside it for which
+/// `filter` returns `false`.
+///
+/// # Errors
+///
+/// As [`dump`], and if `filter` fails.
+pub fn dump_filtered<E: From<Error>>(
+    path: &Path,
+    filter: impl FnMut(&Path, FileType) -> Result<bool, E>,
+    out: impl Write,
+) -> Result<(), E> {
+    Dumper { out: BufWriter::with_capacity(BUFFER, out), case_hack: CASE_HACK }.dump(path, filter)
+}
+
+/// The SHA-256 hash and the size of the archive of the object at `path`.
+///
+/// # Errors
+///
+/// As [`dump`].
+pub fn hash(path: &Path) -> Result<(Hash, u64)> {
+    let mut hasher = Hasher::new(Algorithm::Sha256);
+    dump(path, &mut hasher)?;
+    let size = hasher.written();
+    Ok((hasher.finish(), size))
+}
+
+/// The archive of a regular file with the given contents that is not executable.
+#[must_use]
+pub fn of_file(contents: &[u8]) -> Vec<u8> {
+    let mut archive = Vec::with_capacity(contents.len() + 128);
+    for text in [MAGIC, b"(", b"type", b"regular", b"contents", contents, b")"] {
+        archive.extend((text.len() as u64).to_le_bytes());
+        archive.extend(text);
+        archive.extend(padding(text.len() as u64));
+    }
+    archive
+}
+
+/// Creates the object of `archive` at `path`, where nothing exists.
+///
+/// Reads `archive` to its end. After an error, part of the object may exist.
+///
+/// # Errors
+///
+/// If reading or writing fails, or the archive is not one that [`dump`] writes.
+pub fn restore(archive: impl Read, path: &Path) -> Result<()> {
+    let archive = BufReader::with_capacity(BUFFER, archive);
+    Restorer { archive, case_hack: CASE_HACK }.restore(path)
+}
+
+/// The zeros that follow a text of the given length.
+fn padding(length: u64) -> &'static [u8] {
+    &[0; 8][..(length.wrapping_neg() % 8) as usize]
+}
+
+struct Dumper<W: Write> {
+    out: BufWriter<W>,
+    case_hack: bool,
+}
+
+/// What remains to be written, last to first.
+enum Step {
+    Object(PathBuf),
+    Entry { name: Vec<u8>, path: PathBuf },
+    End,
+}
+
+impl<W: Write> Dumper<W> {
+    fn dump<E: From<Error>>(
+        mut self,
+        path: &Path,
+        mut filter: impl FnMut(&Path, FileType) -> Result<bool, E>,
+    ) -> Result<(), E> {
+        self.texts(&[MAGIC])?;
+        let mut steps = vec![Step::Object(path.to_owned())];
+        // Entries are open while their contents are among the steps.
+        while let Some(step) = steps.pop() {
+            let path = match step {
+                Step::End => {
+                    self.texts(&[b")"])?;
+                    continue;
+                }
+                Step::Entry { name, path } => {
+                    self.texts(&[b"entry", b"(", b"name", &name, b"node"])?;
+                    steps.push(Step::End);
+                    path
+                }
+                Step::Object(path) => path,
+            };
+            self.texts(&[b"(", b"type"])?;
+            let metadata = path.symlink_metadata().at(&path)?;
+            if metadata.is_dir() {
+                self.texts(&[b"directory"])?;
+                steps.push(Step::End);
+                let entries = self.entries(&path, &mut filter)?;
+                steps.extend(entries.into_iter().rev());
+            } else if metadata.is_file() {
+                self.file(&path)?;
+                self.texts(&[b")"])?;
+            } else if metadata.is_symlink() {
+                let target = fs::read_link(&path).at(&path)?;
+                self.texts(&[b"symlink", b"target", target.as_os_str().as_bytes(), b")"])?;
+            } else {
+                return Err(Error::FileType(path).into());
+            }
+        }
+        self.out.flush().map_err(Error::Stream)?;
+        Ok(())
+    }
+
+    /// The entries of a directory, sorted by name.
+    fn entries<E: From<Error>>(
+        &self,
+        directory: &Path,
+        filter: &mut impl FnMut(&Path, FileType) -> Result<bool, E>,
+    ) -> Result<Vec<Step>, E> {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(directory).at(directory)? {
+            let entry = entry.at(directory)?;
+            let path = entry.path();
+            let mut name = entry.file_name().into_vec();
+            if self.case_hack
+                && let Some(end) = name.find(CASE_SUFFIX)
+            {
+                name.truncate(end);
+            }
+            entries.push((name, path, entry.file_type().at(directory)?));
+        }
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        if let Some([(_, path, _), _]) = entries.array_windows().find(|[a, b]| a.0 == b.0) {
+            return Err(Error::Archive(format!("{} exists twice", path.display())).into());
+        }
+        let mut steps = Vec::with_capacity(entries.len());
+        for (name, path, kind) in entries {
+            if filter(&path, kind)? {
+                steps.push(Step::Entry { name, path });
+            }
+        }
+        Ok(steps)
+    }
+
+    fn file(&mut self, path: &Path) -> Result<()> {
+        let mut file = File::open(path).at(path)?;
+        let metadata = file.metadata().at(path)?;
+        self.texts(&[b"regular"])?;
+        if metadata.mode() & 0o100 != 0 {
+            self.texts(&[b"executable", b""])?;
+        }
+        self.texts(&[b"contents"])?;
+        let size = metadata.len();
+        self.bytes(&size.to_le_bytes())?;
+        let copied = io::copy(&mut Read::by_ref(&mut file).take(size), &mut self.out).at(path)?;
+        if copied != size {
+            return Err(Error::Archive(format!("{} shrank while it was read", path.display())));
+        }
+        self.bytes(padding(size))
+    }
+
+    fn texts(&mut self, texts: &[&[u8]]) -> Result<()> {
+        for text in texts {
+            let length = text.len() as u64;
+            self.bytes(&length.to_le_bytes())?;
+            self.bytes(text)?;
+            self.bytes(padding(length))?;
+        }
+        Ok(())
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        self.out.write_all(bytes).map_err(Error::Stream)
+    }
+}
+
+struct Restorer<R> {
+    archive: BufReader<R>,
+    case_hack: bool,
+}
+
+/// A directory whose entries are being read.
+#[derive(Default)]
+struct Directory {
+    /// The name of the last entry.
+    last: Vec<u8>,
+    /// The lowercase names so far with the number of entries after the first, for the case hack.
+    names: HashMap<Vec<u8>, u64>,
+}
+
+impl<R: Read> Restorer<R> {
+    fn restore(mut self, path: &Path) -> Result<()> {
+        self.expect(MAGIC)?;
+        let mut path = path.to_owned();
+        let mut directories: Vec<Directory> = Vec::new();
+        loop {
+            if self.object(&path)? {
+                directories.push(Directory::default());
+            } else if !directories.is_empty() {
+                self.expect(b")")?;
+                path.pop();
+            }
+            // Leaves the directories that end here, up to the next entry.
+            loop {
+                let Some(directory) = directories.last_mut() else {
+                    return match self.archive.fill_buf().map_err(Error::Stream)? {
+                        [] => Ok(()),
+                        _ => Err(malformed("data after the end")),
+                    };
+                };
+                if self.text(5)? == b"entry" {
+                    path.push(OsStr::from_bytes(&self.name(directory)?));
+                    break;
+                }
+                directories.pop();
+                if !directories.is_empty() {
+                    self.expect(b")")?;
+                    path.pop();
+                }
+            }
+        }
+    }
+
+    /// Creates the object at `path`. Returns whether it is a directory, whose entries follow.
+    fn object(&mut self, path: &Path) -> Result<bool> {
+        self.expect(b"(")?;
+        self.expect(b"type")?;
+        match self.text(9)?.as_slice() {
+            b"directory" => {
+                fs::create_dir(path).at(path)?;
+                return Ok(true);
+            }
+            b"regular" => {
+                let mut token = self.text(10)?;
+                let is_executable = token == b"executable";
+                if is_executable {
+                    self.expect(b"")?;
+                    token = self.text(8)?;
+                }
+                if token != b"contents" {
+                    return Err(malformed("a file without contents"));
+                }
+                let mode = if is_executable { 0o777 } else { 0o666 };
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(mode)
+                    .open(path)
+                    .at(path)?;
+                let size = self.length()?;
+                let copied = io::copy(&mut Read::by_ref(&mut self.archive).take(size), &mut file)
+                    .at(path)?;
+                if copied != size {
+                    return Err(Error::Stream(io::ErrorKind::UnexpectedEof.into()));
+                }
+                self.padding(size)?;
+            }
+            b"symlink" => {
+                self.expect(b"target")?;
+                let target = self.text(TARGET_MAX)?;
+                symlink(OsStr::from_bytes(&target), path).at(path)?;
+            }
+            _ => return Err(malformed("an object of unknown type")),
+        }
+        self.expect(b")")?;
+        Ok(false)
+    }
+
+    /// Reads the start of an entry after `entry`, up to its object. Returns its name on disk.
+    fn name(&mut self, directory: &mut Directory) -> Result<Vec<u8>> {
+        self.expect(b"(")?;
+        self.expect(b"name")?;
+        let mut name = self.text(NAME_MAX)?;
+        self.expect(b"node")?;
+        if matches!(name.as_slice(), b"" | b"." | b"..")
+            || name.contains(&b'/')
+            || name.contains(&0)
+            || (self.case_hack && name.contains_str(CASE_SUFFIX))
+        {
+            return Err(malformed("an invalid name"));
+        }
+        if name <= directory.last {
+            return Err(malformed("names that are not sorted"));
+        }
+        directory.last.clone_from(&name);
+        if self.case_hack {
+            let count = directory.names.entry(name.to_ascii_lowercase()).or_default();
+            if *count > 0 {
+                name.extend(CASE_SUFFIX);
+                name.extend(count.to_string().bytes());
+            }
+            *count += 1;
+        }
+        Ok(name)
+    }
+
+    fn expect(&mut self, token: &[u8]) -> Result<()> {
+        if self.text(token.len() as u64)? == token {
+            Ok(())
+        } else {
+            Err(malformed(&format!("another token instead of `{}`", token.as_bstr())))
+        }
+    }
+
+    /// Reads a text of at most `max` bytes.
+    fn text(&mut self, max: u64) -> Result<Vec<u8>> {
+        let length = self.length()?;
+        if length > max {
+            return Err(malformed("a token that is too long"));
+        }
+        let mut text = Vec::new();
+        Read::by_ref(&mut self.archive)
+            .take(length)
+            .read_to_end(&mut text)
+            .map_err(Error::Stream)?;
+        if text.len() as u64 != length {
+            return Err(Error::Stream(io::ErrorKind::UnexpectedEof.into()));
+        }
+        self.padding(length)?;
+        Ok(text)
+    }
+
+    fn length(&mut self) -> Result<u64> {
+        let mut length = [0; 8];
+        self.archive.read_exact(&mut length).map_err(Error::Stream)?;
+        Ok(u64::from_le_bytes(length))
+    }
+
+    fn padding(&mut self, length: u64) -> Result<()> {
+        let expected = padding(length);
+        let mut padding = [0; 8];
+        let padding = &mut padding[..expected.len()];
+        self.archive.read_exact(padding).map_err(Error::Stream)?;
+        if padding == expected { Ok(()) } else { Err(malformed("padding that is not zero")) }
+    }
+}
+
+fn malformed(what: &str) -> Error {
+    Error::Archive(format!("it has {what}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn archive(path: &Path, case_hack: bool) -> Vec<u8> {
+        let mut archive = Vec::new();
+        let out = BufWriter::new(&mut archive);
+        Dumper { out, case_hack }.dump(path, |_, _| Ok::<_, Error>(true)).unwrap();
+        archive
+    }
+
+    /// Writes the texts of an archive after the magic one.
+    fn texts(texts: &[&str]) -> Vec<u8> {
+        let mut dumper = Dumper { out: BufWriter::new(Vec::new()), case_hack: false };
+        dumper.texts(&[MAGIC]).unwrap();
+        for text in texts {
+            dumper.texts(&[text.as_bytes()]).unwrap();
+        }
+        dumper.out.into_inner().unwrap()
+    }
+
+    fn example(directory: &Path) -> PathBuf {
+        let root = directory.join("a");
+        fs::create_dir_all(root.join("directory/empty")).unwrap();
+        fs::write(root.join("file"), "contents").unwrap();
+        fs::write(root.join("program"), vec![b'x'; 100_000]).unwrap();
+        fs::set_permissions(root.join("program"), PermissionsExt::from_mode(0o700)).unwrap();
+        symlink("../nowhere", root.join("directory/link")).unwrap();
+        root
+    }
+
+    #[test]
+    fn restore_reverses_dump() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = example(directory.path());
+        let archive = archive(&root, false);
+        let copy = directory.path().join("b");
+        restore(archive.as_slice(), &copy).unwrap();
+        assert_eq!(hash(&copy).unwrap(), hash(&root).unwrap());
+        assert!(restore(archive.as_slice(), &copy).is_err(), "the object exists");
+        assert!(restore(&archive[..archive.len() - 1], &directory.path().join("c")).is_err());
+    }
+
+    #[test]
+    fn filter_leaves_files_out() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = example(directory.path());
+        let mut filtered = Vec::new();
+        let filter =
+            |path: &Path, kind: FileType| Ok::<_, Error>(kind.is_file() && !path.ends_with("file"));
+        dump_filtered(&root, filter, &mut filtered).unwrap();
+        for name in ["file", "directory/link"] {
+            fs::remove_file(root.join(name)).unwrap();
+        }
+        fs::remove_dir_all(root.join("directory")).unwrap();
+        assert_eq!(filtered, archive(&root, false));
+    }
+
+    #[test]
+    fn names_that_differ_in_case() {
+        let entry = |name| ["entry", "(", "name", name, "node", "(", "type", "directory", ")", ")"];
+        let names = [entry("A"), entry("B"), entry("a")].concat();
+        let input = texts(&[&["(", "type", "directory"], names.as_slice(), &[")"]].concat());
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("a");
+        let reader = BufReader::new(input.as_slice());
+        Restorer { archive: reader, case_hack: true }.restore(&path).unwrap();
+        assert!(path.join("a~nix~case~hack~1").is_dir());
+        assert_eq!(archive(&path, true), input);
+    }
+
+    #[test]
+    fn hostile_archives() {
+        let link = ["(", "type", "symlink", "target", "/", ")", ")"];
+        let entry = |name| [&["entry", "(", "name", name, "node"], link.as_slice()].concat();
+        let directory = |entries: &[Vec<&str>]| {
+            texts(&[&["(", "type", "directory"], entries.concat().as_slice(), &[")"]].concat())
+        };
+        let long = "x".repeat(256);
+        for entries in [
+            &[entry("..")][..],
+            &[entry(".")],
+            &[entry("")],
+            &[entry("a/b")],
+            &[entry("a\0")],
+            &[entry(&long)],
+            &[entry("a"), entry("a")],
+            &[entry("b"), entry("a")],
+        ] {
+            let target = tempfile::tempdir().unwrap();
+            let result = restore(directory(entries).as_slice(), &target.path().join("a"));
+            assert!(matches!(result, Err(Error::Archive(_))), "{result:?}");
+        }
+        // The length of the contents is far more than there is.
+        let mut huge = texts(&["(", "type", "regular", "contents"]);
+        huge.extend(u64::MAX.to_le_bytes());
+        let target = tempfile::tempdir().unwrap();
+        assert!(restore(huge.as_slice(), &target.path().join("a")).is_err());
+    }
+
+    proptest! {
+        /// Whatever is read, nothing exists beside the target, and what is accepted is canonical.
+        #[test]
+        fn restore_is_total(edits: Vec<(prop::sample::Index, u8)>, tokens: Vec<prop::sample::Index>) {
+            let directory = tempfile::tempdir().unwrap();
+            let mut input = archive(&example(directory.path()), false);
+            let vocabulary = ["(", ")", "type", "directory", "symlink", "target", "entry", "name", "node", "..", "a"];
+            if edits.is_empty() {
+                input = texts(&tokens.iter().map(|token| *token.get(&vocabulary)).collect::<Vec<_>>());
+            }
+            // Most of the archive is the contents of one file, so edits fall on both sides of it.
+            for (at, byte) in edits {
+                let at = at.index(2000);
+                let at = if at < 1000 { at } else { input.len() - (at - 999) };
+                let Some(old) = input.get_mut(at) else { continue };
+                *old = byte;
+            }
+            let target = tempfile::tempdir().unwrap();
+            let path = target.path().join("a");
+            if restore(input.as_slice(), &path).is_ok() {
+                prop_assert_eq!(archive(&path, false), input);
+            }
+            prop_assert!(fs::read_dir(target.path()).unwrap().count() <= 1);
+        }
+    }
+}
