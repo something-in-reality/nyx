@@ -314,3 +314,43 @@ pub(crate) fn remove_stale(state: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A collection may end as soon as it has confirmed a path, and the next one reads the files.
+    #[test]
+    fn a_path_is_in_the_file_before_a_collection_confirms_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path();
+        for name in ["gc-socket", "temproots"] {
+            fs::create_dir(state.join(name)).unwrap();
+        }
+        let path: StorePath = "/nix/store/00000000000000000000000000000000-a".parse().unwrap();
+        let gc_lock = lock::open(&state.join("gc.lock")).unwrap();
+        gc_lock.lock().unwrap();
+        let mut requests = Requests::listen(state).unwrap();
+        thread::scope(|scope| {
+            let process = scope.spawn(|| {
+                let mut roots = TempRoots::new(state).unwrap();
+                roots.add(&path).unwrap();
+                roots
+            });
+            let mut in_files = None;
+            while in_files.is_none() {
+                let keep = |requested| {
+                    assert_eq!(requested, path);
+                    let mut roots = BTreeSet::new();
+                    find_temporary(&state.join("temproots"), &mut roots)?;
+                    in_files = Some(roots.into_iter().any(|(root, _)| root == path));
+                    Ok(())
+                };
+                requests.serve(keep).unwrap();
+                thread::yield_now();
+            }
+            process.join().unwrap();
+            assert_eq!(in_files, Some(true));
+        });
+    }
+}

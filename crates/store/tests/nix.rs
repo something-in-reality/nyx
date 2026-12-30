@@ -1,4 +1,5 @@
-//! Comparisons with the store that Nix keeps on this machine, which they only read.
+//! Comparisons with the store that Nix keeps on this machine, which they only read. What they write
+//! goes to stores in temporary directories.
 //!
 //! They need such a machine and take minutes, so they run on request:
 //! `cargo test --release --test nix -- --ignored --nocapture`.
@@ -8,20 +9,21 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use common::{fill, some};
-use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rand::{RngExt as _, SeedableRng as _};
 use serde_json::Value;
 use store::{
     BinaryCache, Derivation, Encoding, GarbageOptions, HashModulo, LocalStore, NarInfo, Outputs,
@@ -420,38 +422,124 @@ fn garbage() {
     println!("garbage: {count} paths compared, 0 differ");
 }
 
-/// Nix adds paths during collections, each time to an empty store: `nix copy` keeps the paths that
-/// it adds, and not those that are valid when it starts.
+/// Starts a Nix that adds what is written to its input to the store below `root`.
+fn start_import(root: &Path) -> Child {
+    let mut command = Command::new("nix-store");
+    command.arg("--store").arg(root).arg("--import");
+    command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap()
+}
+
+/// The objects of `paths` as [`export`] writes them, each after those that it refers to.
+fn exported(store: &LocalStore, paths: &BTreeSet<StorePath>) -> Vec<(StorePath, Vec<u8>)> {
+    let mut objects = Vec::new();
+    for info in store.closure(paths).unwrap() {
+        let mut object = Vec::new();
+        export(store, &[info.path.clone()].into(), &mut object).unwrap();
+        // The end of the stream.
+        object.truncate(object.len() - 8);
+        objects.push((info.path, object));
+    }
+    objects
+}
+
+/// Nix adds paths during a collection, which removes everything else.
 #[test]
 #[ignore = "runs nix"]
 fn garbage_while_nix_adds() {
-    // No process has files of derivations open, which would keep them.
-    let derivation = derivation(&system());
-    let paths = closure(&system(), derivation.clone());
-    let directory = tempfile::tempdir().unwrap();
-    let store = LocalStore::open(directory.path()).unwrap();
-    let copy = || {
-        let to = directory.path().to_str().unwrap();
-        nix("nix", &["copy", "--no-check-sigs", "--to", to, &derivation.to_string()]);
-    };
-    thread::scope(|scope| {
-        let copies = scope.spawn(|| {
-            for _ in 0..20 {
-                while !store.paths().unwrap().is_empty() {
-                    thread::sleep(Duration::from_millis(10));
+    let mut count = 0;
+    for seed in 0..20 {
+        println!("seed {seed}");
+        let mut random = StdRng::seed_from_u64(seed);
+        let [from, to] = [(), ()].map(|()| tempfile::tempdir().unwrap());
+        let source = LocalStore::open(from.path()).unwrap();
+        let paths: BTreeSet<_> = fill(&source, &mut random, 200).into_iter().collect();
+        let objects = exported(&source, &paths);
+        // Nobody uses these paths after the store that added them is closed.
+        let garbage = fill(&LocalStore::open(to.path()).unwrap(), &mut random, 200);
+        let garbage: BTreeSet<_> = garbage.into_iter().collect();
+
+        let store = LocalStore::open(to.path()).unwrap();
+        let mut nix = start_import(to.path());
+        let mut input = nix.stdin.take().unwrap();
+        // The process runs until the collection has ended, as the last object is held back.
+        let (last, first) = objects.split_last().unwrap();
+        let start = random.random_range(0..first.len());
+        thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                for (_, object) in first {
+                    input.write_all(object).unwrap();
                 }
-                copy();
+                input
+            });
+            while !store.is_valid(&first[start].0).unwrap() {
+                assert!(nix.try_wait().unwrap().is_none());
+                thread::sleep(Duration::from_millis(1));
             }
+            let removed = store.collect_garbage(GarbageOptions::default()).unwrap().paths;
+            assert_eq!(BTreeSet::from_iter(removed), garbage);
+            let mut input = writer.join().unwrap();
+            input.write_all(&last.1).unwrap();
+            input.write_all(&[0; 8]).unwrap();
         });
-        let (mut collections, mut count) = (0, 0);
-        while !copies.is_finished() {
-            count += store.collect_garbage(GarbageOptions::default()).unwrap().paths.len();
-            collections += 1;
-            // Nix writes a path to its file shortly after a collector has confirmed it.
-            thread::sleep(Duration::from_millis(100));
-        }
-        println!("garbage while nix adds: {count} paths in {collections} collections");
-        assert!(count >= 19 * paths.len());
-    });
-    verify(directory.path());
+        assert!(nix.wait().unwrap().success());
+        assert_eq!(store.paths().unwrap(), paths);
+        verify(to.path());
+        count += paths.len();
+    }
+    println!("garbage while nix adds: {count} paths added, 0 removed");
+}
+
+/// Nix writes a path to its file of temporary roots after a collection has confirmed it, so the next
+/// collection, which is one of Nix here, removes the path while Nix uses it.
+#[test]
+#[ignore = "runs nix"]
+fn nix_loses_a_path_between_two_collections() {
+    let [from, to] = [(), ()].map(|()| tempfile::tempdir().unwrap());
+    let source = LocalStore::open(from.path()).unwrap();
+    let reference = source.add_text("reference", b"", BTreeSet::new()).unwrap();
+    let path = source.add_text("path", b"", [reference.clone()].into()).unwrap();
+    let objects = exported(&source, &[path].into());
+    let store = LocalStore::open(to.path()).unwrap();
+    let signal = |process: &Child, name: &str| {
+        let status = Command::new("kill").args([name, &process.id().to_string()]).status();
+        assert!(status.unwrap().success());
+    };
+
+    // This test is the first collection.
+    let lock = File::create(store.state_dir().join("gc.lock")).unwrap();
+    lock.lock().unwrap();
+    let socket = store.state_dir().join("gc-socket/socket");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut import = start_import(to.path());
+    let mut input = import.stdin.take().unwrap();
+    input.write_all(&objects[0].1).unwrap();
+    let mut client = listener.accept().unwrap().0;
+    let mut request = String::new();
+    BufReader::new(&client).read_line(&mut request).unwrap();
+    assert_eq!(request.trim(), reference.to_string());
+    // Nix stops where it waits for the confirmation.
+    signal(&import, "-STOP");
+    client.write_all(b"1").unwrap();
+    drop((client, listener));
+    fs::remove_file(&socket).unwrap();
+    lock.unlock().unwrap();
+
+    // The second one waits after it has read the roots, until the pipe is closed.
+    let pipe = to.path().join("pipe");
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let mut collection = Command::new("nix-store");
+    collection.arg("--store").arg(to.path()).arg("--gc").env("_NIX_TEST_GC_SYNC_2", &pipe);
+    let mut collection = collection.stdout(Stdio::null()).spawn().unwrap();
+    let pipe = File::options().write(true).open(&pipe).unwrap();
+    signal(&import, "-CONT");
+    while !store.is_valid(&reference).unwrap() {
+        assert!(import.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(1));
+    }
+    drop(pipe);
+    assert!(collection.wait().unwrap().success());
+    assert!(!store.is_valid(&reference).unwrap());
+
+    input.write_all(&objects[1].1).unwrap();
+    assert!(!import.wait().unwrap().success());
 }
