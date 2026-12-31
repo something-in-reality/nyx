@@ -324,14 +324,15 @@ impl NixEnv {
         if let Some(path) = &self.operation.set {
             let opened = self.options.open(&self.options.store)?;
             let mut path = store_path(path)?;
+            let mut wanted = DerivingPath::Constant(path.clone());
             if path.derivation_name().is_some() {
                 let derivation = opened.store.derivation(&path)?;
                 let output = derivation.output_paths()?.remove("out");
                 let output = output.with_context(|| format!("'{path}' has no output 'out'"))?;
-                let wanted = DerivingPath::Output { derivation: path, output: "out".to_owned() };
-                opened.builder.realise(&[wanted].into())?;
+                wanted = DerivingPath::Output { derivation: path, output: "out".to_owned() };
                 path = output;
             }
+            opened.builder.realise(&[wanted].into())?;
             return Ok(store::set_profile(&*opened.store, &profile, &path)?);
         }
         for generation in store::generations(&profile)? {

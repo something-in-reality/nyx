@@ -87,6 +87,7 @@ A flake reference such as `nixpkgs` stands for what `/etc/nix/registry.json` say
 - Flakes have no submodules, LFS or Mercurial.
 - There is no `nix profile`, `nix repl`, `nix search`, `nix-build`, `nix-shell` or `nix-instantiate`, and there are no channels.
 - `path-info --json` has no `registrationTime`, and `flake metadata` no fingerprint.
+- `nix-collect-garbage --delete-older-than` deletes generations in the directories of the user who calls it only. For root, it warns about each directory of another user, whose old generations the C++ Nix would delete.
 - `nix-store -r` says by its exit code which kind of failure there was (100, 101, 102 or 104), but only with a store that it opens itself. Through a daemon the exit code is 1, as with Nix.
 
 The documentation of `eval` and `flake` lists the smaller differences.
