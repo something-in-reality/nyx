@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::io;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::Arc;
 
 use store::{Encoding, Hash, StorePath};
 
@@ -36,6 +38,9 @@ pub enum Error {
         /// The system or the feature that it needs.
         requirement: String,
     },
+    /// The options do not allow any builds.
+    #[error("Cannot build '{0}'.\nReason: local builds are disabled, as max-jobs is 0.")]
+    Disabled(StorePath),
     /// The sandbox cannot be set up, or the program cannot be executed in it.
     #[error("cannot start the builder of {derivation}: {reason}")]
     Start {
@@ -49,12 +54,18 @@ pub enum Error {
     #[error("{0}")]
     Sandbox(String),
     /// The builder failed.
-    #[error("the builder of {derivation} failed with {status}")]
+    #[error(
+        "Cannot build '{derivation}'.\nReason: builder failed {}.{}",
+        describe(*status),
+        last_lines(derivation, end)
+    )]
     Builder {
         /// The derivation.
         derivation: StorePath,
         /// How the builder ended.
         status: ExitStatus,
+        /// The last lines of its output.
+        end: String,
     },
     /// The builder succeeded without creating this output.
     #[error("the builder did not create {0}")]
@@ -67,13 +78,30 @@ pub enum Error {
         /// What is wrong with it.
         reason: String,
     },
+    /// Derivations that this one needs were not built.
+    #[error(
+        "Cannot build '{derivation}'.\nReason: {count} {} failed.",
+        if *count == 1 { "dependency" } else { "dependencies" }
+    )]
+    Dependencies {
+        /// The derivation.
+        derivation: StorePath,
+        /// The number of them.
+        count: usize,
+    },
     /// A fixed output has other contents than its derivation says.
-    #[error("{output} has the hash {}, which is not that of its derivation", actual.encode(Encoding::Sri))]
+    #[error(
+        "hash mismatch in fixed-output derivation '{derivation}':\n  specified: {}\n     got:    {}",
+        expected.encode(Encoding::Sri),
+        actual.encode(Encoding::Sri)
+    )]
     HashMismatch {
-        /// The output.
-        output: StorePath,
+        /// The derivation.
+        derivation: StorePath,
+        /// The hash in the derivation.
+        expected: Box<Hash>,
         /// The hash of what the builder created.
-        actual: Hash,
+        actual: Box<Hash>,
     },
     /// An output refers to paths that its derivation does not allow.
     #[error("{output} may not refer to {}", list(paths))]
@@ -89,6 +117,9 @@ pub enum Error {
     /// A second build gave other contents.
     #[error("another build of {} gave other contents", list(.0))]
     NotReproducible(BTreeSet<StorePath>),
+    /// Several paths have not been built because of this error.
+    #[error(transparent)]
+    Shared(Arc<Error>),
     /// An operation on a file failed.
     #[error("{}: {source}", path.display())]
     Io {
@@ -97,6 +128,25 @@ pub enum Error {
         /// The cause.
         source: io::Error,
     },
+}
+
+fn describe(status: ExitStatus) -> String {
+    match (status.code(), status.signal()) {
+        (Some(code), _) => format!("with exit code {code}"),
+        (None, Some(signal)) => format!("due to signal {signal}"),
+        (None, None) => status.to_string(),
+    }
+}
+
+fn last_lines(derivation: &StorePath, lines: &str) -> String {
+    let lines: Vec<_> = lines.lines().map(|line| format!("\n> {line}")).collect();
+    match lines.len() {
+        0 => String::new(),
+        count => format!(
+            "\nLast {count} log lines:{}\nFor full logs, run:\n  nix log {derivation}",
+            lines.concat()
+        ),
+    }
 }
 
 fn list(paths: &BTreeSet<StorePath>) -> String {

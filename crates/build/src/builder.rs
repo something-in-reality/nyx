@@ -4,18 +4,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::SystemTime;
 use std::{fmt, thread};
 
 use rustix::process::geteuid;
 use store::{
     BinaryCache, Build, Derivation, DerivingPath, Event, LocalStore, Outputs, Store, StorePath,
+    Substitutes,
 };
 
 use crate::attributes::Attributes;
 use crate::environment::{Environment, resolve_placeholders};
 use crate::log::LogFile;
 use crate::outputs::{self, Output};
-use crate::sandbox::{Program, Sandbox};
+use crate::sandbox::{Program, Sandbox, Stop};
 use crate::users::User;
 use crate::{Error, Result, builtins};
 
@@ -26,8 +28,12 @@ pub struct Options {
     pub sandbox: PathBuf,
     /// The binary caches from which outputs are copied instead of building them.
     pub caches: Vec<BinaryCache>,
-    /// The number of builders that run at a time.
+    /// The number of builders that run at a time. With 0, what has to be built is an error.
     pub jobs: usize,
+    /// Whether builds that do not need a failed one go on. Otherwise, a failure ends all of them.
+    pub keep_going: bool,
+    /// The number of lines of the output of a failed builder that its error has.
+    pub log_lines: usize,
     /// The number of cores that a builder is told to use.
     pub cores: usize,
     /// The systems whose programs this machine can run, such as `x86_64-linux`.
@@ -63,6 +69,8 @@ impl Options {
             sandbox: sandbox.into(),
             caches: Vec::new(),
             jobs: 1,
+            keep_going: false,
+            log_lines: 25,
             cores: thread::available_parallelism().map_or(1, Into::into),
             systems: systems.iter().map(ToString::to_string).collect(),
             features: features.into_iter().map(ToOwned::to_owned).collect(),
@@ -81,11 +89,91 @@ pub struct Builder {
     log: store::Log,
 }
 
+/// What [`Builder::realise`] would do.
+#[derive(Clone, Debug, Default)]
+pub struct Plan {
+    /// The derivations to build.
+    pub builds: BTreeMap<StorePath, Derivation>,
+    /// The paths to copy from binary caches.
+    pub copies: Substitutes,
+}
+
+/// What [`Builder::realise_each`] has done for a path.
+#[derive(Clone, Debug)]
+pub enum Outcome {
+    /// The path was valid already.
+    Valid,
+    /// The path was copied from a binary cache.
+    Copied,
+    /// The derivation was built during this time.
+    Built(Range<SystemTime>),
+    /// Building the derivation failed, or that of one that it needs.
+    Failed(Arc<Error>),
+    /// The derivation was not built completely, because another build failed and
+    /// [`Options::keep_going`] is off.
+    Stopped,
+}
+
 /// The derivations that are to be built. Those that run are only in `unfinished`.
 struct Progress {
     waiting: BTreeSet<StorePath>,
     unfinished: BTreeSet<StorePath>,
-    failure: Option<Error>,
+    times: BTreeMap<StorePath, Range<SystemTime>>,
+    /// The derivations that failed, or need one that failed. Each comes after those that it needs.
+    failures: Vec<(StorePath, Arc<Error>)>,
+}
+
+impl Progress {
+    /// Adds the derivations to the failures that need one of them, once it is known for all that
+    /// they need whether it failed.
+    fn fail_dependents(&mut self, builds: &BTreeMap<StorePath, Derivation>) {
+        while !self.failures.is_empty() {
+            let failed: BTreeSet<_> = self.failures.iter().map(|(path, _)| path).collect();
+            let failed_inputs = |path: &StorePath| {
+                let inputs = builds[path].input_derivations.keys();
+                let (failed, others): (Vec<_>, Vec<_>) =
+                    inputs.partition(|input| failed.contains(input));
+                let is_known = !others.iter().any(|input| self.unfinished.contains(*input));
+                is_known.then_some(failed.len()).filter(|count| *count > 0)
+            };
+            let Some((path, count)) =
+                self.waiting.iter().find_map(|path| Some((path.clone(), failed_inputs(path)?)))
+            else {
+                return;
+            };
+            self.waiting.remove(&path);
+            self.fail(path, count);
+        }
+    }
+
+    /// Adds the first of the `requested` derivations that needs the one that has ended all builds,
+    /// unless that is requested itself.
+    fn fail_request(
+        &mut self,
+        builds: &BTreeMap<StorePath, Derivation>,
+        requested: &BTreeSet<StorePath>,
+    ) {
+        let Some((failed, _)) = self.failures.first() else { return };
+        let mut needing = BTreeSet::from([failed.clone()]);
+        let mut next = vec![failed.clone()];
+        while let Some(path) = next.pop() {
+            for (other, derivation) in builds {
+                if derivation.input_derivations.contains_key(&path) && needing.insert(other.clone())
+                {
+                    next.push(other.clone());
+                }
+            }
+        }
+        let request = needing.intersection(requested).min_by_key(|path| path.name()).cloned();
+        if let Some(request) = request.filter(|_| !requested.contains(failed)) {
+            self.fail(request, 1);
+        }
+    }
+
+    fn fail(&mut self, path: StorePath, count: usize) {
+        let error = Error::Dependencies { derivation: path.clone(), count };
+        self.failures.push((path, Arc::new(error)));
+    }
 }
 
 impl fmt::Debug for Builder {
@@ -103,23 +191,17 @@ impl Build for Builder {
     /// Outputs that no binary cache has are built after everything that they need. The paths stay
     /// valid until the store is closed.
     ///
-    /// Builders that run when an error occurs are completed, and the first error is returned.
+    /// The error of a derivation that the others need is reported as a message, and that of one of
+    /// `paths` is returned.
     fn realise(&self, paths: &BTreeSet<DerivingPath>) -> store::Result<()> {
-        let mut constants = Vec::new();
-        let mut outputs: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-        for path in paths {
-            match path {
-                DerivingPath::Constant(path) => constants.push(path.clone()),
-                DerivingPath::Output { derivation, output } => {
-                    outputs.entry(derivation.clone()).or_default().insert(output.clone());
-                }
-            }
-        }
-        let missing = self.store.substitute(&self.options.caches, constants, &self.log)?;
-        if let Some(path) = missing.into_iter().next() {
-            return Err(store::Error::NotValid(path));
-        }
-        self.build_outputs(&outputs).map_err(|error| match error {
+        let result = self.realise_each(paths).and_then(|outcomes| {
+            let failure = outcomes.into_values().find_map(|outcome| match outcome {
+                Outcome::Failed(error) => Some(error),
+                _ => None,
+            });
+            failure.map_or(Ok(()), |error| Err(Error::Shared(error)))
+        });
+        result.map_err(|error| match error {
             Error::Store(error) => error,
             error => store::Error::Other(Box::new(error)),
         })
@@ -131,6 +213,28 @@ impl Builder {
     #[must_use]
     pub const fn new(store: Arc<LocalStore>, options: Options, log: store::Log) -> Self {
         Self { store, options, log }
+    }
+
+    /// Copies those of `paths` that a binary cache has with their closures.
+    ///
+    /// # Errors
+    ///
+    /// As those of [`LocalStore::substitute`].
+    pub fn copy(&self, paths: &BTreeSet<StorePath>) -> store::Result<()> {
+        self.store.substitute(&self.options.caches, paths.iter().cloned(), &self.log).map(drop)
+    }
+
+    /// Those of `paths` that a binary cache has.
+    ///
+    /// # Errors
+    ///
+    /// If a cache does not answer.
+    pub fn substitutable(&self, paths: &BTreeSet<StorePath>) -> store::Result<BTreeSet<StorePath>> {
+        let mut found = BTreeSet::new();
+        for cache in &self.options.caches {
+            found.extend(cache.valid(paths)?);
+        }
+        Ok(found)
     }
 
     /// Builds the derivation at `path` again and compares the outputs with those in the store, which
@@ -152,7 +256,7 @@ impl Builder {
         }
         self.build_outputs(&derivation.input_derivations)?;
         let _locks = self.lock(&derivation)?;
-        self.run(path, &mut derivation, |mut outputs| {
+        self.run(path, &mut derivation, &Stop::default(), |mut outputs| {
             outputs.retain(|path, output| output.info.nar_hash != expected[path]);
             if outputs.is_empty() {
                 Ok(())
@@ -162,22 +266,107 @@ impl Builder {
         })
     }
 
-    /// Makes outputs valid: their names by the path of the derivation.
-    fn build_outputs(&self, wanted: &BTreeMap<StorePath, BTreeSet<String>>) -> Result<()> {
-        self.build_all(&self.plan(wanted)?)
+    /// Does what [`Build::realise`] does, and returns what has become of each path.
+    ///
+    /// # Errors
+    ///
+    /// If something other than a build fails, or a path is not available.
+    pub fn realise_each(
+        &self,
+        paths: &BTreeSet<DerivingPath>,
+    ) -> Result<BTreeMap<DerivingPath, Outcome>> {
+        let mut valid = BTreeSet::new();
+        for path in paths {
+            if self.is_valid(path)? {
+                valid.insert(path);
+            }
+        }
+        let requested = paths.iter().filter_map(|path| match path {
+            DerivingPath::Output { derivation, .. } => Some(derivation.clone()),
+            DerivingPath::Constant(_) => None,
+        });
+        let progress = self.build_all(&self.prepare(paths)?.builds, &requested.collect());
+        let outcome = |path: &DerivingPath| {
+            if valid.contains(path) {
+                return Outcome::Valid;
+            }
+            let DerivingPath::Output { derivation, .. } = path else { return Outcome::Copied };
+            if let Some(time) = progress.times.get(derivation) {
+                return Outcome::Built(time.clone());
+            }
+            let failure = progress.failures.iter().find(|(path, _)| path == derivation);
+            match failure {
+                Some((_, error)) => Outcome::Failed(error.clone()),
+                None if progress.unfinished.contains(derivation) => Outcome::Stopped,
+                None => Outcome::Copied,
+            }
+        };
+        Ok(paths.iter().map(|path| (path.clone(), outcome(path))).collect())
     }
 
-    /// Copies what the binary caches have, and returns the derivations to build.
-    fn plan(
-        &self,
-        wanted: &BTreeMap<StorePath, BTreeSet<String>>,
-    ) -> Result<BTreeMap<StorePath, Derivation>> {
+    fn is_valid(&self, path: &DerivingPath) -> Result<bool> {
+        Ok(match path {
+            DerivingPath::Constant(path) => self.store.is_valid(path)?,
+            DerivingPath::Output { derivation, output } => {
+                self.store.is_valid(derivation)? && {
+                    let names = [output.clone()].into();
+                    let contents = self.store.derivation(derivation)?;
+                    let paths = select_outputs(derivation, &contents, &names)?;
+                    self.store.valid(&paths.iter().cloned().collect())?.len() == paths.len()
+                }
+            }
+        })
+    }
+
+    /// Makes outputs valid: their names by the path of the derivation.
+    fn build_outputs(&self, wanted: &BTreeMap<StorePath, BTreeSet<String>>) -> Result<()> {
+        let output = |(derivation, names): (&StorePath, &BTreeSet<String>)| {
+            let derivation = derivation.clone();
+            let output = |output| DerivingPath::Output { derivation: derivation.clone(), output };
+            names.iter().cloned().map(output).collect::<Vec<_>>()
+        };
+        Ok(self.realise(&wanted.iter().flat_map(output).collect())?)
+    }
+
+    /// Copies what the binary caches have, and returns what is left to build.
+    fn prepare(&self, paths: &BTreeSet<DerivingPath>) -> Result<Plan> {
+        loop {
+            let plan = self.plan(paths)?;
+            if let Some(path) = plan.copies.missing.iter().next() {
+                return Err(store::Error::NotValid(path.clone()).into());
+            }
+            if plan.copies.copies().next().is_none() {
+                return Ok(plan);
+            }
+            self.store.copy(&self.options.caches, &plan.copies, &self.log)?;
+        }
+    }
+
+    /// What has to be built and copied to make `paths` valid. The `missing` paths of its
+    /// [`copies`](Plan::copies) are those of `paths` that are not available.
+    ///
+    /// The paths of the plan stay valid from then on, as after [`LocalStore::add_temp_root`].
+    ///
+    /// # Errors
+    ///
+    /// If a derivation is not valid, or a cache does not answer.
+    pub fn plan(&self, paths: &BTreeSet<DerivingPath>) -> Result<Plan> {
+        let mut constants = BTreeSet::new();
+        let mut next: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for path in paths {
+            match path {
+                DerivingPath::Constant(path) => _ = constants.insert(path.clone()),
+                DerivingPath::Output { derivation, output } => {
+                    next.entry(derivation.clone()).or_default().insert(output.clone());
+                }
+            }
+        }
         let mut builds = BTreeMap::new();
-        let mut next = wanted.clone();
+        let mut copyable = constants.clone();
         while !next.is_empty() {
             // The derivations with outputs that are not valid, each with these outputs.
             let mut incomplete = Vec::new();
-            let mut substitutable = Vec::new();
+            let mut substitutable = BTreeSet::new();
             for (path, names) in std::mem::take(&mut next) {
                 if builds.contains_key(&path) {
                     continue;
@@ -204,13 +393,15 @@ impl Builder {
                 drop(attributes);
                 incomplete.push((path, derivation, missing));
             }
-            self.store.substitute(&self.options.caches, substitutable, &self.log)?;
+            let found =
+                self.store.find_substitutes(&self.options.caches, &substitutable, &self.log)?;
             for (path, derivation, missing) in incomplete {
-                let mut is_complete = true;
-                for output in &missing {
-                    is_complete &= self.store.is_valid(output)?;
-                }
-                if !is_complete {
+                let is_complete = |output: &StorePath| {
+                    substitutable.contains(output) && !found.missing.contains(output)
+                };
+                if missing.iter().all(is_complete) {
+                    copyable.extend(missing);
+                } else {
                     for (input, names) in &derivation.input_derivations {
                         next.entry(input.clone()).or_default().extend(names.iter().cloned());
                     }
@@ -218,33 +409,66 @@ impl Builder {
                 }
             }
         }
-        Ok(builds)
+        let mut copies = self.store.find_substitutes(&self.options.caches, &copyable, &self.log)?;
+        copies.missing.retain(|path| constants.contains(path));
+        Ok(Plan { builds, copies })
     }
 
     /// Builds the derivations, each after its inputs, several at a time.
-    fn build_all(&self, builds: &BTreeMap<StorePath, Derivation>) -> Result<()> {
+    ///
+    /// The error of a derivation that others need is also reported as a message.
+    fn build_all(
+        &self,
+        builds: &BTreeMap<StorePath, Derivation>,
+        requested: &BTreeSet<StorePath>,
+    ) -> Progress {
         let all: BTreeSet<_> = builds.keys().cloned().collect();
-        let progress =
-            Mutex::new(Progress { waiting: all.clone(), unfinished: all, failure: None });
+        let progress = Mutex::new(Progress {
+            waiting: all.clone(),
+            unfinished: all,
+            times: BTreeMap::new(),
+            failures: Vec::new(),
+        });
         let changed = Condvar::new();
+        let stop = Stop::default();
         let work = || {
             let mut state = progress.lock().unwrap_or_else(PoisonError::into_inner);
-            while state.failure.is_none() && !state.waiting.is_empty() {
+            while !state.waiting.is_empty() && !stop.is_stopped() {
                 let is_ready = |path: &&StorePath| {
                     let inputs = &builds[*path].input_derivations;
                     inputs.keys().all(|input| !state.unfinished.contains(input))
                 };
-                let Some(path) = state.waiting.iter().find(is_ready).cloned() else {
+                // The order does not depend on hashes, as in Nix.
+                let ready = state.waiting.iter().filter(is_ready);
+                let Some(path) = ready.min_by_key(|path| path.name()).cloned() else {
                     state = changed.wait(state).unwrap_or_else(PoisonError::into_inner);
                     continue;
                 };
                 state.waiting.remove(&path);
                 drop(state);
-                let result = self.build(&path, builds[&path].clone());
+                let start = SystemTime::now();
+                let result = self.build(&path, builds[&path].clone(), &stop);
                 state = progress.lock().unwrap_or_else(PoisonError::into_inner);
                 match result {
-                    Ok(()) => _ = state.unfinished.remove(&path),
-                    Err(error) => _ = state.failure.get_or_insert(error),
+                    Ok(()) => {
+                        state.unfinished.remove(&path);
+                        state.times.insert(path, start..SystemTime::now());
+                    }
+                    // The end of the builder is not a failure of its own.
+                    Err(_) if stop.is_stopped() => {}
+                    Err(error) => {
+                        if !self.options.keep_going {
+                            stop.stop();
+                        }
+                        if builds.values().any(|other| other.input_derivations.contains_key(&path))
+                        {
+                            (self.log)(Event::Message(&format!("error: {error}")));
+                        }
+                        state.failures.push((path, Arc::new(error)));
+                    }
+                }
+                if self.options.keep_going {
+                    state.fail_dependents(builds);
                 }
                 changed.notify_all();
             }
@@ -254,12 +478,15 @@ impl Builder {
                 scope.spawn(work);
             }
         });
-        let progress = progress.into_inner().unwrap_or_else(PoisonError::into_inner);
-        progress.failure.map_or(Ok(()), Err)
+        let mut progress = progress.into_inner().unwrap_or_else(PoisonError::into_inner);
+        if !self.options.keep_going {
+            progress.fail_request(builds, requested);
+        }
+        progress
     }
 
     /// Makes the outputs of a derivation valid, whose inputs are valid.
-    fn build(&self, path: &StorePath, mut derivation: Derivation) -> Result<()> {
+    fn build(&self, path: &StorePath, mut derivation: Derivation, stop: &Stop) -> Result<()> {
         let mut is_complete = true;
         let _locks = self.lock(&derivation)?;
         for output in derivation.output_paths()?.values() {
@@ -270,8 +497,15 @@ impl Builder {
             // Another process has built it meanwhile.
             return Ok(());
         }
+        if self.options.jobs == 0 {
+            return Err(Error::Disabled(path.clone()));
+        }
+        self.store.make_space(format_args!("building {path}"))?;
         (self.log)(Event::Building(path));
-        self.run(path, &mut derivation, |outputs| outputs::register(&self.store, outputs))
+        let result = self
+            .run(path, &mut derivation, stop, |outputs| outputs::register(&self.store, outputs));
+        (self.log)(Event::Done(path));
+        result
     }
 
     /// Locks the outputs of a derivation, in the same order as every other process.
@@ -286,6 +520,7 @@ impl Builder {
         &self,
         path: &StorePath,
         derivation: &mut Derivation,
+        stop: &Stop,
         take: impl FnOnce(BTreeMap<StorePath, Output>) -> Result<()>,
     ) -> Result<()> {
         resolve_placeholders(derivation)?;
@@ -329,14 +564,14 @@ impl Builder {
             environment: environment.variables.into_iter().collect(),
         };
         let mut file = LogFile::create(&self.store, path)?;
-        let status = sandbox.run(&self.options.sandbox, program, |output| {
+        let status = sandbox.run(&self.options.sandbox, program, stop, |output| {
             (self.log)(Event::Output(path, output));
             file.write(output)
         });
-        file.finish()?;
+        let end = file.finish(self.options.log_lines)?;
         let status = status?;
         if !status.success() {
-            return Err(Error::Builder { derivation: path.clone(), status });
+            return Err(Error::Builder { derivation: path.clone(), status, end });
         }
         take(outputs::collect(&self.store, path, derivation, &attributes, &sandbox, &inputs)?)
     }

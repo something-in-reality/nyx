@@ -25,6 +25,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, ExitStatus};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use bstr::BString;
 use rustix::fs::{Mode, OFlags};
@@ -73,18 +74,61 @@ enum Answer {
     Failed(String),
 }
 
+/// Ends programs that run in sandboxes, and those that start later.
+#[derive(Debug, Default)]
+pub(crate) struct Stop(Mutex<Stopped>);
+
+#[derive(Debug, Default)]
+struct Stopped {
+    is_stopped: bool,
+    /// The sockets of the supervisors that run.
+    sockets: Vec<Weak<UnixStream>>,
+}
+
+impl Stop {
+    fn state(&self) -> MutexGuard<'_, Stopped> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn stop(&self) {
+        let mut state = self.state();
+        state.is_stopped = true;
+        for socket in state.sockets.drain(..).filter_map(|socket| socket.upgrade()) {
+            // The supervisor may have ended.
+            let _ = socket.shutdown(Shutdown::Write);
+        }
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.state().is_stopped
+    }
+
+    fn add(&self, socket: &Arc<UnixStream>) {
+        let mut state = self.state();
+        if state.is_stopped {
+            let _ = socket.shutdown(Shutdown::Write);
+        }
+        state.sockets.retain(|socket| socket.strong_count() > 0);
+        state.sockets.push(Arc::downgrade(socket));
+    }
+}
+
 impl Sandbox {
-    /// Runs `program` until its output ends, which goes to `log`.
+    /// Runs `program` until its output ends, which goes to `log`, or until `stop` ends it.
     ///
     /// All processes in the sandbox have ended when this returns, also if it fails.
     pub(crate) fn run(
         &self,
         helper: &Path,
         program: Program,
+        stop: &Stop,
         mut log: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<ExitStatus> {
         let (mut output, terminal) = open_terminal(self.user())?;
-        let (mut socket, theirs) = UnixStream::pair().at("socket")?;
+        let (socket, theirs) = UnixStream::pair().at("socket")?;
+        let socket = Arc::new(socket);
+        stop.add(&socket);
+        let mut socket = &*socket;
         let mut command = Command::new(helper);
         command
             .env_clear()

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use build::Error;
+use build::{Error, Options, Outcome};
 use common::{RESULT, Root, add_derivation, build_command, options, outputs_of, silent_builder};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
@@ -262,7 +262,7 @@ fn store_that_cannot_be_written() {
     let copied = add_script(&store, &script, BTreeSet::new());
     let copied = fix_output(&store, &copied, "x\n");
     let read_only = "mount --bind $1/nix/store $1/nix/store; mount -o remount,bind,ro $1/nix/store";
-    let full = "mkdir $1/new; mount -t tmpfs -o size=4m none $1/new; cp -a $1/nix/. $1/new; \
+    let full = "mkdir $1/new; mount -t tmpfs -o size=12m none $1/new; cp -a $1/nix/. $1/new; \
                 mount --move $1/new $1/nix";
     let output = build_after(read_only, root.path(), slice::from_ref(&small));
     println!("{output}");
@@ -292,4 +292,34 @@ fn second_build() {
     let Error::NotReproducible(paths) = error else { panic!("{error}") };
     assert_eq!(Vec::from_iter(paths), outputs(&store, &different));
     check(root.path());
+}
+
+/// What needs a failed build fails, and other builds end or go on.
+#[test]
+#[ignore = "runs builders"]
+fn failures() {
+    for keep_going in [false, true] {
+        let root = Root::new();
+        let store = Arc::new(LocalStore::open(root.path()).unwrap());
+        let slow = if keep_going { "echo > $out" } else { "read -t 60 x <&2; echo > $out" };
+        let slow = add_script(&store, slow, BTreeSet::new());
+        let failing = add_script(&store, "read -t 1 x <&2; echo reason; exit 3", BTreeSet::new());
+        let needing = add_script(&store, "echo > $out", [failing.clone(), slow.clone()].into());
+        let options = Options { jobs: 2, keep_going, ..options() };
+        let builder = silent_builder(&store, options);
+        let paths = [&slow, &needing].map(|path| outputs_of(&store, path).pop_first().unwrap());
+        let start = Instant::now();
+        let outcomes = builder.realise_each(&paths.iter().cloned().collect()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(30));
+        let [slow, needing] = paths.map(|path| outcomes[&path].clone());
+        println!("{slow:?}, {needing:?}");
+        assert_eq!(matches!(slow, Outcome::Built(_)), keep_going);
+        assert_eq!(matches!(slow, Outcome::Stopped), !keep_going);
+        let Outcome::Failed(error) = needing else { panic!("{needing:?}") };
+        assert!(matches!(&*error, Error::Dependencies { count: 1, .. }), "{error}");
+
+        let error = builder.realise(&outputs_of(&store, &failing)).unwrap_err().to_string();
+        assert!(error.contains("exit code 3") && error.contains("> reason"), "{error}");
+        check(root.path());
+    }
 }

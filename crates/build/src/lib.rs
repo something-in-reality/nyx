@@ -2,7 +2,8 @@
 //!
 //! A [`Builder`] implements [`Build`](store::Build) for a [`LocalStore`](store::LocalStore): it
 //! copies what a binary cache has, and builds the rest. A builder runs in a sandbox that has only
-//! its inputs, as the manual of Nix specifies.
+//! its inputs, as the manual of Nix specifies. If one fails, the others end, unless
+//! [`Options::keep_going`] is set.
 //!
 //! The sandbox is set up by the program `nyx-sandbox` of this crate, which is installed beside the
 //! program that builds; [`Options::sandbox`] names it.
@@ -18,6 +19,6 @@ mod references;
 mod sandbox;
 mod users;
 
-pub use builder::{Builder, Options};
+pub use builder::{Builder, Options, Outcome, Plan};
 pub use error::{Error, Result};
 pub use sandbox::sandbox_main;

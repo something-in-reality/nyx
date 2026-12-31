@@ -57,7 +57,7 @@ pub(crate) fn collect(
         let nar_size = hasher.written();
         let nar_hash = hasher.finish();
         if let Some(address) = &address {
-            check_address(output, &files, address, nar_hash)?;
+            check_address(path, output, &files, address, nar_hash)?;
         }
         let references =
             if checks.discards_references { BTreeSet::new() } else { scanner.finish() };
@@ -150,6 +150,7 @@ fn copy_files(files: &Path, copy: &Path) -> Result<()> {
 
 /// Checks that a fixed output has the contents that its derivation says.
 fn check_address(
+    derivation: &StorePath,
     output: &StorePath,
     files: &Path,
     address: &ContentAddress,
@@ -174,7 +175,11 @@ fn check_address(
     if actual == address.hash {
         Ok(())
     } else {
-        Err(Error::HashMismatch { output: output.clone(), actual })
+        Err(Error::HashMismatch {
+            derivation: derivation.clone(),
+            expected: address.hash.into(),
+            actual: actual.into(),
+        })
     }
 }
 

@@ -11,10 +11,14 @@ use store::{LocalStore, StorePath};
 use crate::Result;
 use crate::error::IoContext as _;
 
+/// The number of bytes of the output that are kept in memory.
+const END: usize = 1 << 16;
+
 /// The file with the output of a builder, where Nix keeps it.
 pub(crate) struct LogFile {
     path: PathBuf,
     file: BzEncoder<File>,
+    end: Vec<u8>,
 }
 
 impl LogFile {
@@ -27,14 +31,22 @@ impl LogFile {
         fs::create_dir_all(&directory).at(&directory)?;
         let path = directory.join(format!("{name}.bz2"));
         let file = BzEncoder::new(File::create(&path).at(&path)?, Compression::best());
-        Ok(Self { path, file })
+        Ok(Self { path, file, end: Vec::new() })
     }
 
     pub(crate) fn write(&mut self, output: &[u8]) -> Result<()> {
+        self.end.extend(output);
+        if self.end.len() > 2 * END {
+            self.end.drain(..self.end.len() - END);
+        }
         self.file.write_all(output).at(&self.path)
     }
 
-    pub(crate) fn finish(mut self) -> Result<()> {
-        self.file.try_finish().at(&self.path)
+    /// Completes the file, and returns the last `count` lines, as far as they are kept.
+    pub(crate) fn finish(mut self, count: usize) -> Result<String> {
+        self.file.try_finish().at(&self.path)?;
+        let end = String::from_utf8_lossy(&self.end);
+        let lines: Vec<_> = end.lines().collect();
+        Ok(lines[lines.len().saturating_sub(count)..].join("\n"))
     }
 }

@@ -97,11 +97,20 @@ impl<'a> Attributes<'a> {
         if let Some(attributes) = self.structured() {
             let Some(graphs) = attributes.get(NAME) else { return Ok(Vec::new()) };
             let graphs = graphs.as_object().ok_or_else(|| self.error(NAME, "an attribute set"))?;
-            let graph = |name: &String| {
-                let paths = self.strings(graphs, name)?.unwrap_or_default();
-                Ok((name.clone(), paths.iter().map(path).collect::<Result<_, _>>()?))
+            let graph = |(name, value): (&String, &Value)| {
+                // The lists may be nested.
+                let mut values = vec![value];
+                let mut paths = Vec::new();
+                while let Some(value) = values.pop() {
+                    match value {
+                        Value::Array(list) => values.extend(list),
+                        Value::String(text) => paths.push(path(text)?),
+                        _ => return Err(self.error(NAME, "about store paths")),
+                    }
+                }
+                Ok((name.clone(), paths))
             };
-            return graphs.keys().map(graph).collect();
+            return graphs.iter().map(graph).collect();
         }
         let list = self.list(NAME)?.unwrap_or_default();
         let (pairs, rest) = list.as_chunks::<2>();
