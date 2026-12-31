@@ -17,8 +17,16 @@ fail() {
   exit 1
 }
 
+# The programs of macOS, also if the caller has others of the same names.
+nix=$(command -v nix || true)
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Another user may not be able to enter the directory of the caller.
+cd /
 [ "$(uname)" = Darwin ] || fail "this is not a Mac"
 [ "$(id -u)" = 0 ] || fail "this needs root"
+for program in nyx nyx-sandbox; do
+  grep -qF "$PREFIX/store" "$NYX/bin/$program" || fail "$program was built for another store than that in $PREFIX"
+done
 [ ! -e "$PREFIX" ] || fail "$PREFIX exists"
 ! launchctl print "system/$label" > /dev/null 2>&1 || fail "the job $label exists"
 [ -z "$(dscl . -search /Groups PrimaryGroupID $id)" ] || fail "the group $id exists"
@@ -30,43 +38,53 @@ done
 
 work=$(mktemp -d /private/tmp/nyx-test.XXXXXX)
 chmod 755 "$work"
-# What is made here, in order, for `clean`.
-made=()
+# What the tests make, in order. They write it down before they make it.
+: > "$work/made"
 
+made() { echo "$1" >> "$work/made"; }
+
+# Removes what is there of it.
 clean() {
-  local status=$? i
-  set +e
-  [ $status = 0 ] || tail -n 30 "$work/daemon.log" 2> /dev/null
-  for ((i = ${#made[@]} - 1; i >= 0; i--)); do
-    case ${made[i]} in
-      job) launchctl bootout "system/$label" ;;
+  local i things
+  mapfile -t things < "$work/made"
+  for ((i = ${#things[@]} - 1; i >= 0; i--)); do
+    local thing=${things[i]}
+    case $thing in
+      job)
+        ! launchctl print "system/$label" > /dev/null 2>&1 || launchctl bootout "system/$label"
+        # The processes for clients go on without the job.
+        pkill -KILL -f "$NYX/bin/"
+        ;;
       user:*)
-        pkill -KILL -u "${made[i]#user:}"
-        dscl . -delete "/Users/${made[i]#user:}"
+        pkill -KILL -u "${thing#user:}"
+        dscl . -delete "/Users/${thing#user:}"
         ;;
       group) dscl . -delete "/Groups/$group" ;;
       image) hdiutil detach -quiet -force "$PREFIX" ;;
-      directory) rmdir "$PREFIX" ;;
-    esac || echo "cannot remove ${made[i]}" >&2
+      directory) rmdir "$PREFIX" || echo "cannot remove $PREFIX" >&2 ;;
+    esac
   done
-  rm -r "$work"
-  [ $status = 0 ] && echo "all tests have passed" || echo "a test has failed: status $status" >&2
-  exit $status
 }
-trap clean EXIT
+
+# The tests are a process of their own, so that this one cleans up however they end. It does nothing for a signal but
+# go on, and they get those for the whole group.
+set +e
+trap : HUP INT TERM PIPE
+(
+set -e
 
 echo "== setting up $PREFIX"
+made directory
 mkdir "$PREFIX"
-made+=(directory)
 hdiutil create -quiet -size 300m -fs APFS -volname "$name" "$work/image.dmg"
+made image
 hdiutil attach -quiet -nobrowse -owners on -mountpoint "$PREFIX" "$work/image.dmg"
-made+=(image)
+made group
 dscl . -create "/Groups/$group" PrimaryGroupID $id
-made+=(group)
 for i in "${!users[@]}"; do
   user=${users[i]}
+  made "user:$user"
   dscl . -create "/Users/$user"
-  made+=("user:$user")
   dscl . -create "/Users/$user" UniqueID $((id + i + 1))
   dscl . -create "/Users/$user" PrimaryGroupID $id
   dscl . -create "/Users/$user" UserShell /usr/bin/false
@@ -138,8 +156,8 @@ rec {
 EOF
 chmod 644 "$work/tests.nix"
 
+made job
 launchctl bootstrap system "$work/job.plist"
-made+=(job)
 for _ in $(seq 100); do [ ! -S "$socket" ] || break; sleep 0.1; done
 [ -S "$socket" ] || fail "the daemon does not listen"
 
@@ -155,6 +173,7 @@ wait_for() {
   for _ in $(seq 100); do ! "$@" > /dev/null 2>&1 || return 0; sleep 0.1; done
   fail "$text"
 }
+# shellcheck disable=SC2329 # `wait_for` calls it.
 no_builders() { ! builders; }
 
 echo "== a build runs as a user of the group, and its output belongs to root"
@@ -210,9 +229,21 @@ as_root store gc > "$work/gc.log" 2>&1 || fail "$(cat "$work/gc.log")"
 [ ! -e "$PREFIX/store/00000000000000000000000000000000-left" ] || fail "a leftover stays"
 [ "$(find "$PREFIX/store" -maxdepth 1 -name '*-directory' | wc -l)" -eq 0 ] || fail "a path without a root stays"
 
-if nix=$(command -v nix); then
+if [ "$nix" ]; then
   echo "== the client of the C++ Nix"
   store="unix://$socket?store=$PREFIX/store&state=$PREFIX/var/nix&log=$PREFIX/var/log/nix&real=$PREFIX/store"
   sudo -u nobody env HOME="$work/home" "$nix" --extra-experimental-features nix-command --store "$store" \
     path-info -r "$path" | grep -qxF "$input" || fail "it does not see the paths"
 fi
+)
+status=$?
+# Nor does it end if the terminal is gone.
+trap '' HUP INT TERM PIPE
+[ $status = 0 ] || tail -n 30 "$work/daemon.log" 2> /dev/null
+clean
+rm -r "$work"
+if [ $status != 0 ]; then
+  echo "the tests have not passed" >&2
+  exit 1
+fi
+echo "all tests have passed"
