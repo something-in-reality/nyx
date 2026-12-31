@@ -310,18 +310,19 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    /// A file of `cache.nixos.org`.
+    /// A file of `cache.nixos.org`. Its references are of an older nixpkgs: the sources of this crate can be a fixed output,
+    /// which must not contain a path of its builder.
     const EXAMPLE: &str = "\
-StorePath: /nix/store/00rlnxw4a0lg4g5vqw6gxf79y8ff5amd-mtools-4.0.50
-URL: nar/1jwm7fcaj1gqav5ri96ryxqr74zx1kmsbyia8ilb2hqfyj26j132.nar.zst
+StorePath: /nix/store/da37vd9ri4pfc4kgfy0wi3p973lyrp1c-mtools-4.0.49
+URL: nar/0yybdigmnl7xkshn87s2c50v221sjsm7cjc5f35nwhiw1lbs6knm.nar.zst
 Compression: zstd
-FileHash: sha256:027y6iwrcz8nc2v99w1g47yyp0gk5mmh471nqzrpb1vz5zjahyxn
-FileSize: 107838
-NarHash: sha256:1jwm7fcaj1gqav5ri96ryxqr74zx1kmsbyia8ilb2hqfyj26j132
+FileHash: sha256:0x6j022gbx0qgka8nnzkv1k51j5fip75i37bsphq5591yv41cnxg
+FileSize: 127513
+NarHash: sha256:0yybdigmnl7xkshn87s2c50v221sjsm7cjc5f35nwhiw1lbs6knm
 NarSize: 393384
-References: 00rlnxw4a0lg4g5vqw6gxf79y8ff5amd-mtools-4.0.50 kv7zvami754wva4ddszyy5p5dnzxa9jd-glibc-2.44-57 sk3qm046hqqliagrn2kc5zyikrjg2fnm-bash-5.3p20
-Deriver: a2kgaxgmn399gadmmhyjvhfpwi9wx80v-mtools-4.0.50.drv
-Sig: cache.nixos.org-1:oJrIzoubSNB0hSIJLxx1PIXYMpoN+/fGi7CLoGKS/0NBLfl10WvORyM6WOjAnsBZ2rk6e0kQ5Mh4f5d/SzC+BQ==
+References: czx7cscpnqqmc9nwmbpnv2zcvck64mmf-bash-5.3p20 da37vd9ri4pfc4kgfy0wi3p973lyrp1c-mtools-4.0.49 nhphqkv18x8fpf3flz0bsm1h554pawn7-glibc-2.44-57
+Deriver: ijsgqgv238a4yn10nif0h50l1cwjhisx-mtools-4.0.49.drv
+Sig: cache.nixos.org-1:AOj86bfsDE9GSS2N9s4nteVZxpg6/SJBDs4esGIlTaLZceQCg/dr/s7b1zrjh+POggoFBNgnLUbc9PTqv7ZGBQ==
 ";
     const KEY: &str = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=";
 
