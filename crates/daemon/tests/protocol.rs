@@ -22,7 +22,7 @@ use daemon::{Server, Settings};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
-use store::LocalStore;
+use store::{LocalStore, Manage as _};
 
 /// The memory of this process. An allocation beyond the limit ends it.
 #[global_allocator]

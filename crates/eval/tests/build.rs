@@ -9,8 +9,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 use store::{
-    Algorithm, Build, DerivingPath, Error, Hash, LocalStore, PathInfo, Result, Signatures, Store,
-    nar,
+    Algorithm, Build, DerivingPath, Error, Hash, LocalStore, Missing, PathInfo, Result, Signatures,
+    Store, nar,
 };
 
 /// A builder whose outputs are files with the expression `[ (import <output of the first input>) ]`, or `1`.
@@ -23,6 +23,10 @@ struct FakeBuilder {
 impl Build for FakeBuilder {
     fn store(&self) -> &dyn Store {
         &*self.store
+    }
+
+    fn missing(&self, _paths: &BTreeSet<DerivingPath>) -> Result<Missing> {
+        Ok(Missing::default())
     }
 
     fn realise(&self, paths: &BTreeSet<DerivingPath>) -> Result<()> {

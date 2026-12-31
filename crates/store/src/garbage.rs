@@ -15,13 +15,15 @@ use rustix::fs::{FallocateFlags, fallocate, statvfs};
 use crate::database::Relation;
 use crate::error::IoContext as _;
 use crate::roots::{self, Requests};
-use crate::{Error, Event, LocalStore, Log, Result, STORE_DIR, Store as _, StorePath, lock, tree};
+use crate::{
+    Error, Event, LocalStore, Log, Manage, Result, STORE_DIR, Store as _, StorePath, lock, tree,
+};
 
 /// A file that only takes space, as in Nix, and its size.
 const RESERVED: &str = "db/reserved";
 const RESERVED_SIZE: u64 = 8 << 20;
 
-/// What [`LocalStore::collect_garbage`] keeps apart from the closure of the roots.
+/// What [`Manage::collect_garbage`] keeps apart from the closure of the roots.
 #[derive(Clone, Copy, Debug)]
 pub struct GarbageOptions {
     /// Keep the derivation that a kept path was built from.
@@ -60,7 +62,7 @@ impl fmt::Debug for FreeSpace {
     }
 }
 
-/// What [`LocalStore::collect_garbage`] removed.
+/// What [`Manage::collect_garbage`] removed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Garbage {
     /// The paths, in the order of their removal.
@@ -71,7 +73,7 @@ pub struct Garbage {
     pub failures: Vec<String>,
 }
 
-/// What [`LocalStore::collect_garbage`] would remove.
+/// What [`Manage::collect_garbage`] would remove.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Dead {
     /// The files in the store directory.
@@ -93,7 +95,7 @@ impl Garbage {
 /// The hash parts of the paths to keep.
 ///
 /// A file in the store directory belongs to the path with the same hash part, such as its lock.
-struct Live<'a> {
+pub(crate) struct Live<'a> {
     store: &'a LocalStore,
     options: GarbageOptions,
     hash_parts: HashSet<String>,
@@ -118,7 +120,7 @@ impl Live<'_> {
         Ok(())
     }
 
-    fn contains(&self, path: &StorePath) -> bool {
+    pub(crate) fn contains(&self, path: &StorePath) -> bool {
         self.hash_parts.contains(path.hash_part())
     }
 
@@ -152,13 +154,8 @@ fn with_unit(bytes: u64) -> String {
 }
 
 impl LocalStore {
-    /// What [`LocalStore::collect_garbage`] would remove from the store directory: the valid paths
-    /// that no root needs, and the files that belong to no valid path.
-    ///
-    /// # Errors
-    ///
-    /// If the roots, the store directory or the database cannot be read.
-    pub fn dead_paths(&self, options: GarbageOptions) -> Result<Dead> {
+    /// What [`Manage::collect_garbage`] would remove from the store directory.
+    pub(crate) fn dead(&self, options: GarbageOptions) -> Result<Dead> {
         let mut failures = Vec::new();
         let live = self.live(options, |_| true, &mut failures)?;
         let mut names: BTreeSet<OsString> = BTreeSet::new();
@@ -179,7 +176,7 @@ impl LocalStore {
     }
 
     /// What the roots need of which `is_counted` accepts the file.
-    fn live(
+    pub(crate) fn live(
         &self,
         options: GarbageOptions,
         is_counted: impl Fn(&Path) -> bool,
@@ -194,31 +191,8 @@ impl LocalStore {
         Ok(live)
     }
 
-    /// Removes the paths that no root needs, and the files that belong to no valid path.
-    ///
-    /// Other processes may use the store meanwhile. A path stays once a process has registered it
-    /// with [`LocalStore::add_temp_root`].
-    ///
-    /// Nix 2.35 records a path that it registers during a collection only after the collection has
-    /// confirmed it. If that collection ends and another one starts in between, the other one,
-    /// whether it is of this crate or of Nix, may remove the path.
-    ///
-    /// # Errors
-    ///
-    /// If the roots cannot be read, or removing a path fails. The paths that remain are valid.
-    pub fn collect_garbage(&self, options: GarbageOptions) -> Result<Garbage> {
-        self.collect(&self.lock_collections()?, options)
-    }
-
-    /// Removes `paths`, whether or not they are valid, and the unused files in `.links`.
-    ///
-    /// What this store itself has registered with [`LocalStore::add_temp_root`] is not kept.
-    ///
-    /// # Errors
-    ///
-    /// If a path is a root, or a path that is not one of `paths` refers to it, which is
-    /// [`Error::InUse`]. The paths that were removed before are gone.
-    pub fn delete(&self, paths: &BTreeSet<StorePath>) -> Result<Garbage> {
+    /// See [`Manage::delete`].
+    pub(crate) fn delete_unused(&self, paths: &BTreeSet<StorePath>) -> Result<Garbage> {
         // A thread that adds a root meanwhile waits for the collection with this in use.
         let own = self.temp_roots_file();
         let _lock = self.lock_collections()?;
@@ -318,9 +292,9 @@ impl LocalStore {
         Ok(status.f_bavail * status.f_frsize)
     }
 
-    /// Waits until no other process collects garbage, and keeps others from it. Frees the space
-    /// that a collection needs on a full disk.
-    fn lock_collections(&self) -> Result<File> {
+    /// Waits until no other process collects garbage, and keeps others from it. Frees the space that
+    /// a collection needs on a full disk.
+    pub(crate) fn lock_collections(&self) -> Result<File> {
         let path = self.state_dir().join("gc.lock");
         let lock = lock::open(&path)?;
         lock.lock().at(&path)?;
@@ -344,7 +318,7 @@ impl LocalStore {
         }
     }
 
-    fn collect(&self, _lock: &File, options: GarbageOptions) -> Result<Garbage> {
+    pub(crate) fn collect(&self, _lock: &File, options: GarbageOptions) -> Result<Garbage> {
         let state = self.state_dir();
         let mut requests = Requests::listen(state)?;
         roots::remove_stale(state)?;

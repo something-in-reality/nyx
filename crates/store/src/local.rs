@@ -15,9 +15,9 @@ use crate::lock::{self, LockFile};
 use crate::roots::{self, TempRoots};
 use crate::tree::{self, Temporary};
 use crate::{
-    Algorithm, ContentAddress, Derivation, Error, Hash, Hasher, Method, Outputs, PathInfo,
-    PublicKey, Result, STORE_DIR, Signature, Signatures, Store, StorePath, WriteArchive, nar,
-    with_archives,
+    Algorithm, ContentAddress, Dead, Derivation, Error, Garbage, GarbageOptions, Hash, Hasher,
+    Manage, Method, Outputs, PathInfo, PublicKey, Result, STORE_DIR, Signature, Signatures, Store,
+    StorePath, WriteArchive, nar, with_archives,
 };
 
 /// The version of the database that Nix 2.35 writes.
@@ -168,24 +168,6 @@ impl LocalStore {
         Ok(time.map(|time| SystemTime::UNIX_EPOCH + Duration::from_secs(time)))
     }
 
-    /// The valid paths that refer to `path`, which may include the path itself.
-    ///
-    /// # Errors
-    ///
-    /// If the database cannot be read.
-    pub fn referrers(&self, path: &StorePath) -> Result<BTreeSet<StorePath>> {
-        Ok(self.database().related(path, Relation::Referrer)?.into_iter().collect())
-    }
-
-    /// The valid derivations with the output `path`.
-    ///
-    /// # Errors
-    ///
-    /// If the database cannot be read.
-    pub fn derivers(&self, path: &StorePath) -> Result<BTreeSet<StorePath>> {
-        Ok(self.database().related(path, Relation::Derivation)?.into_iter().collect())
-    }
-
     /// Adds `signatures` to those of a valid path, whether or not a key of the store made them.
     ///
     /// # Errors
@@ -202,15 +184,6 @@ impl LocalStore {
     /// If writing fails.
     pub fn add_indirect_root(&self, link: &Path) -> Result<()> {
         roots::add_indirect(&self.state, link)
-    }
-
-    /// All valid paths.
-    ///
-    /// # Errors
-    ///
-    /// If the database cannot be read.
-    pub fn paths(&self) -> Result<BTreeSet<StorePath>> {
-        self.database().valid_paths()
     }
 
     /// Waits until no other process or thread creates the files of `path`, and keeps others from it
@@ -400,17 +373,38 @@ impl LocalStore {
     pub(crate) fn temp_roots_file(&self) -> Option<PathBuf> {
         lock(&self.temp_roots).as_ref().map(|roots| roots.path().to_owned())
     }
+}
 
-    /// The valid paths that something outside the store uses, each with a file that shows it.
-    ///
-    /// # Errors
-    ///
-    /// If the links, the files of the processes or the database cannot be read.
-    pub fn roots(&self) -> Result<BTreeSet<(StorePath, PathBuf)>> {
+impl Manage for LocalStore {
+    fn paths(&self) -> Result<BTreeSet<StorePath>> {
+        self.database().valid_paths()
+    }
+
+    fn referrers(&self, path: &StorePath) -> Result<BTreeSet<StorePath>> {
+        Ok(self.database().related(path, Relation::Referrer)?.into_iter().collect())
+    }
+
+    fn derivers(&self, path: &StorePath) -> Result<BTreeSet<StorePath>> {
+        Ok(self.database().related(path, Relation::Derivation)?.into_iter().collect())
+    }
+
+    fn roots(&self) -> Result<BTreeSet<(StorePath, PathBuf)>> {
         let mut roots = roots::find(&self.state, &mut Vec::new())?;
         let valid = self.paths()?;
         roots.retain(|(path, _)| valid.contains(path));
         Ok(roots)
+    }
+
+    fn dead_paths(&self, options: GarbageOptions) -> Result<Dead> {
+        self.dead(options)
+    }
+
+    fn collect_garbage(&self, options: GarbageOptions) -> Result<Garbage> {
+        self.collect(&self.lock_collections()?, options)
+    }
+
+    fn delete(&self, paths: &BTreeSet<StorePath>) -> Result<Garbage> {
+        self.delete_unused(paths)
     }
 }
 

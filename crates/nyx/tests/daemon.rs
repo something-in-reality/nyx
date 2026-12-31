@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use rusqlite::{Connection, OpenFlags, types::Value};
-use store::{LocalStore, Store as _, nar};
+use store::{LocalStore, Manage as _, Store as _, nar};
 use tempfile::TempDir;
 
 /// The derivations of these tests. `leaf` is long enough to be killed, and nothing is random.

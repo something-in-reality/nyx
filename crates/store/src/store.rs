@@ -1,6 +1,6 @@
 //! What a store does, wherever it is.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{self, PipeReader, Write};
 use std::panic::resume_unwind;
 use std::path::Path;
@@ -82,7 +82,20 @@ pub trait Store: fmt::Debug + Send + Sync {
     ///
     /// If one of the paths is not valid, or the store cannot be read.
     fn closure(&self, paths: &BTreeSet<StorePath>) -> Result<Vec<PathInfo>> {
-        sorted(paths, |path| self.info(path), |_| true)
+        let infos = sorted(paths, |path| self.info(path), |_| true)?;
+        // The order does not depend on which of the paths are `paths`, as in Nix.
+        let infos: BTreeMap<_, _> =
+            infos.into_iter().map(|info| (info.path.clone(), info)).collect();
+        sorted(&infos.keys().cloned().collect(), |path| Ok(infos.get(path).cloned()), |_| true)
+    }
+
+    /// The paths, each after those of them that it refers to.
+    ///
+    /// # Errors
+    ///
+    /// If one of the paths is not valid, or the store cannot be read.
+    fn sort(&self, paths: &BTreeSet<StorePath>) -> Result<Vec<PathInfo>> {
+        sorted(paths, |path| self.info(path), |path| paths.contains(path))
     }
 
     /// The derivation at `path`.
@@ -191,8 +204,13 @@ pub(crate) fn sorted(
         match step {
             Step::Enter(path) if seen.insert(path.clone()) => {
                 let info = info(&path)?.ok_or(Error::NotValid(path))?;
-                let references: Vec<_> =
-                    info.references.iter().filter(|path| is_included(path)).cloned().collect();
+                let references: Vec<_> = info
+                    .references
+                    .iter()
+                    .rev()
+                    .filter(|path| is_included(path))
+                    .cloned()
+                    .collect();
                 steps.push(Step::Leave(Box::new(info)));
                 steps.extend(references.into_iter().map(Step::Enter));
             }
@@ -290,6 +308,28 @@ pub trait Build: fmt::Debug + Send + Sync {
     /// If a derivation is not valid, a builder fails, a path is not available, or an operation on
     /// the store fails.
     fn realise(&self, paths: &BTreeSet<DerivingPath>) -> Result<()>;
+
+    /// What [`Build::realise`] would build and copy.
+    ///
+    /// # Errors
+    ///
+    /// If a derivation is not valid, or an operation on the store fails.
+    fn missing(&self, paths: &BTreeSet<DerivingPath>) -> Result<Missing>;
+}
+
+/// What has to be built and copied to make paths valid.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Missing {
+    /// The derivations to build.
+    pub builds: BTreeSet<StorePath>,
+    /// The paths to copy.
+    pub copies: BTreeSet<StorePath>,
+    /// The paths that are not available.
+    pub unknown: BTreeSet<StorePath>,
+    /// The number of bytes to download.
+    pub download_size: u64,
+    /// The size of the archives of the paths to copy.
+    pub nar_size: u64,
 }
 
 /// A store path, or an output of a derivation that may not be built yet.

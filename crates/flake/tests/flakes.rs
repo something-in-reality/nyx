@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex},
 };
-use store::{Build, DerivingPath, LocalStore, Signatures, Store};
+use store::{Build, DerivingPath, LocalStore, Missing, Signatures, Store};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -166,6 +166,10 @@ impl Build for Cache {
         };
         let paths = paths.iter().map(path).collect();
         store::copy(&*self.from, &*self.to, &paths, Signatures::Ignored, &|_| {})
+    }
+
+    fn missing(&self, _: &BTreeSet<DerivingPath>) -> store::Result<Missing> {
+        unreachable!("nobody asks what is missing")
     }
 }
 

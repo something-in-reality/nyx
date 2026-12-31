@@ -15,10 +15,11 @@ mod server;
 mod settings;
 
 #[cfg(feature = "server")]
-pub use server::Server;
+pub use server::{Server, open_store};
 pub use settings::{Settings, SettingsError};
 
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::Write;
 use std::os::fd::OwnedFd;
@@ -34,15 +35,15 @@ use std::thread;
 use anstream::adapter::strip_str;
 use futures_util::{StreamExt as _, stream};
 use harmonia_protocol::daemon::wire::SizedStream;
-use harmonia_protocol::daemon::wire::types2::BuildMode;
-use harmonia_protocol::daemon::{AddToStoreItem, ProtocolVersion, ResultLog};
+use harmonia_protocol::daemon::wire::types2::{BuildMode, CollectGarbageResponse, GCAction};
+use harmonia_protocol::daemon::{AddToStoreItem, ClientOptions, ProtocolVersion, ResultLog};
 use harmonia_protocol::log::{ActivityType, Field, LogMessage, ResultType};
 use harmonia_store_remote::{
     DaemonClient, DaemonError, DaemonErrorKind, DaemonResult, DaemonStore as _,
 };
 use store::{
-    Build, DerivingPath, Event, Log, PathInfo, STORE_DIR, Signatures, Store, StorePath,
-    WriteArchive, replace_link, with_archives,
+    Build, Dead, DerivingPath, Event, Garbage, GarbageOptions, Log, Manage, Missing, PathInfo,
+    STORE_DIR, Signatures, Store, StorePath, WriteArchive, replace_link, with_archives,
 };
 use tokio::io::{AsyncReadExt as _, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, pipe};
@@ -144,6 +145,29 @@ impl Daemon {
         Self::new(ours, None, Some(child), log)
     }
 
+    /// Lets the daemon use settings that the user has `given`, for this connection. The others are those of the daemon,
+    /// if it is that of nyx. That of Nix also takes some of `settings`, which are all of this program.
+    ///
+    /// A daemon ignores what an untrusted user may not set, and says so in the log.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails.
+    pub fn configure(&self, settings: &Settings, given: &[(String, String)]) -> store::Result<()> {
+        if given.is_empty() {
+            return Ok(());
+        }
+        let mut options = ClientOptions::default();
+        options.keep_going = settings.keep_going;
+        options.try_fallback = settings.fallback;
+        options.max_build_jobs = settings.max_jobs.try_into().unwrap_or(u32::MAX);
+        options.build_cores = settings.cores.try_into().unwrap_or(u32::MAX);
+        options.use_substitutes = settings.substitute;
+        options.other_settings =
+            given.iter().map(|(name, value)| (name.clone(), value.clone().into())).collect();
+        self.call(async |client| self.follow(client.set_options(&options)).await)
+    }
+
     fn new(
         stream: UnixStream,
         directory: Option<PathBuf>,
@@ -233,6 +257,20 @@ impl Daemon {
     }
 }
 
+impl Daemon {
+    fn collect(
+        &self,
+        action: GCAction,
+        paths: &BTreeSet<StorePath>,
+        max_freed: u64,
+    ) -> store::Result<CollectGarbageResponse> {
+        let paths = paths.iter().map(convert::path).collect::<store::Result<_>>()?;
+        self.call(async |client| {
+            self.follow(client.collect_garbage(action, &paths, false, max_freed)).await
+        })
+    }
+}
+
 impl Drop for Daemon {
     fn drop(&mut self) {
         // The threads of an asynchronous runtime may not wait for the end of another one.
@@ -244,6 +282,18 @@ impl Drop for Daemon {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+/// What a daemon has removed.
+fn garbage(response: &CollectGarbageResponse) -> Garbage {
+    // Among them are files that belong to no path.
+    let path = |path| String::from_utf8_lossy(path).parse().ok();
+    Garbage {
+        paths: response.paths_deleted.iter().filter_map(|it| path(it)).collect(),
+        freed: response.bytes_freed,
+        // The daemon reports them to the log.
+        failures: Vec::new(),
     }
 }
 
@@ -348,6 +398,51 @@ impl Store for Daemon {
     }
 }
 
+/// The settings of the daemon, and not the options, say whether derivations and their outputs are kept.
+impl Manage for Daemon {
+    fn paths(&self) -> store::Result<BTreeSet<StorePath>> {
+        let paths = self.call(async |client| self.follow(client.query_all_valid_paths()).await)?;
+        paths.iter().map(convert::path_from).collect()
+    }
+
+    fn referrers(&self, path: &StorePath) -> store::Result<BTreeSet<StorePath>> {
+        let path = convert::path(path)?;
+        let paths = self.call(async |client| self.follow(client.query_referrers(&path)).await)?;
+        paths.iter().map(convert::path_from).collect()
+    }
+
+    fn derivers(&self, path: &StorePath) -> store::Result<BTreeSet<StorePath>> {
+        let path = convert::path(path)?;
+        let paths =
+            self.call(async |client| self.follow(client.query_valid_derivers(&path)).await)?;
+        paths.iter().map(convert::path_from).collect()
+    }
+
+    fn roots(&self) -> store::Result<BTreeSet<(StorePath, PathBuf)>> {
+        let roots = self.call(async |client| self.follow(client.find_roots()).await)?;
+        let roots = roots.iter().map(|(source, path)| {
+            Ok((convert::path_from(path)?, PathBuf::from(OsStr::from_bytes(source))))
+        });
+        roots.collect()
+    }
+
+    fn dead_paths(&self, options: GarbageOptions) -> store::Result<Dead> {
+        let dead = self.collect(GCAction::ReturnDead, &BTreeSet::new(), options.max_freed)?;
+        let paths = dead.paths_deleted.iter().map(|path| OsStr::from_bytes(path).into()).collect();
+        // The daemon reports them to the log.
+        Ok(Dead { paths, failures: Vec::new() })
+    }
+
+    fn collect_garbage(&self, options: GarbageOptions) -> store::Result<Garbage> {
+        self.collect(GCAction::DeleteDead, &BTreeSet::new(), options.max_freed)
+            .map(|it| garbage(&it))
+    }
+
+    fn delete(&self, paths: &BTreeSet<StorePath>) -> store::Result<Garbage> {
+        self.collect(GCAction::DeleteSpecific, paths, u64::MAX).map(|it| garbage(&it))
+    }
+}
+
 impl Build for Daemon {
     fn store(&self) -> &dyn Store {
         self
@@ -357,5 +452,21 @@ impl Build for Daemon {
         let paths: Vec<_> =
             paths.iter().map(convert::deriving_path).collect::<store::Result<_>>()?;
         self.call(async |client| self.follow(client.build_paths(&paths, BuildMode::Normal)).await)
+    }
+
+    fn missing(&self, paths: &BTreeSet<DerivingPath>) -> store::Result<Missing> {
+        let paths: Vec<_> =
+            paths.iter().map(convert::deriving_path).collect::<store::Result<_>>()?;
+        let missing = self.call(async |client| self.follow(client.query_missing(&paths)).await)?;
+        let paths = |paths: BTreeSet<_>| {
+            paths.iter().map(convert::path_from).collect::<store::Result<BTreeSet<_>>>()
+        };
+        Ok(Missing {
+            builds: paths(missing.will_build)?,
+            copies: paths(missing.will_substitute)?,
+            unknown: paths(missing.unknown)?,
+            download_size: missing.download_size,
+            nar_size: missing.nar_size,
+        })
     }
 }

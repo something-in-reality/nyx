@@ -26,8 +26,9 @@ use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use serde_json::Value;
 use store::{
-    BinaryCache, Derivation, Encoding, GarbageOptions, HashModulo, LocalStore, NarInfo, Outputs,
-    PublicKey, STORE_DIR, SecretKey, Signatures, Store as _, StorePath, copy, export, import, nar,
+    BinaryCache, Derivation, Encoding, GarbageOptions, HashModulo, LocalStore, Manage as _,
+    NarInfo, Outputs, PublicKey, STORE_DIR, SecretKey, Signatures, Store as _, StorePath, copy,
+    export, import, nar,
 };
 
 /// Calls `check` with each item, on all cores, and panics if any check fails.

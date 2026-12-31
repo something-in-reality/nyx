@@ -13,14 +13,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use common::{fill, some};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use store::{
     Algorithm, BinaryCache, Compression, Derivation, Error, Event, GarbageOptions, HashModulo,
-    LocalStore, Method, NarInfo, Outputs, PathInfo, Signatures, Store as _, StorePath, copy, nar,
-    set_profile,
+    LocalStore, Manage as _, Method, NarInfo, Outputs, PathInfo, Signatures, Store as _, StorePath,
+    copy, nar, set_profile,
 };
 
 /// Checks that each valid path has its files and its references.
@@ -354,7 +355,16 @@ fn certain_paths_are_deleted() {
     other.add_temp_root(&path).unwrap();
     assert!(matches!(delete(&[&path]), Err(Error::InUse(_))));
     drop(other);
-    let garbage = delete(&[&reference, &path]).unwrap();
+    // A process that another test starts has the file with the temporary roots open until it runs its program.
+    let mut garbage = delete(&[&reference, &path]);
+    for _ in 0..100 {
+        if garbage.is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+        garbage = delete(&[&reference, &path]);
+    }
+    let garbage = garbage.unwrap();
     assert_eq!(garbage.paths, [path, reference]);
     assert_eq!(store.paths().unwrap(), [kept].into());
     check(&store);
@@ -439,4 +449,36 @@ fn a_store_that_nobody_has_open_can_be_read() {
     set_mode(0o755);
     assert_eq!(paths.unwrap(), [path].into());
     assert_eq!(log().unwrap(), 0, "the log of the database takes no space");
+}
+
+#[test]
+fn registrations_make_files_valid() {
+    let directory = tempfile::tempdir().unwrap();
+    let from = LocalStore::open(directory.path().join("from")).unwrap();
+    fill(&from, &mut StdRng::seed_from_u64(4000), 40);
+    let to = LocalStore::open(directory.path().join("to")).unwrap();
+    let paths = from.paths().unwrap();
+    let mut registration = String::new();
+    for path in &paths {
+        fs::copy(from.real_path(path), to.real_path(path)).unwrap();
+        let info = from.info(path).unwrap().unwrap();
+        let deriver = info.deriver.map_or_default(|path| path.to_string());
+        let count = info.references.len().to_string();
+        let (hash, size) = (info.nar_hash.to_string(), info.nar_size.to_string());
+        let lines = [path.to_string(), hash, size, deriver, count];
+        registration.extend(lines.iter().map(|line| format!("{line}\n")));
+        registration.extend(info.references.iter().map(|path| format!("{path}\n")));
+    }
+    // One that ends too early changes nothing.
+    let last = registration.trim_end().rfind('\n').unwrap();
+    assert!(matches!(to.load(&registration.as_bytes()[..=last]), Err(Error::Registration(_))));
+    assert_eq!(to.paths().unwrap(), BTreeSet::new());
+    to.load(registration.as_bytes()).unwrap();
+    assert_eq!(to.paths().unwrap(), paths);
+    check(&to);
+    for path in &paths {
+        let (loaded, info) = (to.info(path).unwrap().unwrap(), from.info(path).unwrap().unwrap());
+        assert_eq!((loaded.references, loaded.deriver), (info.references, info.deriver));
+        assert_eq!(to.derivers(path).unwrap(), from.derivers(path).unwrap());
+    }
 }

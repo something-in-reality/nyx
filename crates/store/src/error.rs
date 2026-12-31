@@ -33,6 +33,9 @@ pub enum Error {
     /// A `.narinfo` file is malformed.
     #[error("invalid narinfo: {0}")]
     NarInfo(String),
+    /// A registration is malformed.
+    #[error("invalid registration: {0}")]
+    Registration(String),
     /// A path is not valid in the store.
     #[error("{0} is not valid")]
     NotValid(StorePath),

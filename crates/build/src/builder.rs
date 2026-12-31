@@ -10,8 +10,8 @@ use std::{env, fmt, thread};
 
 use rustix::process::geteuid;
 use store::{
-    BinaryCache, Build, Derivation, DerivingPath, Event, LocalStore, Outputs, Store, StorePath,
-    Substitutes,
+    BinaryCache, Build, Derivation, DerivingPath, Event, LocalStore, Missing, Outputs, Store,
+    StorePath, Substitutes,
 };
 
 use crate::attributes::Attributes;
@@ -210,6 +210,21 @@ impl Build for Builder {
         result.map_err(|error| match error {
             Error::Store(error) => error,
             error => store::Error::Other(Box::new(error)),
+        })
+    }
+
+    fn missing(&self, paths: &BTreeSet<DerivingPath>) -> store::Result<Missing> {
+        let plan = self.plan(paths).map_err(|error| match error {
+            Error::Store(error) => error,
+            error => store::Error::Other(Box::new(error)),
+        })?;
+        let copies = || plan.copies.copies();
+        Ok(Missing {
+            builds: plan.builds.keys().cloned().collect(),
+            copies: copies().map(|info| info.info.path.clone()).collect(),
+            unknown: plan.copies.missing.clone(),
+            download_size: copies().filter_map(|info| info.file_size).sum(),
+            nar_size: copies().map(|info| info.info.nar_size).sum(),
         })
     }
 }

@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::{CWD, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use store::{
-    Algorithm, Derivation, Error, GarbageOptions, Hash, HashModulo, LocalStore, Outputs, PathInfo,
-    Store as _, StorePath, canonicalize, nar,
+    Algorithm, Derivation, Error, GarbageOptions, Hash, HashModulo, LocalStore, Manage as _,
+    Outputs, PathInfo, Store as _, StorePath, canonicalize, nar,
 };
 use tempfile::TempDir;
 

@@ -21,4 +21,5 @@ mod users;
 
 pub use builder::{Builder, Options, Outcome, Plan};
 pub use error::{Error, Result};
+pub use log::open_log;
 pub use sandbox::sandbox_main;

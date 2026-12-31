@@ -47,8 +47,8 @@ use harmonia_store_derivation::realisation::UnkeyedRealisation;
 use harmonia_utils_signature::Signature;
 use rustix::io::ioctl_fionbio;
 use store::{
-    BinaryCache, DerivingPath, Error, Event, GarbageOptions, LocalStore, Method, Result, STORE_DIR,
-    Store as _, StorePath,
+    BinaryCache, Build as _, DerivingPath, Error, Event, GarbageOptions, LocalStore, Manage as _,
+    Method, Result, STORE_DIR, Store as _, StorePath,
 };
 use tokio::io::AsyncBufRead;
 use tokio::net::unix::pipe;
@@ -174,6 +174,59 @@ struct Inner {
     events: Arc<Events>,
 }
 
+/// Opens the store below `root`, and returns it with what builds in it. Both have these settings, and report to `log`.
+/// `sandbox` is the program `nyx-sandbox`. Of the environment of this process, builders with a fixed output can see the
+/// variables for proxies and certificates.
+///
+/// # Errors
+///
+/// If a key in the settings is malformed, or the store cannot be opened.
+pub fn open_store(
+    root: &Path,
+    settings: &Settings,
+    sandbox: &Path,
+    log: impl Fn(Event<'_>) + Clone + Send + Sync + 'static,
+) -> Result<(Arc<LocalStore>, Arc<Builder>)> {
+    let keys = settings.trusted_public_keys.iter().map(|key| key.parse());
+    let keys = keys.collect::<Result<Vec<_>>>()?;
+    let garbage = GarbageOptions {
+        keep_derivations: settings.keep_derivations,
+        keep_outputs: settings.keep_outputs,
+        max_freed: u64::MAX,
+    };
+    let store = LocalStore::open(root)?.with_keys(keys.clone()).with_free_space(
+        settings.min_free..settings.max_free,
+        garbage,
+        Box::new(log.clone()),
+    );
+    let store = Arc::new(store);
+    let mut options = build::Options::new(sandbox);
+    if settings.substitute {
+        let cache = |url: &String| {
+            let cache = BinaryCache::new(url, keys.clone());
+            let cache = cache.with_connect_timeout(settings.connect_timeout);
+            if settings.fallback { cache.optional() } else { cache }
+        };
+        options.caches = settings.substituters.iter().map(cache).collect();
+    }
+    options.jobs = settings.max_jobs;
+    options.keep_going = settings.keep_going;
+    options.log_lines = settings.log_lines;
+    if settings.cores > 0 {
+        options.cores = settings.cores;
+    }
+    if let Some(features) = &settings.system_features {
+        options.features.clone_from(features);
+    }
+    options.paths.clone_from(&settings.sandbox_paths);
+    options.environment.retain(|name, _| {
+        let name = name.to_str().map(str::to_ascii_lowercase);
+        name.is_some_and(|name| PUBLIC_VARIABLES.contains(&&*name))
+    });
+    let builder = Arc::new(Builder::new(store.clone(), options, Box::new(log)));
+    Ok((store, builder))
+}
+
 /// A store and its builder with the settings of a client.
 #[derive(Clone, Debug)]
 struct Tools {
@@ -184,47 +237,9 @@ struct Tools {
 
 impl Tools {
     fn new(server: &Server, settings: Settings, events: &Arc<Events>) -> Result<Self> {
-        let log = || {
-            let events = events.clone();
-            Box::new(move |event: Event<'_>| events.report(event))
-        };
-        let keys = settings.trusted_public_keys.iter().map(|key| key.parse());
-        let keys = keys.collect::<Result<Vec<_>>>()?;
-        let garbage = GarbageOptions {
-            keep_derivations: settings.keep_derivations,
-            keep_outputs: settings.keep_outputs,
-            max_freed: u64::MAX,
-        };
-        let store = LocalStore::open(&server.root)?.with_keys(keys.clone()).with_free_space(
-            settings.min_free..settings.max_free,
-            garbage,
-            log(),
-        );
-        let store = Arc::new(store);
-        let mut options = build::Options::new(&server.sandbox);
-        if settings.substitute {
-            let cache = |url: &String| {
-                let cache = BinaryCache::new(url, keys.clone());
-                let cache = cache.with_connect_timeout(settings.connect_timeout);
-                if settings.fallback { cache.optional() } else { cache }
-            };
-            options.caches = settings.substituters.iter().map(cache).collect();
-        }
-        options.jobs = settings.max_jobs;
-        options.keep_going = settings.keep_going;
-        options.log_lines = settings.log_lines;
-        if settings.cores > 0 {
-            options.cores = settings.cores;
-        }
-        if let Some(features) = &settings.system_features {
-            options.features.clone_from(features);
-        }
-        options.paths.clone_from(&settings.sandbox_paths);
-        options.environment.retain(|name, _| {
-            let name = name.to_str().map(str::to_ascii_lowercase);
-            name.is_some_and(|name| PUBLIC_VARIABLES.contains(&&*name))
-        });
-        let builder = Arc::new(Builder::new(store.clone(), options, log()));
+        let events = events.clone();
+        let log = move |event: Event<'_>| events.report(event);
+        let (store, builder) = open_store(&server.root, &settings, &server.sandbox, log)?;
         Ok(Self { settings, store, builder })
     }
 
@@ -651,15 +666,13 @@ impl DaemonStore for Session {
     ) -> impl ResultLog<Output = DaemonResult<QueryMissingResult>> + Send + 'a {
         let paths = paths.to_vec();
         self.run(move |_, tools| {
-            let plan = tools.builder.plan(&tools.all_outputs(&paths)?);
-            let plan = plan.map_err(|error| Error::Other(Box::new(error)))?;
-            let copies = || plan.copies.copies();
+            let missing = tools.builder.missing(&tools.all_outputs(&paths)?)?;
             Ok(QueryMissingResult {
-                will_build: paths_from(plan.builds.keys())?,
-                will_substitute: paths_from(copies().map(|info| &info.info.path))?,
-                unknown: paths_from(&plan.copies.missing)?,
-                download_size: copies().filter_map(|info| info.file_size).sum(),
-                nar_size: copies().map(|info| info.info.nar_size).sum(),
+                will_build: paths_from(&missing.builds)?,
+                will_substitute: paths_from(&missing.copies)?,
+                unknown: paths_from(&missing.unknown)?,
+                download_size: missing.download_size,
+                nar_size: missing.nar_size,
             })
         })
     }

@@ -190,6 +190,18 @@ impl Settings {
         values
     }
 
+    /// The settings in the variable `NIX_CONFIG`, in order.
+    ///
+    /// # Errors
+    ///
+    /// If a line is no setting.
+    pub fn of_environment() -> Result<Vec<(String, String)>> {
+        let text = env::var("NIX_CONFIG").unwrap_or_default();
+        let lines = text.lines().filter_map(|line| parse_line(line).transpose());
+        let given = lines.map(|line| line.map(|(name, value)| (name.to_owned(), value.to_owned())));
+        given.collect()
+    }
+
     fn include(&mut self, path: &Path, is_required: bool) -> Result<()> {
         match fs::read_to_string(path) {
             Ok(text) => self.apply(&text, path.parent().unwrap_or(path)),
@@ -201,21 +213,13 @@ impl Settings {
     /// Applies the lines of a file in `directory`.
     fn apply(&mut self, text: &str, directory: &Path) -> Result<()> {
         for line in text.lines() {
-            let line = line.split('#').next().unwrap_or_default().trim();
-            if line.is_empty() {
-                continue;
+            if let Some((include @ ("include" | "!include"), path)) =
+                line.trim().split_once(char::is_whitespace)
+            {
+                self.include(&directory.join(path.trim()), include == "include")?;
+            } else if let Some((name, value)) = parse_line(line)? {
+                self.set(name, value)?;
             }
-            let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-            let rest = rest.trim_start();
-            if name == "include" || name == "!include" {
-                self.include(&directory.join(rest), name == "include")?;
-                continue;
-            }
-            let value = rest
-                .strip_prefix('=')
-                .filter(|value| value.is_empty() || value.starts_with(char::is_whitespace));
-            let value = value.ok_or_else(|| SettingsError::Syntax(line.to_owned()))?;
-            self.set(name, value.trim())?;
         }
         Ok(())
     }
@@ -311,6 +315,19 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// The name and the value of the setting in a line, or `None` if there is nothing but a comment.
+fn parse_line(line: &str) -> Result<Option<(&str, &str)>> {
+    let line = line.split('#').next().unwrap_or_default().trim();
+    if line.is_empty() {
+        return Ok(None);
+    }
+    let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let value = rest.trim_start().strip_prefix('=');
+    let value = value.filter(|value| value.is_empty() || value.starts_with(char::is_whitespace));
+    let value = value.ok_or_else(|| SettingsError::Syntax(line.to_owned()))?;
+    Ok(Some((name, value.trim())))
 }
 
 fn processors() -> usize {

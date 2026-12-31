@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use daemon::Daemon;
 use store::{
-    Build as _, Derivation, DerivingPath, Event, HashModulo, LocalStore, Log, Outputs, PathInfo,
-    Signatures, Store, StorePath, copy,
+    Build as _, Derivation, DerivingPath, Event, HashModulo, LocalStore, Log, Manage as _, Outputs,
+    PathInfo, Signatures, Store, StorePath, copy,
 };
 
 fn nix_daemon(root: &Path) -> Command {

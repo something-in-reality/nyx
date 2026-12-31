@@ -1,12 +1,13 @@
 //! The log of a build.
 
 use std::fs::{self, File};
-use std::io::Write as _;
-use std::path::PathBuf;
+use std::io::{self, ErrorKind, Read, Write as _};
+use std::path::{Path, PathBuf};
 
 use bzip2::Compression;
+use bzip2::read::BzDecoder;
 use bzip2::write::BzEncoder;
-use store::{LocalStore, StorePath};
+use store::{LocalStore, Store, StorePath};
 
 use crate::Result;
 use crate::error::IoContext as _;
@@ -19,6 +20,18 @@ pub(crate) struct LogFile {
     path: PathBuf,
     file: BzEncoder<File>,
     end: Vec<u8>,
+}
+
+/// Reads what the last builder of the derivation at `path` wrote. `store` is on this machine.
+///
+/// # Errors
+///
+/// If there is no log.
+pub fn open_log(store: &dyn Store, path: &StorePath) -> io::Result<impl Read + use<>> {
+    let directory = store.directory().and_then(Path::parent).ok_or(ErrorKind::Unsupported)?;
+    let (start, end) = path.base_name().split_at(2);
+    let file = directory.join("var/log/nix/drvs").join(start).join(format!("{end}.bz2"));
+    Ok(BzDecoder::new(File::open(file)?))
 }
 
 impl LogFile {

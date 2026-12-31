@@ -467,7 +467,7 @@ pub(crate) fn remove_stale(state: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{GarbageOptions, LocalStore, Store as _};
+    use crate::{GarbageOptions, LocalStore, Manage as _, Store as _};
     use rustix::io::Errno;
 
     /// A process makes a link to what it uses and ends, while the roots are searched.

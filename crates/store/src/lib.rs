@@ -12,10 +12,12 @@ mod hash;
 mod info;
 mod local;
 mod lock;
+mod manage;
 pub mod nar;
 mod object;
 mod path;
 mod profile;
+mod registration;
 mod roots;
 mod store;
 mod tree;
@@ -29,11 +31,12 @@ pub use hash::{Algorithm, Encoding, Hash, Hasher};
 pub use info::{Compression, NarInfo, PathInfo, PublicKey, SecretKey, Signature};
 pub use local::LocalStore;
 pub use lock::LockFile;
+pub use manage::Manage;
 pub use object::Kind;
 pub use path::{ContentAddress, Method, STORE_DIR, StorePath};
-pub use profile::set_profile;
+pub use profile::{Generation, delete_generations, generations, set_profile};
 pub use roots::replace_link;
 pub use store::{
-    Build, DerivingPath, Event, Log, Signatures, Store, WriteArchive, copy, with_archives,
+    Build, DerivingPath, Event, Log, Missing, Signatures, Store, WriteArchive, copy, with_archives,
 };
 pub use tree::{canonicalize, remove};

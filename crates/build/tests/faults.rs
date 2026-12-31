@@ -24,8 +24,8 @@ use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use rustix::process::{Pid, Signal, kill_process};
 use store::{
-    Algorithm, Build as _, ContentAddress, Hash, LocalStore, Method, Outputs, Store as _,
-    StorePath, nar,
+    Algorithm, Build as _, ContentAddress, Hash, LocalStore, Manage as _, Method, Outputs,
+    Store as _, StorePath, nar,
 };
 
 /// Adds a derivation whose builder is a script of the shell.

@@ -2,11 +2,76 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::error::IoContext as _;
 use crate::lock::LockFile;
 use crate::{Error, Result, Store, StorePath, replace_link};
+
+/// One of the targets that a profile has had.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Generation {
+    /// The number, by which generations are sorted.
+    pub number: u64,
+    /// The link `<profile>-<number>-link` to the store path.
+    pub link: PathBuf,
+    /// When the link was made.
+    pub time: SystemTime,
+    /// Whether the profile leads to it.
+    pub is_current: bool,
+}
+
+/// The directory of a profile, and its name in it.
+fn split(profile: &Path) -> Result<(&Path, &str)> {
+    profile.parent().zip(profile.file_name().and_then(|name| name.to_str())).ok_or_else(|| {
+        Error::Io { path: profile.to_owned(), source: io::ErrorKind::InvalidFilename.into() }
+    })
+}
+
+/// The generations of `profile`, the oldest first.
+///
+/// # Errors
+///
+/// If the directory of the profile cannot be read.
+pub fn generations(profile: &Path) -> Result<Vec<Generation>> {
+    let (directory, name) = split(profile)?;
+    let current = fs::read_link(profile).ok().map(|target| directory.join(target));
+    let mut generations = Vec::new();
+    for entry in fs::read_dir(directory).at(directory)? {
+        let entry = entry.at(directory)?;
+        let file = entry.file_name();
+        let number = file.to_str().and_then(|file| {
+            file.strip_prefix(name)?.strip_prefix('-')?.strip_suffix("-link")?.parse().ok()
+        });
+        let Some(number) = number else { continue };
+        let link = entry.path();
+        let time = entry.metadata().and_then(|metadata| metadata.modified()).at(&link)?;
+        let is_current = current.as_ref() == Some(&link);
+        generations.push(Generation { number, link, time, is_current });
+    }
+    generations.sort_unstable_by_key(|generation| generation.number);
+    Ok(generations)
+}
+
+/// Removes the generations of `profile` that were not current at `time` or later, and returns them. The one that was
+/// current then stays, as does the one that the profile leads to.
+///
+/// # Errors
+///
+/// If the directory of the profile cannot be read or written.
+pub fn delete_generations(profile: &Path, time: SystemTime) -> Result<Vec<Generation>> {
+    let (directory, name) = split(profile)?;
+    let _lock = LockFile::acquire(directory.join(format!("{name}.lock")))?;
+    let mut generations = generations(profile)?;
+    let current_then = generations.iter().rposition(|generation| generation.time <= time);
+    generations.truncate(current_then.unwrap_or(0));
+    generations.retain(|generation| !generation.is_current);
+    for generation in &generations {
+        fs::remove_file(&generation.link).at(&generation.link)?;
+    }
+    Ok(generations)
+}
 
 /// Lets `profile` lead to `path`, as `nix-env --set` does.
 ///
@@ -18,26 +83,58 @@ use crate::{Error, Result, Store, StorePath, replace_link};
 ///
 /// If `path` is not valid, the store is on another machine, or writing fails.
 pub fn set_profile(store: &dyn Store, profile: &Path, path: &StorePath) -> Result<()> {
-    let (Some(directory), Some(name)) =
-        (profile.parent(), profile.file_name().and_then(|name| name.to_str()))
-    else {
-        let source = io::ErrorKind::InvalidFilename.into();
-        return Err(Error::Io { path: profile.to_owned(), source });
-    };
+    let (directory, name) = split(profile)?;
     fs::create_dir_all(directory).at(directory)?;
     let _lock = LockFile::acquire(directory.join(format!("{name}.lock")))?;
-    let mut last = 0;
-    for entry in fs::read_dir(directory).at(directory)? {
-        let file = entry.at(directory)?.file_name();
-        let number = file.to_str().and_then(|file| {
-            file.strip_prefix(name)?.strip_prefix('-')?.strip_suffix("-link")?.parse().ok()
-        });
-        last = last.max(number.unwrap_or(0));
-    }
+    let last = generations(profile)?.last().map_or(0, |generation| generation.number);
     let generation = |number: u64| format!("{name}-{number}-link");
     let is_last = fs::read_link(directory.join(generation(last)))
         .is_ok_and(|target| target == Path::new(&path.to_string()));
     let number = if is_last { last } else { last + 1 };
     store.add_root(&directory.join(generation(number)), path)?;
     replace_link(Path::new(&generation(number)), profile)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::LocalStore;
+
+    #[test]
+    fn generations_that_were_current_stay() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let profile = directory.path().join("profiles/system");
+        let paths: Vec<_> = (0..5)
+            .map(|number| store.add_text(&number.to_string(), b"", BTreeSet::new()).unwrap())
+            .collect();
+        let mut times = Vec::new();
+        for path in &paths {
+            set_profile(&store, &profile, path).unwrap();
+            times.push(generations(&profile).unwrap().last().unwrap().time);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // One of another profile, whose name has the same start.
+        set_profile(&store, &directory.path().join("profiles/system-a"), &paths[0]).unwrap();
+        let numbers = |generations: &[Generation]| -> Vec<_> {
+            generations.iter().map(|generation| generation.number).collect()
+        };
+        assert_eq!(numbers(&generations(&profile).unwrap()), [1, 2, 3, 4, 5]);
+        let before = times[0] - Duration::from_secs(1);
+        assert_eq!(delete_generations(&profile, before).unwrap(), []);
+        // The third one was current then.
+        let time = times[2] + Duration::from_millis(5);
+        assert_eq!(numbers(&delete_generations(&profile, time).unwrap()), [1, 2]);
+        // The profile leads back to an older one, which stays whatever its age.
+        replace_link(Path::new("system-3-link"), &profile).unwrap();
+        let later = times[4] + Duration::from_secs(1);
+        assert_eq!(numbers(&delete_generations(&profile, later).unwrap()), [4]);
+        let left = generations(&profile).unwrap();
+        assert_eq!(numbers(&left), [3, 5]);
+        assert!(left[0].is_current && !left[1].is_current);
+        assert_eq!(fs::read_link(&left[0].link).unwrap(), Path::new(&paths[2].to_string()));
+    }
 }
