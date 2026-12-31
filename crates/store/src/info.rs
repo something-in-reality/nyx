@@ -141,10 +141,14 @@ impl SecretKey {
 }
 
 /// Splits `<name>:<base-64>`, where the bytes have the length `N`.
+///
+/// White space separates signatures in the database and lines in other formats, so a name has none.
 fn named_bytes<const N: usize>(text: &str) -> Option<(String, [u8; N])> {
     let (name, bytes) = text.split_once(':')?;
     let bytes = BASE64.decode(bytes.as_bytes()).ok()?.try_into().ok()?;
-    (!name.is_empty()).then(|| (name.to_owned(), bytes))
+    let is_name =
+        !name.is_empty() && !name.contains(|it: char| it.is_whitespace() || it.is_control());
+    is_name.then(|| (name.to_owned(), bytes))
 }
 
 impl FromStr for Signature {

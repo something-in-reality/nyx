@@ -129,11 +129,12 @@ impl Database {
             nar_size: size.unwrap_or_default(),
             references: self.related(path, Relation::Reference)?.into_iter().collect(),
             deriver: non_empty(deriver).map(|deriver| deriver.parse()).transpose()?,
+            // Nix stores others too, with a key whose name has a space for example. They prove nothing.
             signatures: signatures
                 .unwrap_or_default()
                 .split_ascii_whitespace()
-                .map(str::parse)
-                .collect::<Result<_>>()?,
+                .filter_map(|signature| signature.parse().ok())
+                .collect(),
             content_address: non_empty(address)
                 .map(|address| address.parse::<ContentAddress>())
                 .transpose()?,
@@ -257,4 +258,23 @@ fn paths(rows: &mut rusqlite::Rows<'_>) -> Result<Vec<StorePath>> {
         paths.push(row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?.parse()?);
     }
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{LocalStore, Store as _};
+
+    #[test]
+    fn signatures_that_are_none_are_left_out() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let path = store.add_text("a", b"", [].into()).unwrap();
+        let valid = format!("key:{}==", "A".repeat(86));
+        let signatures = format!("a b:{} short:AAAA {valid}", "A".repeat(86));
+        let database = store.database();
+        database.connection.execute("UPDATE ValidPaths SET sigs = ?1", [signatures]).unwrap();
+        drop(database);
+        let info = store.info(&path).unwrap().unwrap();
+        assert_eq!(info.signatures.iter().map(ToString::to_string).collect::<Vec<_>>(), [valid]);
+    }
 }

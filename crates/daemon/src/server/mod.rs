@@ -13,7 +13,7 @@ use std::fmt;
 use std::future::{Future, ready};
 use std::io::Read as _;
 use std::num::NonZeroI64;
-use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -86,13 +86,22 @@ impl Server {
     ///
     /// If the client has another protocol, the store cannot be opened, or the connection fails.
     pub fn serve(self, input: OwnedFd, output: OwnedFd) -> Result<()> {
+        let trusted = self.settings.trusted_users.clone();
+        self.serve_client(input, output, |input| peer::is_trusted(input, &trusted))
+    }
+
+    fn serve_client(
+        self,
+        input: OwnedFd,
+        output: OwnedFd,
+        is_trusted: impl FnOnce(BorrowedFd<'_>) -> std::io::Result<bool>,
+    ) -> Result<()> {
         let runtime = runtime::Builder::new_current_thread().enable_io().build();
         runtime.map_err(Error::Stream)?.block_on(async {
             for connection in [&input, &output] {
                 ioctl_fionbio(connection, true).map_err(|error| Error::Stream(error.into()))?;
             }
-            let is_trusted = peer::is_trusted(input.as_fd(), &self.settings.trusted_users)
-                .map_err(Error::Stream)?;
+            let is_trusted = is_trusted(input.as_fd()).map_err(Error::Stream)?;
             // These also read and write sockets.
             let reader = pipe::Receiver::from_owned_fd_unchecked(input).map_err(Error::Stream)?;
             let writer = pipe::Sender::from_owned_fd_unchecked(output).map_err(Error::Stream)?;
@@ -435,7 +444,8 @@ impl Session {
             let mut info = convert::info_from(convert::path_from(&path)?, info)?;
             info.is_built_here &= mode.keeps_origin && self.0.is_trusted;
             let is_vouched_for = mode.is_vouched_for && self.0.is_trusted;
-            if !is_vouched_for && !tools.store.is_valid(&info.path)? && !tools.store.trusts(&info) {
+            // Also for a valid path, which a collection may remove at any time.
+            if !is_vouched_for && !tools.store.trusts(&info) {
                 return Err(Error::Untrusted(info.path));
             }
             tools.store.add(&info, &mut parts)?;
@@ -874,5 +884,90 @@ impl DaemonStore for Session {
 
     fn shutdown(&mut self) -> impl Future<Output = DaemonResult<()>> + Send + '_ {
         ready(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+    use std::thread;
+
+    use store::{Hash, PathInfo, Signatures, nar};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::Daemon;
+
+    /// A connection of a user who is not trusted to the daemon for `store`.
+    fn connect(store: &TempDir) -> Daemon {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let settings = Settings { substitute: false, ..Settings::default() };
+        let root = store.path().to_owned();
+        let server = Server { root, settings, sandbox: PathBuf::new() };
+        thread::spawn(|| {
+            let input = OwnedFd::from(theirs.try_clone().unwrap());
+            server.serve_client(input, theirs.into(), |_| Ok(false))
+        });
+        Daemon::new(ours, None, None, Box::new(|_| {})).unwrap()
+    }
+
+    /// An object without a content address or a signature, and its archive.
+    fn unsigned(contents: &[u8]) -> (PathInfo, Vec<u8>) {
+        let archive = nar::of_file(contents);
+        let info = PathInfo {
+            path: "/nix/store/00000000000000000000000000000000-object".parse().unwrap(),
+            nar_hash: Hash::of(store::Algorithm::Sha256, &archive),
+            nar_size: archive.len() as u64,
+            references: BTreeSet::new(),
+            deriver: None,
+            signatures: Vec::new(),
+            content_address: None,
+            is_built_here: false,
+        };
+        (info, archive)
+    }
+
+    fn signature(key_name: &str) -> Signature {
+        let sig = format!("{}==", "A".repeat(86)).parse().unwrap();
+        Signature { key_name: key_name.to_owned(), sig }
+    }
+
+    /// The daemon could find the path valid when it looks for the signature, and not when it adds it.
+    #[test]
+    fn a_valid_path_needs_a_signature_too() {
+        let directory = tempfile::tempdir().unwrap();
+        let (info, archive) = unsigned(b"right");
+        let store = LocalStore::open(directory.path()).unwrap();
+        store.add(&info, &*archive).unwrap();
+        let client = connect(&directory);
+        let (forged, archive) = unsigned(b"wrong");
+        let forged = convert::info(&forged).unwrap();
+        let error = client
+            .call(async |client| client.add_to_store_nar(&forged, &*archive, false, false).await);
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("lacks a signature"), "{error}");
+    }
+
+    #[test]
+    fn every_signature_can_be_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let (info, archive) = unsigned(b"contents");
+        let store = LocalStore::open(directory.path()).unwrap();
+        store.add(&info, &*archive).unwrap();
+        let client = connect(&directory);
+        let path = convert::path(&info.path).unwrap();
+        for name in ["a b", "a\tb", "a\nb", "a\u{a0}b"] {
+            let signature = signature(name);
+            let result = client.call(async |client| {
+                client.add_signatures(&path, std::slice::from_ref(&signature)).await
+            });
+            assert!(result.is_err(), "{name:?}");
+        }
+        let signature = signature("a-1");
+        client.call(async |client| client.add_signatures(&path, &[signature]).await).unwrap();
+        let info = client.info(&info.path).unwrap().unwrap();
+        assert_eq!(info.signatures.len(), 1);
+        assert!(client.add_all(&[info], Signatures::Checked, &mut |_, _| Ok(())).is_ok());
     }
 }
