@@ -277,6 +277,8 @@ fn operations_have_the_results_of_nix() {
         &["nix", "build", "--no-link", "-f", ".", "chain", "outputs^*", "fixed"],
         &["nix", "build", "-o", "kept", "-f", ".", "large"],
         &["nix", "build", "-f", ".", "failing"],
+        &["nix", "build", "--no-link", "--max-silent-time", "1", "-f", ".", "slow"],
+        &["nix", "build", "--no-link", "--timeout", "1", "-f", ".", "slow"],
         &["nix", "build", "--rebuild", "--no-link", "-f", ".", "fixed"],
         &["nix", "path-info", "--json", "--json-format", "1", "-f", ".", "chain"],
         &["nix-store", "--query", "--referrers", "SOURCE"],

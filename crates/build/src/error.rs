@@ -4,6 +4,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
+use std::time::Duration;
 
 use store::{Encoding, Hash, StorePath};
 
@@ -66,6 +67,20 @@ pub enum Error {
         status: ExitStatus,
         /// The last lines of its output.
         end: String,
+    },
+    /// The builder was ended after a time that the options limit.
+    #[error(
+        "Cannot build '{derivation}'.\nReason: timed out after {} seconds{}",
+        limit.as_secs(),
+        if *is_silence { " of silence" } else { "" }
+    )]
+    TimedOut {
+        /// The derivation.
+        derivation: StorePath,
+        /// The time.
+        limit: Duration,
+        /// Whether it is the time without output, or that of the whole build.
+        is_silence: bool,
     },
     /// The builder succeeded without creating this output.
     #[error("the builder did not create {0}")]

@@ -126,6 +126,9 @@ impl Server {
     }
 }
 
+/// The settings that every client may change for itself.
+const OF_EVERYBODY: [&str; 3] = ["connect-timeout", "max-silent-time", "timeout"];
+
 /// The variables of the daemon that every client may let a builder see, in lower or upper case. Others may be secret.
 const PUBLIC_VARIABLES: [&str; 7] = [
     "all_proxy",
@@ -212,6 +215,9 @@ pub fn open_store(
     options.jobs = settings.max_jobs;
     options.keep_going = settings.keep_going;
     options.log_lines = settings.log_lines;
+    let limit = |time: Duration| (!time.is_zero()).then_some(time);
+    options.timeout = limit(settings.timeout);
+    options.max_silent_time = limit(settings.max_silent_time);
     if settings.cores > 0 {
         options.cores = settings.cores;
     }
@@ -371,6 +377,7 @@ fn result_of(outcome: &Outcome, outputs: Outputs) -> Option<BuildResult> {
             match &**error {
                 build::Error::NotReproducible(_) => FailureStatus::NotDeterministic,
                 build::Error::Dependencies { .. } => FailureStatus::DependencyFailed,
+                build::Error::TimedOut { .. } => FailureStatus::TimedOut,
                 _ => FailureStatus::PermanentFailure,
             },
             error,
@@ -452,7 +459,9 @@ impl Session {
             let mut changed = settings.clone();
             match changed.set(name, &value) {
                 Ok(()) if changed == settings => {}
-                Ok(()) if self.0.is_trusted || name == "connect-timeout" => settings = changed,
+                Ok(()) if self.0.is_trusted || OF_EVERYBODY.contains(&&**name) => {
+                    settings = changed;
+                }
                 Ok(()) => warnings.push(format!(
                     "ignoring the client-specified setting '{name}', because it is a restricted \
                      setting and you are not a trusted user"
@@ -466,6 +475,8 @@ impl Session {
             warnings.push("nyx does not keep the directories of failed builds".to_owned());
         }
         settings.keep_going = options.keep_going;
+        settings.max_silent_time =
+            u64::try_from(options.max_silent_time).map_or(Duration::ZERO, Duration::from_secs);
         settings.fallback = options.try_fallback;
         settings.max_jobs = usize::try_from(options.max_build_jobs).unwrap_or(usize::MAX);
         settings.cores = usize::try_from(options.build_cores).unwrap_or_default();

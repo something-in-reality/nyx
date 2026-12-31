@@ -67,6 +67,10 @@ pub struct Settings {
     pub keep_going: bool,
     /// `log-lines`
     pub log_lines: usize,
+    /// `timeout`, where 0 stands for no limit.
+    pub timeout: Duration,
+    /// `max-silent-time`, where 0 stands for no limit.
+    pub max_silent_time: Duration,
     /// `system-features`, unless they follow from the machine.
     pub system_features: Option<BTreeSet<String>>,
     /// `sandbox-paths`: what builders see, by its path in the sandbox.
@@ -110,6 +114,8 @@ impl Default for Settings {
             cores: 0,
             keep_going: false,
             log_lines: 25,
+            timeout: Duration::ZERO,
+            max_silent_time: Duration::ZERO,
             system_features: None,
             sandbox_paths,
             substitute: true,
@@ -173,11 +179,13 @@ impl Settings {
             ("log-lines", self.log_lines.to_string()),
             ("max-free", self.max_free.to_string()),
             ("max-jobs", self.max_jobs.to_string()),
+            ("max-silent-time", self.max_silent_time.as_secs().to_string()),
             ("min-free", self.min_free.to_string()),
             ("sandbox-paths", paths.collect::<Vec<_>>().join(" ")),
             ("substitute", self.substitute.to_string()),
             ("substituters", self.substituters.join(" ")),
             ("tarball-ttl", self.tarball_ttl.as_secs().to_string()),
+            ("timeout", self.timeout.as_secs().to_string()),
             ("trusted-public-keys", self.trusted_public_keys.join(" ")),
             ("trusted-users", self.trusted_users.join(" ")),
             ("warn-dirty", self.warn_dirty.to_string()),
@@ -274,6 +282,13 @@ impl Settings {
             "connect-timeout" => {
                 self.connect_timeout =
                     seconds(value).ok_or_else(|| wrong("a number of seconds"))?;
+            }
+            "max-silent-time" => {
+                self.max_silent_time =
+                    seconds(value).ok_or_else(|| wrong("a number of seconds"))?;
+            }
+            "timeout" => {
+                self.timeout = seconds(value).ok_or_else(|| wrong("a number of seconds"))?;
             }
             "min-free" => self.min_free = size(value).ok_or_else(|| wrong("a number of bytes"))?,
             "max-free" => self.max_free = size(value).ok_or_else(|| wrong("a number of bytes"))?,

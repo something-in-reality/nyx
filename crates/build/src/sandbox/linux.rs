@@ -244,6 +244,10 @@ impl Sandbox {
         self.confinement.clone()
     }
 
+    pub(super) fn derivation(&self) -> &StorePath {
+        &self.derivation
+    }
+
     pub(super) fn error(&self, reason: String) -> Error {
         Error::Start { derivation: self.derivation.clone(), reason }
     }

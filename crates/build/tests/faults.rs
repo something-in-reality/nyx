@@ -324,6 +324,37 @@ fn failures() {
     }
 }
 
+/// A builder ends after the time that it has, whether or not it writes, and no earlier.
+#[test]
+#[ignore = "runs builders"]
+fn limits() {
+    let seconds = |seconds| Some(Duration::from_secs(seconds));
+    let steps = "for i in 1 2 3 4 5; do echo; read -t 1 x <&2; done; echo > $out";
+    for (script, timeout, max_silent_time, reason) in [
+        ("read -t 60 x <&2", None, seconds(2), "timed out after 2 seconds of silence"),
+        ("read -t 60 x <&2", seconds(1), seconds(20), "timed out after 1 seconds"),
+        ("while :; do echo a; done", seconds(2), seconds(1), "timed out after 2 seconds"),
+        (steps, seconds(60), seconds(3), ""),
+        ("echo > $out", seconds(u64::MAX), seconds(u64::MAX), ""),
+        ("echo > $out", seconds(u64::MAX / 4), seconds(1 << 40), ""),
+    ] {
+        let root = Root::new();
+        let store = Arc::new(LocalStore::open(root.path()).unwrap());
+        let path = add_script(&store, script, BTreeSet::new());
+        let options = Options { timeout, max_silent_time, ..options() };
+        let start = Instant::now();
+        let result = silent_builder(&store, options).realise(&outputs_of(&store, &path));
+        println!("{script}: {result:?} after {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(script != steps || start.elapsed() > Duration::from_secs(4), "it did not wait");
+        match result {
+            Ok(()) => assert_eq!(reason, "", "it has no end"),
+            Err(error) => assert!(!reason.is_empty() && error.to_string().ends_with(reason)),
+        }
+        check(root.path());
+    }
+}
+
 /// A builder that does not exist is one that fails, as in Nix.
 #[test]
 #[ignore = "runs builders"]

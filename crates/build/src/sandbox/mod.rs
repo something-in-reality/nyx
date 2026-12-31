@@ -26,10 +26,11 @@ use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use bstr::BString;
 use nix::sys::signal::kill;
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Mode, OFlags};
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
 use rustix::process::{Resource, Rlimit, Signal, geteuid, getrlimit, setrlimit, setsid, umask};
@@ -61,6 +62,22 @@ pub(crate) struct Program {
     pub(crate) path: BString,
     pub(crate) arguments: Vec<BString>,
     pub(crate) environment: Vec<(BString, BString)>,
+}
+
+/// How long a program may run.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    pub(crate) total: Option<Duration>,
+    /// The time without output.
+    pub(crate) silence: Option<Duration>,
+}
+
+/// What [`wait_for`] has waited for.
+enum Ready {
+    Output,
+    /// The supervisor has ended.
+    Closed,
+    TimedOut,
 }
 
 /// What the supervisor receives: a line of JSON.
@@ -119,7 +136,8 @@ impl Stop {
 }
 
 impl Sandbox {
-    /// Runs `program` until its output ends, which goes to `log`, or until `stop` ends it.
+    /// Runs `program` until its output ends, which goes to `log`, or until `stop` or one of `limits`
+    /// ends it.
     ///
     /// All processes in the sandbox have ended when this returns, also if it fails.
     pub(crate) fn run(
@@ -127,6 +145,7 @@ impl Sandbox {
         helper: &Path,
         program: Program,
         stop: &Stop,
+        limits: Limits,
         mut log: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<ExitStatus> {
         let (mut output, terminal) = open_terminal(self.user())?;
@@ -154,13 +173,35 @@ impl Sandbox {
         let mut copy = || -> Result<()> {
             socket.write_all(&request).at("socket")?;
             let mut buffer = [0; 1 << 14];
-            // Reading the terminal fails once nobody has it open. The supervisor closes the socket only if it is killed.
-            while wait_for(&output, socket)?
-                && let Ok(length @ 1..) = output.read(&mut buffer)
-            {
-                log(&buffer[..length])?;
+            // There is no limit that is later than what the clock can show.
+            let end = |start: Instant, limit: Option<Duration>| start.checked_add(limit?);
+            let end_of_all = end(Instant::now(), limits.total);
+            loop {
+                let end_of_silence = end(Instant::now(), limits.silence);
+                // There may always be output.
+                let is_over = || end_of_all.is_some_and(|end| end <= Instant::now());
+                let first = end_of_all.into_iter().chain(end_of_silence).min();
+                let ready =
+                    if is_over() { Ready::TimedOut } else { wait_for(&output, socket, first)? };
+                match ready {
+                    // It fails once nobody has the terminal open.
+                    Ready::Output => match output.read(&mut buffer) {
+                        Ok(length @ 1..) => log(&buffer[..length])?,
+                        _ => return Ok(()),
+                    },
+                    // The supervisor closes the socket only if it is killed.
+                    Ready::Closed => return Ok(()),
+                    Ready::TimedOut => {
+                        let is_silence = !is_over();
+                        let limit = if is_silence { limits.silence } else { limits.total };
+                        return Err(Error::TimedOut {
+                            derivation: self.derivation().clone(),
+                            limit: limit.unwrap_or_default(),
+                            is_silence,
+                        });
+                    }
+                }
             }
-            Ok(())
         };
         let copied = copy();
         let mut answer = Vec::new();
@@ -180,20 +221,24 @@ impl Sandbox {
     }
 }
 
-/// Waits until `output` can be read or has ended. Returns whether the other side of `socket` is still open.
-fn wait_for(output: &File, socket: &UnixStream) -> Result<bool> {
+/// Waits until `output` can be read or has ended, or the other side of `socket` is closed, but not
+/// longer than until `end`.
+fn wait_for(output: &File, socket: &UnixStream, end: Option<Instant>) -> Result<Ready> {
     loop {
         let mut files = [
             PollFd::new(output, PollFlags::IN),
             // Without requested events, this is for the end only.
             PollFd::new(socket, PollFlags::empty()),
         ];
-        match poll(&mut files, None) {
+        let rest = end.map(|end| end.saturating_duration_since(Instant::now()));
+        // Without a limit if it is longer than the system can wait.
+        let rest = rest.and_then(|rest| Timespec::try_from(rest).ok());
+        match poll(&mut files, rest.as_ref()) {
             Err(Errno::INTR) => {}
-            result => {
-                result.map_err(io::Error::from).at("terminal")?;
-                return Ok(files[1].revents().is_empty());
-            }
+            Err(error) => return Err(io::Error::from(error)).at("terminal"),
+            Ok(0) => return Ok(Ready::TimedOut),
+            Ok(_) if files[1].revents().is_empty() => return Ok(Ready::Output),
+            Ok(_) => return Ok(Ready::Closed),
         }
     }
 }

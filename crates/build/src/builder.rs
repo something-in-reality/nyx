@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use std::{env, fmt, thread};
 
 use rustix::process::geteuid;
@@ -18,7 +18,7 @@ use crate::attributes::Attributes;
 use crate::environment::{Environment, resolve_placeholders};
 use crate::log::LogFile;
 use crate::outputs::{self, Output};
-use crate::sandbox::{Program, Sandbox, Stop};
+use crate::sandbox::{Limits, Program, Sandbox, Stop};
 use crate::users::User;
 use crate::{Error, Result, builtins};
 
@@ -35,6 +35,10 @@ pub struct Options {
     pub keep_going: bool,
     /// The number of lines of the output of a failed builder that its error has.
     pub log_lines: usize,
+    /// How long a builder may run.
+    pub timeout: Option<Duration>,
+    /// How long a builder may run without any output.
+    pub max_silent_time: Option<Duration>,
     /// The number of cores that a builder is told to use.
     pub cores: usize,
     /// The systems whose programs this machine can run, such as `x86_64-linux`.
@@ -76,6 +80,8 @@ impl Options {
             jobs: 1,
             keep_going: false,
             log_lines: 25,
+            timeout: None,
+            max_silent_time: None,
             cores: thread::available_parallelism().map_or(1, Into::into),
             systems: systems.iter().map(ToString::to_string).collect(),
             features: features.into_iter().map(ToOwned::to_owned).collect(),
@@ -584,7 +590,8 @@ impl Builder {
             environment: environment.variables.into_iter().collect(),
         };
         let mut file = LogFile::create(&self.store, path)?;
-        let status = sandbox.run(&self.options.sandbox, program, stop, |output| {
+        let limits = Limits { total: self.options.timeout, silence: self.options.max_silent_time };
+        let status = sandbox.run(&self.options.sandbox, program, stop, limits, |output| {
             (self.log)(Event::Output(path, output));
             file.write(output)
         });
