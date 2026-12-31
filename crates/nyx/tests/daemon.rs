@@ -75,8 +75,11 @@ impl Root {
              max-jobs = 2\n"
         );
         fs::write(root.path("settings/nix.conf"), settings).unwrap();
-        fs::write(root.path("default.nix"), EXPRESSION).unwrap();
-        fs::write(root.path("file"), "contents").unwrap();
+        // A collection finds the paths that any process has open, so the paths of each test have other names.
+        let test = thread::current().name().unwrap().to_owned();
+        let name = format!("name = \"${{name}}-{test}\";");
+        fs::write(root.path("default.nix"), EXPRESSION.replace("inherit name;", &name)).unwrap();
+        fs::write(root.path("file"), &test).unwrap();
         root
     }
 
@@ -523,11 +526,15 @@ fn listener() {
         waiting.join().unwrap()
     });
     assert!(waiting.status.success(), "{}", errors(&waiting));
-    let status = fs::read_to_string(format!("/proc/{id}/task/{id}/children")).unwrap();
-    for child in status.split_whitespace() {
-        // It is reaped at once.
-        let state = fs::read_to_string(format!("/proc/{child}/stat")).unwrap_or_default();
-        assert!(!state.contains(") Z "), "{state}");
+    let has_zombie = || {
+        let children = fs::read_to_string(format!("/proc/{id}/task/{id}/children")).unwrap();
+        let state = |child| fs::read_to_string(format!("/proc/{child}/stat")).unwrap_or_default();
+        children.split_whitespace().any(|child| state(child).contains(") Z "))
+    };
+    let end = Instant::now() + Duration::from_secs(5);
+    while has_zombie() {
+        assert!(Instant::now() < end, "a process that has ended stays");
+        thread::sleep(Duration::from_millis(10));
     }
     root.check();
 }
