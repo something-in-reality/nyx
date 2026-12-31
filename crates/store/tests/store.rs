@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -17,8 +18,9 @@ use common::{fill, some};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use store::{
-    Algorithm, BinaryCache, Compression, Error, Event, GarbageOptions, LocalStore, Method, NarInfo,
-    PathInfo, Signatures, Store as _, StorePath, copy, nar, set_profile,
+    Algorithm, BinaryCache, Compression, Derivation, Error, Event, GarbageOptions, HashModulo,
+    LocalStore, Method, NarInfo, Outputs, PathInfo, Signatures, Store as _, StorePath, copy, nar,
+    set_profile,
 };
 
 /// Checks that each valid path has its files and its references.
@@ -382,4 +384,38 @@ fn contents_give_the_paths_of_files() {
     check(&contents);
     let names = fs::read_dir(directory.path().join("contents/nix/store")).unwrap();
     assert_eq!(names.count(), 4, "three paths and `.links`");
+}
+
+/// A loss of power can leave a derivation whose file is empty, as it is valid before it is on the disk.
+#[test]
+fn a_damaged_derivation_says_what_to_do() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = LocalStore::open(directory.path()).unwrap();
+    let mut derivation = Derivation::parse(
+        "damaged",
+        br#"Derive([],[],[],"x86_64-linux","/bin/sh",["-c","echo a"],[])"#,
+    )
+    .unwrap();
+    let paths = HashModulo::default().output_paths(&derivation, ["out"], |_| unreachable!());
+    derivation.set_outputs(Outputs::InputAddressed(paths.unwrap())).unwrap();
+    let path = store.add_derivation(&derivation).unwrap();
+    let file = store.real_path(&path);
+    let contents = fs::read_to_string(&file).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    // The last one is a derivation, but another one.
+    for damaged in
+        ["", &"\0".repeat(contents.len()), &contents[..100], &contents.replace("echo a", "echo b")]
+    {
+        fs::write(&file, damaged).unwrap();
+        let error = store.derivation(&path).unwrap_err().to_string();
+        assert!(
+            error.contains(&path.to_string()) && error.contains("nix-store --delete"),
+            "{error}"
+        );
+    }
+    drop(store);
+    let store = LocalStore::open(directory.path()).unwrap();
+    store.delete(&[path.clone()].into()).unwrap();
+    assert_eq!(store.add_derivation(&derivation).unwrap(), path);
+    assert_eq!(store.derivation(&path).unwrap(), derivation);
 }

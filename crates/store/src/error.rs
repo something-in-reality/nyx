@@ -44,6 +44,11 @@ pub enum Error {
     /// The contents of a path are not those that are recorded or that its name requires.
     #[error("{0} has other contents than expected")]
     Contents(StorePath),
+    /// A valid derivation has other contents than its path says, as after a loss of power soon after it was added.
+    #[error(
+        "the derivation {0} is damaged; delete it and what refers to it with `nix-store --delete`, and evaluate again"
+    )]
+    Damaged(StorePath),
     /// A path that is added has neither a content address nor a signature by a trusted key.
     #[error("{0} lacks a signature by a trusted key")]
     Untrusted(StorePath),

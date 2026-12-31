@@ -89,12 +89,18 @@ pub trait Store: fmt::Debug + Send + Sync {
     ///
     /// # Errors
     ///
-    /// If `path` is not a derivation, or cannot be read.
+    /// If `path` is not a derivation, cannot be read, or has other contents than its path says, which is
+    /// [`Error::Damaged`].
     fn derivation(&self, path: &StorePath) -> Result<Derivation> {
         let name = path.derivation_name().ok_or_else(|| Error::Path(path.to_string()))?;
         let mut archive = Vec::new();
         self.archive(path, &mut archive)?;
-        Derivation::parse(name, nar::contents(&archive)?)
+        let derivation = nar::contents(&archive).and_then(|text| Derivation::parse(name, text));
+        match derivation {
+            // The path follows from the contents.
+            Ok(derivation) if derivation.path()? == *path => Ok(derivation),
+            _ => Err(Error::Damaged(path.clone())),
+        }
     }
 
     /// Adds a regular file that is not executable, and returns its path.
