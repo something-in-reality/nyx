@@ -44,7 +44,7 @@
           inherit system;
           name = "shell";
           builder = "/run/current-system/sw/bin/bash";
-          variable = "it's a \n variable";
+          variable = "it's a \n variable: café €";
           shellHook = "export function=$variable$name";
         };
       expression = system: derive system "expression" [ "out" ] ''echo '"value"' > $out'';

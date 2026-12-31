@@ -252,7 +252,9 @@ fn word(value: &Value) -> Option<String> {
     })
 }
 
-fn quote(text: &str) -> String {
+/// The text as one word of bash.
+#[must_use]
+pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

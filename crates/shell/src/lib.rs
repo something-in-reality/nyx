@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use bstr::{BString, ByteSlice as _};
+use build::quote;
 use store::{Build, Derivation, DerivingPath, HashModulo, Outputs, Store, StorePath, nar};
 
 /// The result of an operation of this crate.
@@ -55,17 +56,13 @@ const EXTENDED: [&str; 2] = ["PATH", "XDG_DATA_DIRS"];
 
 /// The value of a variable of bash.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Variable {
-    /// A text.
+enum Variable {
     Text {
-        /// The text.
         value: String,
         /// Whether other programs see it.
         is_exported: bool,
     },
-    /// An array.
     List(Vec<String>),
-    /// An associative array.
     Table(BTreeMap<String, String>),
 }
 
@@ -73,12 +70,12 @@ pub enum Variable {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Environment {
     /// The variables, by their names.
-    pub variables: BTreeMap<String, Variable>,
+    variables: BTreeMap<String, Variable>,
     /// The functions, as bash defines them.
-    pub functions: String,
+    functions: String,
     /// The contents of the files `NIX_ATTRS_SH_FILE` and `NIX_ATTRS_JSON_FILE`, if the derivation has structured
     /// attributes.
-    pub attributes: Option<[String; 2]>,
+    attributes: Option<[String; 2]>,
 }
 
 impl Environment {
@@ -238,10 +235,4 @@ fn remove_checks(derivation: &mut Derivation) {
     } else {
         derivation.environment.insert("name".into(), name.into());
     }
-}
-
-/// The text as one word of bash.
-#[must_use]
-pub fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }

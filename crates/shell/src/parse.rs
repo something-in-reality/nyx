@@ -111,37 +111,46 @@ impl Reader<'_> {
 
     /// A word in the quotes that bash gives it: none, `"…"` or `$'…'`.
     fn word(&mut self) -> Result<String> {
-        let mut word = String::new();
+        // An escape stands for a byte, and several of them for a character.
+        let mut word = Vec::new();
+        let push = |word: &mut Vec<u8>, next: char| {
+            word.extend_from_slice(next.encode_utf8(&mut [0; 4]).as_bytes());
+        };
         if self.skip("$'") {
             while !self.skip("'") {
-                let next = self.next()?;
-                word.push(if next == '\\' { self.escape()? } else { next });
+                match self.next()? {
+                    '\\' => {
+                        let escaped = self.escape()?;
+                        word.push(escaped);
+                    }
+                    next => push(&mut word, next),
+                }
             }
         } else if self.skip("\"") {
             while !self.skip("\"") {
                 let next = self.next()?;
-                word.push(if next == '\\' { self.next()? } else { next });
+                push(&mut word, if next == '\\' { self.next()? } else { next });
             }
         } else {
             let end = self.0.find([']', ' ', ')', '\n']).ok_or(Error::Environment)?;
             let (start, rest) = self.0.split_at(end);
             self.0 = rest;
-            word.push_str(start);
+            word.extend_from_slice(start.as_bytes());
         }
-        Ok(word)
+        Ok(String::from_utf8_lossy(&word).into_owned())
     }
 
-    /// The character for which an escape stands in `$'…'`, after the backslash.
-    fn escape(&mut self) -> Result<char> {
+    /// The byte for which an escape stands in `$'…'`, after the backslash.
+    fn escape(&mut self) -> Result<u8> {
         Ok(match self.next()? {
-            'a' => '\x07',
-            'b' => '\x08',
-            'e' | 'E' => '\x1b',
-            'f' => '\x0c',
-            'n' => '\n',
-            'r' => '\r',
-            't' => '\t',
-            'v' => '\x0b',
+            'a' => 0x07,
+            'b' => 0x08,
+            'e' | 'E' => 0x1b,
+            'f' => 0x0c,
+            'n' => b'\n',
+            'r' => b'\r',
+            't' => b'\t',
+            'v' => 0x0b,
             digit @ '0'..='7' => {
                 let mut code = digit.to_digit(8).unwrap_or_default();
                 for _ in 0..2 {
@@ -150,9 +159,9 @@ impl Reader<'_> {
                         self.next()?;
                     }
                 }
-                char::from_u32(code).ok_or(Error::Environment)?
+                u8::try_from(code).map_err(|_| Error::Environment)?
             }
-            other => other,
+            other => u8::try_from(other).map_err(|_| Error::Environment)?,
         })
     }
 }
@@ -169,6 +178,9 @@ mod tests {
             "declare -a list=([0]=\"a\" [1]=$'b\\t' [10]=\"c d\")\n",
             "declare -A table=([key]=\"1\" [\"a b\"]=\"2\" )\n",
             "declare -a empty=()\n",
+            // In the locale C, and in one with UTF-8.
+            "declare -x bytes=$'caf\\303\\251 \\342\\202\\254\\n'\n",
+            "declare -x characters=\"café €\"\n",
             "declare -x unset\n",
             "declare -ir number=\"3\"\n",
             "declare -- BASH_VERSION=\"5\"\n",
@@ -186,6 +198,8 @@ mod tests {
             ("list", list(&["a", "b\t", "c d"])),
             ("table", Variable::Table(table.into())),
             ("empty", list(&[])),
+            ("bytes", text("café €\n", true)),
+            ("characters", text("café €", true)),
         ]);
         assert_eq!(
             variables,

@@ -9,7 +9,8 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use ::shell::{Environment, quote};
+use ::build::quote;
+use ::shell::Environment;
 use ::store::{DerivingPath, Signatures, StorePath, copy};
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
