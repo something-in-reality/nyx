@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, named_params};
+use rusqlite::{
+    Connection, FileControl, OpenFlags, OptionalExtension as _, TransactionBehavior, named_params,
+};
 
 use crate::{ContentAddress, Encoding, Error, PathInfo, Result, Signature, StorePath};
 
@@ -95,6 +97,12 @@ impl Database {
         connection.set_prepared_statement_cache_capacity(32);
         connection.pragma_update(None, "synchronous", "normal")?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        if !is_read_only {
+            // The files of the log stay when the last connection is closed, as in Nix. One who cannot create them can only
+            // read the database with them. The limit has the log emptied then.
+            connection.file_control(None::<&str>, FileControl::PersistWal(&mut 1))?;
+            connection.pragma_update(None, "journal_size_limit", 1_i64 << 40)?;
+        }
         Ok(Self { connection })
     }
 

@@ -421,3 +421,22 @@ fn a_damaged_derivation_says_what_to_do() {
     assert_eq!(store.add_derivation(&derivation).unwrap(), path);
     assert_eq!(store.derivation(&path).unwrap(), derivation);
 }
+
+/// A user who may not write to the store reads its database, whether or not another process has it
+/// open.
+#[test]
+fn a_store_that_nobody_has_open_can_be_read() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = {
+        let store = LocalStore::open(directory.path()).unwrap();
+        store.add_text("a", b"", BTreeSet::new()).unwrap()
+    };
+    let database = directory.path().join("nix/var/nix/db");
+    let set_mode = |mode| fs::set_permissions(&database, fs::Permissions::from_mode(mode)).unwrap();
+    let log = || fs::metadata(database.join("db.sqlite-wal")).map(|log| log.len());
+    set_mode(0o555);
+    let paths = LocalStore::open_read_only(directory.path()).and_then(|store| store.paths());
+    set_mode(0o755);
+    assert_eq!(paths.unwrap(), [path].into());
+    assert_eq!(log().unwrap(), 0, "the log of the database takes no space");
+}
