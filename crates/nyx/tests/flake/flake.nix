@@ -32,6 +32,8 @@
           mkdir -p $out/bin
           { echo "#!/bin/sh"; echo 'echo "''${0##*/}" "$@"'; } > $out/bin/program
           chmod +x $out/bin/program
+          # The C++ Nix kills what has closed its output, as `chmod` does just before it ends.
+          :
         '';
       };
       app = system: {
