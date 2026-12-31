@@ -1,12 +1,12 @@
 //! Garbage collection.
 
 use std::collections::{BTreeSet, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::{fmt, io};
 
@@ -15,7 +15,7 @@ use rustix::fs::{FallocateFlags, fallocate, statvfs};
 use crate::database::Relation;
 use crate::error::IoContext as _;
 use crate::roots::{self, Requests};
-use crate::{Error, Event, LocalStore, Log, Result, Store as _, StorePath, lock, tree};
+use crate::{Error, Event, LocalStore, Log, Result, STORE_DIR, Store as _, StorePath, lock, tree};
 
 /// A file that only takes space, as in Nix, and its size.
 const RESERVED: &str = "db/reserved";
@@ -128,6 +128,14 @@ impl Live<'_> {
     }
 }
 
+/// A file in the store directory that belongs to no path that is valid or kept.
+struct Unused {
+    path: PathBuf,
+    /// The lock of a directory that a process may unpack into. One that waits for it gets it once
+    /// this is dropped.
+    lock: Option<File>,
+}
+
 /// The number of bytes in MiB or GiB, rounded down to a tenth.
 fn with_unit(bytes: u64) -> String {
     let (shift, unit) = if bytes < 1 << 30 { (20, "MiB") } else { (30, "GiB") };
@@ -135,16 +143,28 @@ fn with_unit(bytes: u64) -> String {
 }
 
 impl LocalStore {
-    /// The valid paths that [`LocalStore::collect_garbage`] would remove.
+    /// What [`LocalStore::collect_garbage`] would remove from the store directory: the valid paths
+    /// that no root needs, and the files that belong to no valid path.
     ///
     /// # Errors
     ///
-    /// If the roots or the database cannot be read.
-    pub fn dead_paths(&self, options: GarbageOptions) -> Result<Vec<StorePath>> {
+    /// If the roots, the store directory or the database cannot be read.
+    pub fn dead_paths(&self, options: GarbageOptions) -> Result<BTreeSet<PathBuf>> {
         let live = self.live(options, |_| true, &mut Vec::new())?;
-        let mut paths = self.paths()?;
-        paths.retain(|path| !live.contains(path));
-        Ok(paths.into_iter().collect())
+        let mut names: BTreeSet<OsString> = BTreeSet::new();
+        for path in self.paths()? {
+            if !live.contains(&path) {
+                names.insert(path.base_name().into());
+            }
+        }
+        let directory = self.store_dir();
+        for entry in fs::read_dir(directory).at(directory)? {
+            let name = entry.at(directory)?.file_name();
+            if self.unused(&name, &live)?.is_some() {
+                names.insert(name);
+            }
+        }
+        Ok(names.into_iter().map(|name| Path::new(STORE_DIR).join(name)).collect())
     }
 
     /// What the roots need of which `is_counted` accepts the file.
@@ -287,8 +307,8 @@ impl LocalStore {
         Ok(status.f_bavail * status.f_frsize)
     }
 
-    /// Waits until no other process collects garbage, and keeps others from it. Frees the space that
-    /// a collection needs on a full disk.
+    /// Waits until no other process collects garbage, and keeps others from it. Frees the space
+    /// that a collection needs on a full disk.
     fn lock_collections(&self) -> Result<File> {
         let path = self.state_dir().join("gc.lock");
         let lock = lock::open(&path)?;
@@ -358,35 +378,45 @@ impl LocalStore {
         Ok(garbage)
     }
 
-    /// Removes a file in the store directory, unless it belongs to a path that is valid or kept, or
-    /// a process holds a lock on it. Returns the number of bytes that this frees.
-    fn remove_unused(&self, name: &OsStr, live: &Live<'_>) -> Result<u64> {
+    /// The file `name` in the store directory, unless it belongs to a path that is valid or kept,
+    /// or a process holds a lock on it.
+    fn unused(&self, name: &OsStr, live: &Live<'_>) -> Result<Option<Unused>> {
         let text = name.to_str().unwrap_or_default();
         let is_kept = text.get(..32).is_some_and(|hash| live.hash_parts.contains(hash));
         if name == ".links" || is_kept {
-            return Ok(0);
+            return Ok(None);
         }
         if let Ok(path) = StorePath::from_base_name(text)
             && self.is_valid(&path)?
         {
-            return Ok(0);
+            return Ok(None);
         }
         let path = self.store_dir().join(name);
-        let is_gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-        let mut directory = None;
+        let mut lock = None;
         if name.as_bytes().starts_with(b"tmp-") && path.is_dir() {
-            directory = match File::open(&path) {
-                Err(error) if is_gone(&error) => return Ok(0),
-                directory => Some(directory.at(&path)?),
+            let directory = match File::open(&path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                directory => directory.at(&path)?,
             };
+            if directory.try_lock().is_err() {
+                return Ok(None);
+            }
+            lock = Some(directory);
         }
-        // A process that waits for the lock gets it after the directory is removed.
-        if directory.as_ref().is_some_and(|directory| directory.try_lock().is_err()) {
-            return Ok(0);
-        }
+        Ok(Some(Unused { path, lock }))
+    }
+
+    /// Removes the file `name` in the store directory if it is unused. Returns the number of bytes
+    /// that this frees.
+    fn remove_unused(&self, name: &OsStr, live: &Live<'_>) -> Result<u64> {
+        let Some(Unused { path, lock }) = self.unused(name, live)? else { return Ok(0) };
         match tree::remove(&path) {
             // The process that made it has removed it before it was locked here.
-            Err(Error::Io { source, .. }) if directory.is_some() && is_gone(&source) => Ok(0),
+            Err(Error::Io { source, .. })
+                if lock.is_some() && source.kind() == io::ErrorKind::NotFound =>
+            {
+                Ok(0)
+            }
             result => result,
         }
     }

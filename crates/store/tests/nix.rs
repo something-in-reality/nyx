@@ -394,11 +394,24 @@ fn garbage() {
         for path in some(&mut random, &paths, 2) {
             store.add_temp_root(&path).unwrap();
         }
+        // What a process leaves that is killed.
+        let names = [
+            "00000000000000000000000000000000-a",
+            "11111111111111111111111111111111-a.lock",
+            "22222222222222222222222222222222-a.tmp-1-2",
+            "tmp-1-2",
+            "unknown",
+        ];
+        for name in names {
+            fs::create_dir_all(directory.path().join("nix/store").join(name).join("a")).unwrap();
+        }
         let options = GarbageOptions {
             keep_derivations: seed % 2 == 0,
             keep_outputs: seed % 4 < 2,
             ..GarbageOptions::default()
         };
+        let dead = store.dead_paths(options).unwrap();
+        // Nix 2.35 removes what has no name of a store path here.
         let output = nix(
             "nix-store",
             &[
@@ -414,10 +427,17 @@ fn garbage() {
                 "--print-dead",
             ],
         );
-        let expected: BTreeSet<StorePath> =
-            output.lines().map(|line| line.parse().unwrap()).collect();
-        assert_eq!(BTreeSet::from_iter(store.dead_paths(options).unwrap()), expected);
-        assert_eq!(BTreeSet::from_iter(store.collect_garbage(options).unwrap().paths), expected);
+        let expected: BTreeSet<PathBuf> = output.lines().map(PathBuf::from).collect();
+        assert_eq!(dead, expected);
+        assert!(names.iter().all(|name| expected.contains(&Path::new(STORE_DIR).join(name))));
+        fs::create_dir_all(directory.path().join("nix/store/unknown/a")).unwrap();
+        let live = store.paths().unwrap();
+        let live = live.iter().filter(|path| !expected.contains(Path::new(&path.to_string())));
+        let live: BTreeSet<_> = live.cloned().collect();
+        store.collect_garbage(options).unwrap();
+        assert_eq!(store.paths().unwrap(), live);
+        let files = fs::read_dir(directory.path().join("nix/store")).unwrap().count();
+        assert_eq!(files, live.len() + 1, "only `.links` is not valid");
         verify(directory.path());
         count += paths.len();
     }

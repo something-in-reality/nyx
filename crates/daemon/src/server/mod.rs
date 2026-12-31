@@ -872,13 +872,13 @@ impl DaemonStore for Session {
                 max_freed,
             };
             let mut freed = 0;
-            let paths: Vec<StorePath> = match action {
+            let files = |paths: Vec<StorePath>| -> BTreeSet<PathBuf> {
+                paths.iter().map(|path| path.to_string().into()).collect()
+            };
+            let paths = match action {
                 GCAction::ReturnLive => {
-                    let mut paths = tools.store.paths()?;
-                    for path in tools.store.dead_paths(options)? {
-                        paths.remove(&path);
-                    }
-                    paths.into_iter().collect()
+                    let paths = files(tools.store.paths()?.into_iter().collect());
+                    &paths - &tools.store.dead_paths(options)?
                 }
                 GCAction::ReturnDead => tools.store.dead_paths(options)?,
                 GCAction::DeleteDead if !asked.is_empty() => {
@@ -895,13 +895,13 @@ impl DaemonStore for Session {
                         session.0.events.report(Event::Message(&warning));
                     }
                     freed = garbage.freed;
-                    garbage.paths
+                    files(garbage.paths)
                 }
             };
             let mut response = CollectGarbageResponse::default();
             response.bytes_freed = freed;
             response.paths_deleted =
-                paths.iter().map(|path| path.to_string().into_bytes().into()).collect();
+                paths.iter().map(|path| path.as_os_str().as_bytes().to_vec().into()).collect();
             Ok(response)
         })
     }

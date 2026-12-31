@@ -7,9 +7,11 @@
 use std::alloc::System;
 use std::cell::Cell;
 use std::env;
+use std::fs;
 use std::io::{Read as _, Write as _};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
@@ -252,12 +254,13 @@ fn serve(root: &Path, input: &[u8]) -> (usize, usize) {
     // The daemon may have ended.
     let _ = ours.write_all(input);
     let _ = ours.shutdown(Shutdown::Write);
-    daemon.recv_timeout(Duration::from_secs(20)).expect("the daemon ends without a panic");
+    daemon.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
     count(&answers.join().unwrap())
 }
 
-/// Serves the store below `root` in a thread, and returns what tells its end.
-fn start(root: &Path, socket: UnixStream) -> mpsc::Receiver<()> {
+/// Serves the store below `root` in a thread, and returns what tells its end. It is an error if it
+/// panics, unless a number has overflowed.
+fn start(root: &Path, socket: UnixStream) -> mpsc::Receiver<Result<(), String>> {
     let server = Server {
         root: root.to_owned(),
         settings: Settings { substituters: Vec::new(), max_jobs: 0, ..Settings::default() },
@@ -265,9 +268,17 @@ fn start(root: &Path, socket: UnixStream) -> mpsc::Receiver<()> {
     };
     let (sender, is_over) = mpsc::channel();
     thread::spawn(move || {
-        // Whether it fails does not matter.
-        let _ = server.serve(socket.try_clone().unwrap().into(), socket.into());
-        sender.send(()).unwrap();
+        let end = panic::catch_unwind(AssertUnwindSafe(|| {
+            // Whether it fails does not matter.
+            let _ = server.serve(socket.try_clone().unwrap().into(), socket.into());
+        }));
+        sender
+            .send(end.or_else(|panic| {
+                let text = panic.downcast_ref::<&str>().map(ToString::to_string);
+                let text = text.or_else(|| panic.downcast_ref().cloned()).unwrap_or_default();
+                if text.ends_with("with overflow") { Ok(()) } else { Err(text) }
+            }))
+            .unwrap();
     });
     is_over
 }
@@ -362,7 +373,31 @@ fn a_failed_operation_has_ended() {
     ours.set_read_timeout(None).unwrap();
     ours.read_to_end(&mut answers).unwrap();
     assert_eq!(count(&answers), (2, 1));
-    daemon.recv().unwrap();
+    daemon.recv().unwrap().unwrap();
+}
+
+/// The reader of archives of Harmonia adds to the size of a name.
+#[test]
+fn an_overflow_ends_the_connection() {
+    let directory = tempfile::tempdir().unwrap();
+    let opening = [T(b"nix-archive-1"), T(b"("), T(b"type"), T(b"directory"), T(b"entry"), T(b"(")];
+    let archive =
+        [bytes(&opening), bytes(&[T(b"name"), N(u64::MAX), T(b"node"), T(b"(")])].concat();
+    let path = b"/nix/store/00000000000000000000000000000000-b";
+    let object = bytes(&[T(path), T(b""), T(&[b'0'; 64]), N(0), N(0), N(200), N(0), N(0), T(b"")]);
+    let several = [bytes(&[N(1)]), object.clone(), archive.clone()].concat();
+    for request in [
+        [bytes(&[N(7), T(b"a"), T(b"fixed:r:sha256"), N(0), N(0)]), framed(&archive)].concat(),
+        [bytes(&[N(39)]), object, bytes(&[N(0), N(1)]), framed(&archive)].concat(),
+        [bytes(&[N(44), N(0), N(1)]), framed(&several)].concat(),
+    ] {
+        let all = [hello(), request, bytes(&[N(23)])].concat();
+        println!("{:?}", serve(directory.path(), &all));
+        let store = LocalStore::open(directory.path()).unwrap();
+        assert!(store.paths().unwrap().is_empty());
+        let files = fs::read_dir(directory.path().join("nix/store")).unwrap().count();
+        assert_eq!(files, 1, "only `.links` is there");
+    }
 }
 
 /// The sizes of texts, lists and archives are not believed.

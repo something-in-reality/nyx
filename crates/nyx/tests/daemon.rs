@@ -305,6 +305,13 @@ fn operations_have_the_results_of_nix() {
     }
     let mut compared = 0;
     for command in commands {
+        if command.contains(&"--print-dead") {
+            // What a process leaves that is killed.
+            let left = ["00000000000000000000000000000000-a", "tmp-1-2", "unknown"];
+            for (root, name) in roots.iter().flat_map(|root| left.map(|name| (root, name))) {
+                fs::create_dir_all(root.path("store/nix/store").join(name).join("a")).unwrap();
+            }
+        }
         let mut results = Vec::new();
         for (root, daemon) in roots.iter().zip(&daemons) {
             let kept = fs::read_link(root.path("kept"));
@@ -583,6 +590,60 @@ fn connections_of_a_user() {
         assert!(Instant::now() < end, "a connection that has ended still counts");
         clients.extend(is_served());
     }
+}
+
+/// A number of a client that overflows ends its connection, and no other one.
+#[test]
+#[ignore = "runs nix"]
+fn overflow() {
+    let root = Root::new();
+    let daemon = root.serve(Kind::Nyx, None);
+    let mut other = root.client(&daemon, "nix", &["build", "--no-link", "-f", ".", "brief"]);
+    let mut other = other.spawn().unwrap();
+    let text = |text: &str| {
+        let mut bytes = (text.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(text.bytes());
+        bytes.resize(bytes.len().next_multiple_of(8), 0);
+        bytes
+    };
+    let numbers = |numbers: &[u64]| -> Vec<u8> {
+        numbers.iter().flat_map(|number| number.to_le_bytes()).collect()
+    };
+    let path = "/nix/store/00000000000000000000000000000000-a";
+    let object = [
+        [
+            numbers(&[1]),
+            text(path),
+            text(""),
+            text(&"0".repeat(64)),
+            numbers(&[0, 0, 200, 0, 0, 0]),
+        ]
+        .concat(),
+        ["nix-archive-1", "(", "type", "directory", "entry", "(", "name"].map(text).concat(),
+        // The size of the name.
+        numbers(&[u64::MAX, 0]),
+    ]
+    .concat();
+    let mut client = UnixStream::connect(daemon.log.with_extension("")).unwrap();
+    client
+        .write_all(
+            &[
+                numbers(&[0x6e69_7863, 0x126, 0, 0, 0, 44, 0, 1, object.len() as u64]),
+                object,
+                numbers(&[0]),
+            ]
+            .concat(),
+        )
+        .unwrap();
+    let mut answers = Vec::new();
+    client.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    client.read_to_end(&mut answers).unwrap();
+    let log = fs::read_to_string(&daemon.log).unwrap();
+    assert!(log.contains("with overflow"), "{log}");
+    assert!(other.wait().unwrap().success());
+    root.ask(&daemon, "nix", &["path-info", "--all"]);
+    assert!(!root.path("store").join(&path[1..]).exists());
+    root.check();
 }
 
 /// systemd passes the socket.

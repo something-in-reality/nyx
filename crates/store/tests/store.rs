@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
@@ -61,7 +61,9 @@ fn garbage_is_what_no_root_needs() {
         check(&store);
         let mut garbage = store.collect_garbage(options).unwrap().paths;
         garbage.extend(limited.paths);
-        garbage.sort();
+        let mut garbage: BTreeSet<PathBuf> =
+            garbage.iter().map(|path| path.to_string().into()).collect();
+        garbage.insert("/nix/store/unknown".into());
         assert_eq!(garbage, expected);
         check(&store);
         assert!(roots.iter().all(|path| store.is_valid(path).unwrap()));
