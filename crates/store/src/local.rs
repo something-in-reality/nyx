@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::path::{self, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -54,6 +54,7 @@ impl LocalStore {
     ///
     /// If the store cannot be created or read, or has another version.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
+        fs::create_dir_all(&root).at(root.as_ref())?;
         let (directory, state) = directories(root.as_ref())?;
         let links = directory.join(".links");
         let state_dirs = ["db", "gc-socket", "gcroots/auto", "profiles", "temproots"];
@@ -472,9 +473,9 @@ fn has_content_address(info: &PathInfo, files: &Path, address: &ContentAddress) 
     Ok(path == info.path && hash == address.hash)
 }
 
-/// The directories of the store paths and of the state.
+/// The directories of the store paths and of the state, without a symbolic link in `root`.
 fn directories(root: &Path) -> Result<(PathBuf, PathBuf)> {
-    let root = path::absolute(root).at(root)?;
+    let root = fs::canonicalize(root).at(root)?;
     Ok((root.join(STORE_DIR.trim_start_matches('/')), root.join("nix/var/nix")))
 }
 

@@ -143,6 +143,19 @@ fn a_copy_keeps_its_closure_from_the_start() {
 }
 
 #[test]
+fn a_store_knows_its_directory_by_one_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap().join("store");
+    let link = directory.path().join("link");
+    std::os::unix::fs::symlink("store", &link).unwrap();
+    let path = LocalStore::open(&root).unwrap().add_text("a", b"", BTreeSet::new()).unwrap();
+    for name in [&link, &link.join("../store")] {
+        let store = LocalStore::open(name).unwrap();
+        assert!(store.real_path(&path).starts_with(&root), "{}", name.display());
+    }
+}
+
+#[test]
 fn a_relative_root_becomes_absolute() {
     let directory = tempfile::tempdir_in(".").unwrap();
     let store =
