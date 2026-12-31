@@ -366,8 +366,9 @@ fn find_in_processes(roots: &mut BTreeSet<(StorePath, PathBuf)>) -> Result<()> {
     Ok(())
 }
 
-/// What was read about a process, or `None` if it has ended, or is one of another user that this one cannot read. Another
-/// error, such as too many open files, says nothing about what the process uses.
+/// What was read about a process, or `None` if it has ended, is one of another user that this one cannot read, or uses a
+/// path that is too long for the kernel to name, which every user can make. Another error, such as too
+/// many open files, says nothing about what the process uses.
 #[cfg(target_os = "linux")]
 fn of_process<T>(result: io::Result<T>, path: &Path) -> Result<Option<T>> {
     use rustix::io::Errno;
@@ -375,7 +376,9 @@ fn of_process<T>(result: io::Result<T>, path: &Path) -> Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(error) => match Errno::from_io_error(&error) {
-            Some(Errno::NOENT | Errno::SRCH | Errno::ACCESS | Errno::PERM) => Ok(None),
+            Some(Errno::NOENT | Errno::SRCH | Errno::ACCESS | Errno::PERM | Errno::NAMETOOLONG) => {
+                Ok(None)
+            }
             _ => Err(error).at(path),
         },
     }
@@ -689,6 +692,28 @@ mod tests {
         assert!(!is_of_user("/nix/var/nix/root"));
         assert!(!is_of_user("/nix"));
         assert!(!is_of_user("/nix/var"));
+    }
+
+    /// Every user can start one, and does not end the collections of all with it.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_process_in_a_directory_with_a_long_path_is_no_error() {
+        use std::io::{BufRead as _, BufReader};
+        use std::process::{Command, Stdio};
+
+        let directory = tempfile::tempdir().unwrap();
+        let script =
+            "for i in $(seq 25); do mkdir $0 && cd -P $0 2> /dev/null; done; echo; read line";
+        let mut shell = Command::new("sh");
+        shell.args(["-c", script, &"x".repeat(200)]).current_dir(&directory);
+        let mut shell = shell.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        BufReader::new(shell.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
+        let link = fs::read_link(format!("/proc/{}/cwd", shell.id()));
+        let found = find_in_processes(&mut BTreeSet::new());
+        drop(shell.stdin.take());
+        shell.wait().unwrap();
+        assert_eq!(Errno::from_io_error(&link.unwrap_err()), Some(Errno::NAMETOOLONG));
+        assert!(found.is_ok(), "{found:?}");
     }
 
     #[test]
