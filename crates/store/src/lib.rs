@@ -36,7 +36,7 @@ pub use local::LocalStore;
 pub use lock::LockFile;
 pub use manage::Manage;
 pub use object::Kind;
-pub use path::{ContentAddress, Method, STORE_DIR, StorePath};
+pub use path::{ContentAddress, Method, STATE_DIR, STORE_DIR, StorePath};
 pub use profile::{Generation, delete_generations, generations, set_profile, switch_generation};
 pub use roots::replace_link;
 pub use store::{

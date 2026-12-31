@@ -139,7 +139,7 @@ impl Sandbox {
             fs::DirBuilder::new().mode(mode).create(&path).at(&path)?;
             chown(&path, self.user, self.user).at(&path)?;
         }
-        for name in ["build", "dev/pts", "dev/shm", "etc", "nix/store", "proc", "tmp"] {
+        for name in ["build", "dev/pts", "dev/shm", "etc", &STORE_DIR[1..], "proc", "tmp"] {
             let path = self.confinement.root.join(name);
             fs::create_dir_all(&path).at(&path)?;
         }

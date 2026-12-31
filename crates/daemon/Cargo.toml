@@ -12,6 +12,7 @@ server = ["dep:build", "dep:bytes", "dep:harmonia-daemon", "dep:harmonia-store-b
 anstream = "1"
 build = { path = "../build", optional = true }
 bytes = { version = "1", optional = true }
+const_format = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 harmonia-daemon = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa", optional = true }
 harmonia-protocol = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" }

@@ -33,6 +33,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use anstream::adapter::strip_str;
+use const_format::concatcp;
 use futures_util::{StreamExt as _, stream};
 use harmonia_protocol::daemon::wire::SizedStream;
 use harmonia_protocol::daemon::wire::types2::{BuildMode, CollectGarbageResponse, GCAction};
@@ -43,14 +44,15 @@ use harmonia_store_remote::{
 };
 use store::{
     Build, Dead, DerivingPath, Event, Garbage, GarbageOptions, Log, Manage, Missing, PathInfo,
-    Relation, STORE_DIR, Signatures, Store, StorePath, WriteArchive, replace_link, with_archives,
+    Relation, STATE_DIR, STORE_DIR, Signatures, Store, StorePath, WriteArchive, replace_link,
+    with_archives,
 };
 use tokio::io::{AsyncReadExt as _, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, pipe};
 use tokio::runtime::{self, Runtime};
 
 /// The socket of the daemon that manages the store of the system.
-pub const SOCKET: &str = "/nix/var/nix/daemon-socket/socket";
+pub const SOCKET: &str = concatcp!(STATE_DIR, "/daemon-socket/socket");
 
 const BUFFER: usize = 1 << 16;
 
@@ -190,7 +192,8 @@ impl Daemon {
             stream.set_nonblocking(true).map_err(store::Error::Stream)?;
             let stream = tokio::net::UnixStream::from_std(stream).map_err(store::Error::Stream)?;
             let (reader, writer) = stream.into_split();
-            let handshake = DaemonClient::builder().connect(reader, writer);
+            let builder = DaemonClient::builder().set_store_dir(&convert::store_dir()?);
+            let handshake = builder.connect(reader, writer);
             Ok(daemon.follow(handshake).await.map_err(convert_error)?)
         })?;
         *daemon.client.lock().unwrap_or_else(PoisonError::into_inner) = Some(client);

@@ -16,8 +16,8 @@ use crate::roots::{self, TempRoots};
 use crate::tree::{self, Temporary};
 use crate::{
     Algorithm, ContentAddress, Dead, Derivation, Error, Garbage, GarbageOptions, Hash, Hasher,
-    Manage, Method, Outputs, PathInfo, PublicKey, Result, STORE_DIR, Signature, Signatures, Store,
-    StorePath, WriteArchive, nar, with_archives,
+    Manage, Method, Outputs, PathInfo, PublicKey, Result, STATE_DIR, STORE_DIR, Signature,
+    Signatures, Store, StorePath, WriteArchive, nar, with_archives,
 };
 
 /// The version of the database that Nix 2.35 writes.
@@ -141,7 +141,7 @@ impl LocalStore {
     }
 
     /// The directory of the database, the roots and the files with which processes agree:
-    /// `nix/var/nix` below the root.
+    /// [`STATE_DIR`] below the root.
     #[must_use]
     pub fn state_dir(&self) -> &Path {
         &self.state
@@ -482,7 +482,8 @@ fn has_content_address(info: &PathInfo, files: &Path, address: &ContentAddress) 
 /// The directories of the store paths and of the state, without a symbolic link in `root`.
 fn directories(root: &Path) -> Result<(PathBuf, PathBuf)> {
     let root = fs::canonicalize(root).at(root)?;
-    Ok((root.join(STORE_DIR.trim_start_matches('/')), root.join("nix/var/nix")))
+    let below = |directory: &str| root.join(directory.trim_start_matches('/'));
+    Ok((below(STORE_DIR), below(STATE_DIR)))
 }
 
 /// Hashes what is read.

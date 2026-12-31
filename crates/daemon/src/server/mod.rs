@@ -110,7 +110,7 @@ impl Server {
             let writer = pipe::Sender::from_owned_fd_unchecked(output).map_err(Error::Stream)?;
             let (greeted, greeting) = oneshot::channel();
             let client = Client { server: self, is_trusted, greeted };
-            let builder = server::Builder::new();
+            let builder = server::Builder::new().set_store_dir(convert::store_dir()?);
             let mut serving = pin!(builder.serve_connection(reader, writer, client));
             let result = select! {
                 result = &mut serving => result,

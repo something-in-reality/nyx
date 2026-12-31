@@ -5,11 +5,22 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use const_format::concatcp;
+
 use crate::hash::{decode_nix32, encode_nix32};
 use crate::{Algorithm, Encoding, Error, Hash, Result};
 
+/// What the store and its state are below, unless `NYX_PREFIX` is set while this is built.
+const PREFIX: &str = match option_env!("NYX_PREFIX") {
+    Some(prefix) => prefix,
+    None => "/nix",
+};
+
 /// The store directory. It is part of the hash of every store path.
-pub const STORE_DIR: &str = "/nix/store";
+pub const STORE_DIR: &str = concatcp!(PREFIX, "/store");
+
+/// The directory of the database, the roots and the files with which processes agree.
+pub const STATE_DIR: &str = concatcp!(PREFIX, "/var/nix");
 
 /// The number of base-32 digits at the start of the base name.
 const HASH_LEN: usize = 32;

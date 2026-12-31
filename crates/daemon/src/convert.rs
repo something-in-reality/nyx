@@ -12,13 +12,17 @@ use harmonia_protocol::valid_path_info::{UnkeyedValidPathInfo, ValidPathInfo};
 #[cfg(feature = "server")]
 use harmonia_store_derivation::derived_path::OutputName;
 use harmonia_store_derivation::derived_path::{DerivedPath, OutputSpec, SingleDerivedPath};
-use store::{Algorithm, DerivingPath, Error, Hash, PathInfo, Result, StorePath};
+use store::{Algorithm, DerivingPath, Error, Hash, PathInfo, Result, STORE_DIR, StorePath};
 
 fn text<T: FromStr>(value: impl Display) -> Result<T>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
     value.to_string().parse().map_err(|error| Error::Other(Box::new(error)))
+}
+
+pub(crate) fn store_dir() -> Result<theirs::StoreDir> {
+    theirs::StoreDir::new(STORE_DIR).map_err(|error| Error::Other(Box::new(error)))
 }
 
 pub(crate) fn path(path: &StorePath) -> Result<theirs::StorePath> {
@@ -46,7 +50,7 @@ pub(crate) fn info(info: &PathInfo) -> Result<ValidPathInfo> {
             ultimate: info.is_built_here,
             signatures: info.signatures.iter().map(text).collect::<Result<_>>()?,
             ca: info.content_address.map(text).transpose()?,
-            store_dir: theirs::StoreDir::default(),
+            store_dir: store_dir()?,
         },
     })
 }
