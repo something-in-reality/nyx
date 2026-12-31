@@ -8,6 +8,7 @@ license.workspace = true
 bumpalo = "3"
 indexmap = "2"
 memchr = "2"
+nix = { version = "0.31", features = ["user"] }
 rustc-hash = "2"
 serde = "1"
 serde_json = "1"

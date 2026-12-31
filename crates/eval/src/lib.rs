@@ -106,6 +106,7 @@ mod data;
 mod error;
 mod eval;
 mod files;
+mod home;
 mod path;
 mod show;
 mod source;
@@ -120,6 +121,7 @@ pub use bumpalo::Bump as Arena;
 pub use data::{Data, Sources, Thunk};
 pub use error::{Error, ErrorKind};
 pub use eval::Evaluator;
+pub use home::home_directory;
 
 use context::Element;
 use eval::Builder;

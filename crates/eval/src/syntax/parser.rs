@@ -594,7 +594,7 @@ impl<'a> Parser<'a, '_, '_> {
         let mut absolute = match text {
             [b'/', ..] => Vec::new(),
             [b'~', ..] => {
-                let home = std::env::home_dir()
+                let home = crate::home_directory()
                     .ok_or_else(|| self.error("the home directory is not known"))?;
                 home.into_os_string().into_encoded_bytes()
             }

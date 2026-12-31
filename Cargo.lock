@@ -580,6 +580,7 @@ dependencies = [
  "bumpalo",
  "indexmap",
  "memchr",
+ "nix 0.31.4",
  "rand",
  "rustc-hash",
  "serde",
@@ -635,7 +636,6 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 name = "flake"
 version = "0.1.0"
 dependencies = [
- "data-encoding",
  "eval",
  "flate2",
  "jiff",

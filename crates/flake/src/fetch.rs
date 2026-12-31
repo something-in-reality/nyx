@@ -7,10 +7,12 @@ use std::{
     io::{self, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use store::{
-    Build, ContentAddress, DerivingPath, Encoding, Hash, Method, PathInfo, Store, StorePath,
+    Algorithm, Build, ContentAddress, DerivingPath, Encoding, Hash, Method, PathInfo, Store,
+    StorePath,
 };
 use tempfile::TempDir;
 
@@ -18,8 +20,10 @@ use crate::{
     Attribute, Error, Reference, Registry, Result,
     archive::unpack,
     error::IoContext as _,
-    git::{self, Files, Remote},
+    git::{self, Files, Network, Remote},
     http::Client,
+    reference::git_url,
+    url::Url,
 };
 
 /// Fetches sources to a store.
@@ -31,10 +35,11 @@ pub(crate) struct Fetcher {
     /// Where git repositories and unpacked archives are.
     cache: PathBuf,
     client: Client,
-    /// The command with which `git` connects to other machines, in place of `ssh`.
-    pub(crate) ssh: Option<String>,
     /// What copies sources with a known hash from elsewhere.
     pub(crate) builder: Option<Arc<dyn Build>>,
+    pub(crate) network: Network,
+    /// How long a source without a commit or a hash stays the same for other processes.
+    pub(crate) max_age: Duration,
     pub(crate) registry: RefCell<Registry>,
     /// The access tokens, by the host, or the host with an owner or a repository.
     pub(crate) tokens: BTreeMap<String, String>,
@@ -58,8 +63,9 @@ impl Fetcher {
             directory,
             cache,
             client: Client::new(),
-            ssh: None,
             builder: None,
+            network: Network::default(),
+            max_age: Duration::ZERO,
             registry: RefCell::default(),
             tokens: BTreeMap::new(),
             fetched: RefCell::default(),
@@ -86,6 +92,11 @@ impl Fetcher {
         if let Some(source) = self.fetched.borrow().get(reference) {
             return Ok(source.clone());
         }
+        let is_remembered = is_remote(reference) && expected.is_none();
+        if is_remembered && let Some(source) = self.recall(reference, name)? {
+            self.fetched.borrow_mut().insert(reference.clone(), source.clone());
+            return Ok(source);
+        }
         let mut source = self.fetch_new(reference, name)?;
         let info = self.info(&source.path)?;
         if let Some(expected) = expected
@@ -98,6 +109,9 @@ impl Fetcher {
             });
         }
         source.locked.set("narHash", info.nar_hash.encode(Encoding::Sri).as_str().into());
+        if is_remembered {
+            self.remember(reference, &source.locked)?;
+        }
         self.fetched.borrow_mut().insert(reference.clone(), source.clone());
         Ok(source)
     }
@@ -107,6 +121,44 @@ impl Fetcher {
     fn copy(&self, path: &StorePath) -> bool {
         let paths = [DerivingPath::Constant(path.clone())].into();
         self.builder.as_ref().is_some_and(|builder| builder.realise(&paths).is_ok())
+    }
+
+    /// The file with what a reference has led to.
+    fn memory(&self, reference: &Reference) -> Result<PathBuf> {
+        let key = serde_json::to_string(reference).map_err(io::Error::from).at(&self.cache)?;
+        let name = Hash::of(Algorithm::Sha256, key).encode(Encoding::Nix32);
+        Ok(self.cache.join("sources").join(name))
+    }
+
+    /// What a reference has led to, if this was not too long ago and the store still has it.
+    fn recall(&self, reference: &Reference, name: &str) -> Result<Option<Source>> {
+        let path = self.memory(reference)?;
+        let age = path.metadata().and_then(|file| file.modified()).map(|time| time.elapsed());
+        let is_new = match age {
+            Err(_) => return Ok(None),
+            // The clock may have been changed.
+            Ok(age) => age.is_ok_and(|age| age < self.max_age),
+        };
+        // A commit stays the same.
+        if !(is_new || self.network.is_offline || reference.text("rev").is_some()) {
+            return Ok(None);
+        }
+        let Ok(locked) = serde_json::from_slice::<Reference>(&fs::read(&path).at(&path)?) else {
+            return Ok(None);
+        };
+        let Some(hash) = locked.nar_hash()? else { return Ok(None) };
+        let path = fixed_path(name, Method::Nar, hash)?;
+        Ok(self.store.is_valid(&path)?.then_some(Source { path, locked }))
+    }
+
+    fn remember(&self, reference: &Reference, locked: &Reference) -> Result<()> {
+        let path = self.memory(reference)?;
+        let directory = path.parent().unwrap_or(&self.cache);
+        fs::create_dir_all(directory).at(directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(directory).at(directory)?;
+        serde_json::to_writer(&mut file, locked).map_err(io::Error::from).at(file.path())?;
+        file.persist(&path).map_err(|error| error.error).at(&path)?;
+        Ok(())
     }
 
     /// Fetches a source again when it is needed next.
@@ -142,7 +194,7 @@ impl Fetcher {
                     reference,
                     &self.cache.join("git"),
                     temporary.path(),
-                    self.ssh.as_deref(),
+                    &self.network,
                 )?;
                 match files {
                     Files::Directory => self.add(name, temporary.path(), None, locked),
@@ -156,7 +208,7 @@ impl Fetcher {
                 let token = self.token(&repository);
                 let rev = match reference.text("rev") {
                     Some(rev) => rev.to_ascii_lowercase(),
-                    None => Remote { url: &repository, ssh: None, token }
+                    None => Remote { url: &repository, network: &self.network, token }
                         .find_commit(reference.text("ref"))?,
                 };
                 let mut locked = reference.clone();
@@ -192,7 +244,8 @@ impl Fetcher {
         mut locked: Reference,
     ) -> Result<Source> {
         let temporary = self.temporary()?;
-        let (files, last_modified) = unpack(url, self.client.get(url, token)?, temporary.path())?;
+        let (files, last_modified) =
+            unpack(url, self.client.get(url, token, &self.network)?, temporary.path())?;
         if !locked.0.contains_key("lastModified") {
             locked.set("lastModified", Attribute::Int(last_modified));
         }
@@ -271,9 +324,21 @@ impl Fetcher {
 
     fn add_file(&self, url: &str, name: &str, method: Method) -> Result<StorePath> {
         let mut file = tempfile::NamedTempFile::new_in(self.cache()?).at(&self.cache)?;
-        io::copy(&mut self.client.get(url, None)?, &mut file).at(url)?;
+        io::copy(&mut self.client.get(url, None, &self.network)?, &mut file).at(url)?;
         file.flush().at(file.path())?;
         Ok(self.store.add_files(name, file.path(), method, &|_| true)?)
+    }
+}
+
+/// Whether a source is on another machine. A name in the registry is looked up first.
+fn is_remote(reference: &Reference) -> bool {
+    match reference.kind() {
+        "github" => true,
+        "git" | "tarball" | "file" => {
+            let url = git_url(reference.text("url").unwrap_or_default());
+            Url::parse(&url).is_ok_and(|url| url.scheme != "file")
+        }
+        _ => false,
     }
 }
 

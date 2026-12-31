@@ -14,7 +14,6 @@ use std::{
     thread,
 };
 
-use data_encoding::BASE64;
 use store::{Algorithm, Encoding, Hash};
 
 use crate::{
@@ -23,6 +22,9 @@ use crate::{
 
 /// The hash of a commit that does not exist.
 const NO_COMMIT: &str = "0000000000000000000000000000000000000000";
+
+/// The command with which git gets an access token of GitHub.
+const HELPER: &str = r#"!f() { [ "$1" != get ] || printf 'username=x-access-token\npassword=%s\n' "$NYX_TOKEN"; }; f"#;
 
 /// Where the files of a source are.
 pub(crate) enum Files {
@@ -223,12 +225,12 @@ pub(crate) fn track(directory: &Path, file: &Path) -> Result<()> {
 /// Fetches a source. Returns what is known about it, and where its files are.
 ///
 /// The files of a commit are written to the empty `directory`. Repositories of other machines are kept in `cache`, and
-/// `ssh` is the command that connects to them.
+/// `network` says how to connect to them.
 pub(crate) fn fetch(
     reference: &Reference,
     cache: &Path,
     directory: &Path,
-    ssh: Option<&str>,
+    network: &Network,
 ) -> Result<(Reference, Files)> {
     for name in ["lfs", "verifyCommit"] {
         if reference.flag(name) {
@@ -260,7 +262,7 @@ pub(crate) fn fetch(
             fs::create_dir_all(&repository.0).at(&repository.0)?;
             repository.run(["init", "--quiet", "--bare"])?;
         }
-        let remote = Remote { url: &url, ssh, token: None };
+        let remote = Remote { url: &url, network, token: None };
         let needs_branch = branch.is_none() && rev.is_none();
         let branch =
             if needs_branch { remote.default_branch()? } else { branch.map(str::to_owned) };
@@ -284,11 +286,25 @@ pub(crate) fn fetch(
     Ok((locked, Files::Directory))
 }
 
+/// How other machines are reached.
+#[derive(Debug, Default)]
+pub(crate) struct Network {
+    /// The command with which `git` connects to them, in place of `ssh`.
+    pub(crate) ssh: Option<String>,
+    pub(crate) is_offline: bool,
+}
+
+impl Network {
+    /// Fails if `url` may not be used.
+    pub(crate) fn check(&self, url: &str) -> Result<()> {
+        if self.is_offline { Err(Error::Offline(url.to_owned())) } else { Ok(()) }
+    }
+}
+
 /// A repository of another machine.
 pub(crate) struct Remote<'a> {
     pub(crate) url: &'a str,
-    /// The command in place of `ssh`.
-    pub(crate) ssh: Option<&'a str>,
+    pub(crate) network: &'a Network,
     /// An access token of GitHub.
     pub(crate) token: Option<&'a str>,
 }
@@ -296,14 +312,21 @@ pub(crate) struct Remote<'a> {
 impl Remote<'_> {
     /// The output of a command that connects to the machine.
     fn output(&self, command: &mut Command) -> Result<Vec<u8>> {
-        command.envs(self.ssh.map(|ssh| ("GIT_SSH_COMMAND", ssh)));
+        self.network.check(self.url)?;
+        command.envs(self.network.ssh.as_ref().map(|ssh| ("GIT_SSH_COMMAND", ssh)));
         if let Some(token) = self.token {
-            // Other processes can read the arguments of a command, but not its environment.
-            let credentials = BASE64.encode(format!("x-access-token:{token}").as_bytes());
+            // git asks the helper if this machine wants to know who it is, but not for another one to which this one
+            // leads. Other processes can read the arguments of a command, but not its environment.
+            let Url { scheme, authority, .. } = Url::parse(self.url)?;
+            let key = format!("credential.{scheme}://{}.helper", authority.unwrap_or_default());
             command.envs([
-                ("GIT_CONFIG_COUNT", "1"),
-                ("GIT_CONFIG_KEY_0", "http.extraHeader"),
-                ("GIT_CONFIG_VALUE_0", &format!("Authorization: Basic {credentials}")),
+                ("GIT_CONFIG_COUNT", "2"),
+                // This removes those that the user has.
+                ("GIT_CONFIG_KEY_0", &key),
+                ("GIT_CONFIG_VALUE_0", ""),
+                ("GIT_CONFIG_KEY_1", &key),
+                ("GIT_CONFIG_VALUE_1", HELPER),
+                ("NYX_TOKEN", token),
             ]);
         }
         Repository::output(command)
@@ -425,4 +448,81 @@ fn working_tree(reference: &Reference, repository: &Repository) -> Result<(Refer
         }
     }
     Ok((locked, Files::WorkingTree(repository.0.clone(), files)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Answers one request with `status` and `body`, and returns its lines.
+    fn answer(listener: &TcpListener, status: &str, body: &str) -> String {
+        // A request that does not come is a failure, and not a test without an end.
+        let end = Instant::now() + Duration::from_secs(10);
+        listener.set_nonblocking(true).unwrap();
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) => assert!(Instant::now() < end, "{error}"),
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        stream.set_nonblocking(false).unwrap();
+        let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        let lines: Vec<_> = lines.map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+        let length = body.len();
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+        )
+        .unwrap();
+        lines.join("\n")
+    }
+
+    /// The requests that git sends for a repository with a token, to a machine and to another one to which this one may
+    /// lead, for these answers.
+    fn requests(first: &[&str], second: &[(&str, &str)]) -> [Vec<String>; 2] {
+        let machines = [(), ()].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+        let [here, there] = machines.each_ref().map(|it| it.local_addr().unwrap());
+        let place = format!("http://{there}/a/b/info/refs?service=git-upload-pack");
+        thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                let first = first.iter().map(|status| status.replace("PLACE", &place));
+                let first = first.map(|status| answer(&machines[0], &status, "")).collect();
+                let second = second.iter().map(|(status, body)| answer(&machines[1], status, body));
+                [first, second.collect()]
+            });
+            let url = format!("http://{here}/a/b");
+            let remote = Remote { url: &url, network: &Network::default(), token: Some("secret") };
+            remote.find_commit(None).unwrap_err();
+            server.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn a_token_is_for_one_machine() {
+        let who = "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"a\"";
+        let [first, _] = requests(&[who, "404 Not Found"], &[]);
+        assert!(first[1].contains("Authorization: Basic"), "{first:?}");
+
+        let kind = "200 OK\r\nContent-Type: application/x-git-upload-pack-advertisement";
+        let service = concat!(
+            "001e# service=git-upload-pack\n0000",
+            "000eversion 2\n000cls-refs\n0012fetch=shallow\n0000"
+        );
+        // git sends its next request to the other one by itself.
+        let second = [(kind, service), ("404 Not Found", "")];
+        let [_, second] = requests(&["302 Found\r\nLocation: PLACE"], &second);
+        assert!(second[1].starts_with("POST"), "{second:?}");
+        assert!(!second.concat().contains("Authorization"), "{second:?}");
+    }
+
+    #[test]
+    fn git_is_offline() {
+        let network = Network { is_offline: true, ..Network::default() };
+        let remote = Remote { url: "https://example.org/a", network: &network, token: None };
+        assert!(matches!(remote.find_commit(None), Err(Error::Offline(_))));
+    }
 }

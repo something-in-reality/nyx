@@ -2,6 +2,10 @@
 
 use eval::{Arena, Evaluator, Settings};
 use flake::{Flakes, LocalFlake, LockFile, LockOptions, Reference};
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::Duration;
 use std::{
     cell::RefCell,
     collections::BTreeSet,
@@ -12,6 +16,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex},
 };
+
 use store::{Build, DerivingPath, LocalStore, Missing, Signatures, Store};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -262,4 +267,59 @@ fn a_new_lock_file_belongs_to_the_source() {
     fs::rename(root.join("cache"), root.join("moved-cache")).unwrap();
     let (_, again, changes) = lock();
     assert_eq!((again, changes), (sources, Vec::new()));
+}
+
+/// Serves an archive with the file `flake.nix`, whose output is the number of the request.
+#[expect(clippy::unwrap_used, reason = "a failure is a panic")]
+fn serve_archives() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/a.tar", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let requests = count.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            lines.map_while(std::result::Result::ok).take_while(|line| !line.is_empty()).count();
+            let text = format!("{{ outputs = _: {{ n = {}; }}; }}", requests.fetch_add(1, Relaxed));
+            let mut archive = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_gnu();
+            header.set_size(text.len() as u64);
+            header.set_mode(0o644);
+            archive.append_data(&mut header, "a/flake.nix", text.as_bytes()).unwrap();
+            let archive = archive.into_inner().unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                archive.len()
+            );
+            stream.write_all(&[head.as_bytes(), &archive].concat()).unwrap();
+        }
+    });
+    (url, count)
+}
+
+/// A source without a hash stays the same for the given time, and without the network for ever.
+#[test]
+fn sources_are_remembered() -> Result<()> {
+    let (url, count) = serve_archives();
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(LocalStore::open(directory.path().join("store"))?);
+    let reference = Reference::parse(&format!("tarball+{url}"))?;
+    // Each of them is a process of its own.
+    let fetch = |change: fn(Flakes) -> Flakes| {
+        change(Flakes::new(store.clone(), directory.path().join("cache"))?).fetch(&reference)
+    };
+    let day = |flakes: Flakes| flakes.with_max_age(Duration::from_hours(24));
+    assert!(matches!(fetch(Flakes::offline), Err(flake::Error::Offline(_))));
+    let first = fetch(day)?;
+    assert_eq!(fetch(day)?, first);
+    assert_eq!(count.load(Relaxed), 1);
+    let second = fetch(|flakes| flakes)?;
+    assert_ne!(second, first);
+    assert_eq!(count.load(Relaxed), 2);
+    // The later one counts, also for those that take an old one.
+    assert_eq!(fetch(day)?, second);
+    assert_eq!(fetch(Flakes::offline)?, second);
+    assert_eq!(count.load(Relaxed), 2);
+    Ok(())
 }

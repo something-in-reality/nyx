@@ -92,9 +92,9 @@ pub use reference::{Attribute, Reference};
 pub use registry::Registry;
 pub use update::LockOptions;
 
-use std::{collections::BTreeMap, env, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, env, path::PathBuf, sync::Arc, time::Duration};
 
-use eval::{Data, Evaluator, Thunk};
+use eval::{Data, Evaluator, Thunk, home_directory};
 use store::{Build, Store, StorePath};
 
 use crate::{
@@ -159,7 +159,7 @@ impl LockedFlake<'_> {
 #[must_use]
 pub fn cache_directory() -> Option<PathBuf> {
     let cache = env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
-    let cache = cache.or_else(|| Some(env::home_dir()?.join(".cache")));
+    let cache = cache.or_else(|| Some(home_directory()?.join(".cache")));
     Some(cache?.join("nyx"))
 }
 
@@ -176,7 +176,23 @@ impl Flakes {
     /// Lets `git` connect to other machines with `command` in place of `ssh`. A shell runs the command.
     #[must_use]
     pub fn with_ssh(mut self, command: &str) -> Self {
-        self.fetcher.ssh = Some(command.to_owned());
+        self.fetcher.network.ssh = Some(command.to_owned());
+        self
+    }
+
+    /// Uses what a reference without a commit or a hash has led to, such as the last commit of a branch, for this time.
+    /// Without it, each one is looked up again.
+    #[must_use]
+    pub const fn with_max_age(mut self, age: Duration) -> Self {
+        self.fetcher.max_age = age;
+        self
+    }
+
+    /// Uses nothing from the network, but what was fetched before, whatever its age. Another source is
+    /// [`Error::Offline`].
+    #[must_use]
+    pub const fn offline(mut self) -> Self {
+        self.fetcher.network.is_offline = true;
         self
     }
 

@@ -50,6 +50,9 @@ pub enum Error {
         /// The cause.
         error: Box<ureq::Error>,
     },
+    /// A source is on the network, which may not be used.
+    #[error("cannot fetch '{0}' without the network")]
+    Offline(String),
     /// `git` failed.
     #[error("git: {0}")]
     Git(String),
