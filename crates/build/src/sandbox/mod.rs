@@ -30,11 +30,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use bstr::BString;
-use nix::sys::signal::kill;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Mode, OFlags};
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
-use rustix::process::{Resource, Rlimit, Signal, geteuid, getrlimit, setrlimit, setsid, umask};
+use rustix::process::{Resource, Rlimit, geteuid, getrlimit, setrlimit, setsid, umask};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::stdio::{dup2_stderr, dup2_stdin, dup2_stdout};
 use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
@@ -272,17 +271,11 @@ pub(crate) fn end_processes(helper: &Path, ids: Ids) -> Result<()> {
     command.arg(END).env_clear().stdin(Stdio::null()).stdout(Stdio::null());
     ids.apply(&mut command);
     let status = command.status().at(helper)?;
-    if has_ended_processes(status) {
+    if status.success() {
         Ok(())
     } else {
         Err(Error::Sandbox(format!("cannot end the processes of the user {}", ids.user)))
     }
-}
-
-/// Whether the helper has done its work.
-fn has_ended_processes(status: ExitStatus) -> bool {
-    // On macOS, it ends itself, too.
-    status.success() || cfg!(target_os = "macos") && status.signal() == Some(Signal::KILL.as_raw())
 }
 
 /// Opens a terminal that passes on its output as it is, and returns its two sides.
@@ -310,7 +303,7 @@ pub fn sandbox_main() -> ExitCode {
     let argument = env::args_os().nth(1);
     let result = match argument.as_deref().map(OsStr::as_bytes) {
         Some(it) if it == INSIDE.as_bytes() => run_inside(),
-        Some(it) if it == END.as_bytes() => end_own_processes(),
+        Some(it) if it == END.as_bytes() => end_other_processes().at("processes"),
         _ => supervise(),
     };
     match result {
@@ -323,14 +316,14 @@ pub fn sandbox_main() -> ExitCode {
 }
 
 /// Ends all processes of the user of this one, apart from this one.
-fn end_own_processes() -> Result<()> {
+fn end_other_processes() -> io::Result<()> {
     if geteuid().is_root() {
-        return Err(Error::Sandbox("the processes of root are not those of a builder".to_owned()));
+        return Err(io::Error::other("those of root are not those of a builder"));
     }
-    match kill(nix::unistd::Pid::from_raw(-1), nix::sys::signal::Signal::SIGKILL) {
+    match platform::kill_others() {
         // There is no other process.
-        Err(nix::errno::Errno::ESRCH) => Ok(()),
-        result => result.map_err(io::Error::from).at("processes"),
+        Err(error) if Errno::from_io_error(&error) == Some(Errno::SRCH) => Ok(()),
+        result => result,
     }
 }
 
@@ -441,19 +434,4 @@ fn close_files() -> Result<()> {
         let _ = nix::unistd::close(file);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The processes of the user may still run if somebody has killed the helper.
-    #[test]
-    fn a_helper_that_is_killed_has_failed() {
-        let status = |script| Command::new("sh").args(["-c", script]).status().unwrap();
-        assert!(has_ended_processes(status("exit 0")));
-        assert!(!has_ended_processes(status("exit 1")));
-        assert!(!has_ended_processes(status("kill -15 $$")));
-        assert_eq!(has_ended_processes(status("kill -9 $$")), cfg!(target_os = "macos"));
-    }
 }

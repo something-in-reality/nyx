@@ -332,6 +332,12 @@ pub(super) fn end(_: &Confinement, builder: &Child) -> io::Result<()> {
     kill_process(Pid::from_child(builder), Signal::KILL).map_err(Into::into)
 }
 
+/// Kills all processes that this one may signal, apart from this one.
+pub(super) fn kill_others() -> io::Result<()> {
+    let all = nix::unistd::Pid::from_raw(-1);
+    nix::sys::signal::kill(all, nix::sys::signal::Signal::SIGKILL).map_err(Into::into)
+}
+
 /// Mounts the file systems of the sandbox and makes them the only ones.
 fn mount_all(Confinement { root, mounts, .. }: &Confinement) -> Result<()> {
     let private = MountPropagationFlags::PRIVATE | MountPropagationFlags::REC;

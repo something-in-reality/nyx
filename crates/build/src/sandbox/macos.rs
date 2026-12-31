@@ -212,11 +212,26 @@ pub(super) fn command(confinement: &Confinement, path: &Path) -> Command {
 
 /// Ends the builder and the processes that it has started.
 pub(super) fn end(confinement: &Confinement, builder: &Child) -> io::Result<()> {
-    // Either the processes of its session that are in its group, or all of the user but this one.
-    let id = if confinement.has_own_user { -1 } else { -builder.id().cast_signed() };
-    match kill(Pid::from_raw(id), Signal::SIGKILL) {
+    if confinement.has_own_user {
+        return super::end_other_processes();
+    }
+    // The processes of its session that are in its group.
+    match kill(Pid::from_raw(-builder.id().cast_signed()), Signal::SIGKILL) {
         // There are none.
         Ok(()) | Err(nix::Error::ESRCH | nix::Error::EPERM) => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Kills all processes that this one may signal, apart from this one.
+///
+/// `kill` of the C library asks the system to include the caller, as POSIX says.
+#[expect(unsafe_code, reason = "no crate has the system call with its last argument")]
+pub(super) fn kill_others() -> io::Result<()> {
+    // `SYS_kill` of `sys/syscall.h`.
+    const KILL: libc::c_int = 37;
+    let (all, is_posix): (libc::c_int, libc::c_int) = (-1, 0);
+    // SAFETY: the call takes three integers, and no memory.
+    let status = unsafe { libc::syscall(KILL, all, libc::SIGKILL, is_posix) };
+    if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
