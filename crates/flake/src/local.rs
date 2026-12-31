@@ -100,10 +100,8 @@ impl LocalFlake {
         let arena = Arena::new();
         let mut evaluator = Evaluator::new(&arena, settings)?;
         let reference = Reference::resolve(".", &directory)?;
-        let flake = flakes.get(&mut evaluator, &reference, options)?;
-        if let Some(change) = flake.write_lock(&reference)? {
-            (self.log)(Event::Message(&change));
-        }
+        let log = |change: &str| (self.log)(Event::Message(change));
+        let flake = flakes.lock(&mut evaluator, &reference, options, &log)?;
         read(&mut evaluator, flake.outputs)
     }
 }
@@ -181,17 +179,29 @@ impl Reference {
     ///
     /// If the source is not a directory of this machine, or writing fails.
     pub fn write_lock(&self, lock: &LockFile) -> Result<PathBuf> {
-        let working_tree = if self.kind() == "git" { git::working_directory(self)? } else { None };
-        let source = match (self.kind(), &working_tree) {
-            ("path", _) => self.text("path").map(Path::new),
-            (_, working_tree) => working_tree.as_deref(),
-        };
-        let source = source.ok_or_else(|| Error::NotWritable(self.to_string()))?;
-        let path = source.join(self.directory()).join("flake.lock");
+        let directory = self.local_directory()?;
+        let path =
+            directory.ok_or_else(|| Error::NotWritable(self.to_string()))?.join("flake.lock");
         fs::write(&path, lock.to_string()).at(&path)?;
-        if let Some(repository) = &working_tree {
-            git::track(repository, &path)?;
+        if self.kind() == "git"
+            && let Some(repository) = git::working_directory(self)?
+        {
+            git::track(&repository, &path)?;
         }
         Ok(path)
+    }
+
+    /// The directory on this machine in which `flake.nix` is, if a user works on it.
+    ///
+    /// # Errors
+    ///
+    /// If the repository cannot be read.
+    pub fn local_directory(&self) -> Result<Option<PathBuf>> {
+        let source = match self.kind() {
+            "git" => git::working_directory(self)?,
+            "path" => self.text("path").map(PathBuf::from),
+            _ => None,
+        };
+        Ok(source.map(|source| source.join(self.directory())))
     }
 }

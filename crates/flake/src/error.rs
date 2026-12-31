@@ -64,6 +64,17 @@ pub enum Error {
     /// A feature is missing here that Nix has.
     #[error("{0} is not supported")]
     Unsupported(String),
+    /// The registry does not have a name, or not with this branch or commit.
+    #[error("the registry has no flake '{0}'")]
+    Name(String),
+    /// The file of the registry is malformed.
+    #[error("cannot read the registry '{}': {message}", path.display())]
+    Registry {
+        /// The file.
+        path: PathBuf,
+        /// The cause.
+        message: String,
+    },
     /// `flake.nix` does not have the form of a flake.
     #[error("{0}")]
     Flake(String),

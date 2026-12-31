@@ -34,6 +34,7 @@
 //! | `flake` | Reading `flake.nix` |
 //! | `local` | Flakes in directories that a user works on |
 //! | `lock`, `update` | The lock file, and computing it |
+//! | `registry` | Names of flakes |
 //! | `builtins` | The builtin functions |
 //!
 //! # Sources
@@ -61,11 +62,10 @@
 //!
 //! # Differences from Nix
 //!
-//! - There is no registry, so references such as `nixpkgs` are an error.
+//! - References such as `nixpkgs` need a [`Registry`], of which there is none on the network.
 //! - Submodules, files in LFS, signatures of commits, Mercurial, and sources of the types `gitlab` and `sourcehut` are
 //!   an error.
-//! - A reference to GitHub needs the name of a branch or tag or a whole hash, and not the start of a hash. There are no
-//!   access tokens for it.
+//! - A reference to GitHub needs the name of a branch or tag or a whole hash, and not the start of a hash.
 //! - Archives compressed with bzip2 and zip archives are an error.
 //! - Updating or replacing an input that does not exist is an error and not a warning.
 //! - If [`LockOptions::overrides`] replaces an input of an input, what the flake between them says about the inputs of
@@ -81,6 +81,7 @@ mod http;
 mod local;
 mod lock;
 mod reference;
+mod registry;
 mod update;
 mod url;
 
@@ -88,17 +89,18 @@ pub use error::{Error, Result};
 pub use local::LocalFlake;
 pub use lock::{InputPath, LockFile};
 pub use reference::{Attribute, Reference};
+pub use registry::Registry;
 pub use update::LockOptions;
 
-use std::{env, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, env, path::PathBuf, sync::Arc};
 
 use eval::{Data, Evaluator, Thunk};
-use store::{Build, Store};
+use store::{Build, Store, StorePath};
 
 use crate::{
     fetch::{Fetcher, Source},
     flake::Location,
-    lock::Edge,
+    lock::{Edge, LockedSource},
 };
 
 /// Fetches sources and evaluates flakes.
@@ -110,24 +112,33 @@ pub struct Flakes {
 /// A flake whose inputs are locked.
 #[derive(Debug)]
 pub struct LockedFlake<'e> {
+    /// What the reference stands for, if it is a name in the registry, and otherwise the reference itself.
+    pub resolved: Reference,
+    /// The source in the store.
+    pub path: StorePath,
     /// The reference of its source, with the revision and the hash.
     pub locked: Reference,
     /// The locked inputs.
     pub lock: LockFile,
-    /// The file `flake.lock` in the source, if there is one. [`Self::write_lock`] replaces it.
+    /// The file `flake.lock` in the source, if there is one. [`Flakes::lock`] replaces it.
     pub previous: Option<LockFile>,
     /// What `getFlake` returns.
     pub outputs: Thunk<'e>,
 }
 
+/// The sources of a flake and of its inputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceTree {
+    /// The store path, unless the source is a directory of the flake that has the input.
+    pub path: Option<StorePath>,
+    /// Those of the inputs, by their names.
+    pub inputs: BTreeMap<String, SourceTree>,
+}
+
 impl LockedFlake<'_> {
     /// Writes the lock file of the flake at `reference` if it differs from the one in the source, and returns what has
     /// changed. A lock file with an input that has uncommitted changes is not written.
-    ///
-    /// # Errors
-    ///
-    /// If writing fails as in [`Reference::write_lock`].
-    pub fn write_lock(&self, reference: &Reference) -> Result<Option<String>> {
+    fn write_lock(&self, reference: &Reference) -> Result<Option<String>> {
         let previous = self.previous.clone().unwrap_or_default();
         if self.lock.to_string() == previous.to_string() {
             return Ok(None);
@@ -176,6 +187,26 @@ impl Flakes {
         self
     }
 
+    /// Lets names such as `nixpkgs` stand for what `registry` says. Without it, they are errors.
+    #[must_use]
+    pub fn with_registry(mut self, registry: Registry) -> Self {
+        self.fetcher.registry = registry.into();
+        self
+    }
+
+    /// Lets the names of the inputs of a flake stand for what `lock`, its lock file, says.
+    pub fn add_inputs(&self, lock: &LockFile) {
+        self.fetcher.registry.borrow_mut().add_inputs(lock);
+    }
+
+    /// Sends access tokens to GitHub. The key of each is a host, a host and an owner, or these and a repository, such as
+    /// `github.com/NixOS/nixpkgs`.
+    #[must_use]
+    pub fn with_tokens(mut self, tokens: BTreeMap<String, String>) -> Self {
+        self.fetcher.tokens = tokens;
+        self
+    }
+
     /// Fetches a flake and the inputs that its lock file does not have. No lock file is written.
     ///
     /// # Errors
@@ -191,7 +222,67 @@ impl Flakes {
         let location = Location::new(&source.locked);
         let (lock, previous) = update::update(&self.fetcher, evaluator, location.clone(), options)?;
         let outputs = Self::outputs(evaluator, &source, &location, &lock)?;
-        Ok(LockedFlake { locked: source.locked, lock, previous, outputs })
+        let resolved = self.fetcher.registry.borrow().resolve(reference)?;
+        let Source { path, locked } = source;
+        Ok(LockedFlake { resolved, path, locked, lock, previous, outputs })
+    }
+
+    /// Fetches a flake and its inputs as [`Self::get`] does, and writes its lock file if it has changed. The result is
+    /// the flake with this file. `log` is told what has changed.
+    ///
+    /// # Errors
+    ///
+    /// If [`Self::get`] fails, or writing fails as in [`Reference::write_lock`].
+    pub fn lock<'e>(
+        &self,
+        evaluator: &mut Evaluator<'e>,
+        reference: &Reference,
+        options: &LockOptions,
+        log: &dyn Fn(&str),
+    ) -> Result<LockedFlake<'e>> {
+        let flake = self.get(evaluator, reference, options)?;
+        let Some(change) = flake.write_lock(reference)? else { return Ok(flake) };
+        log(&change);
+        // The file belongs to the source.
+        self.fetcher.forget(reference);
+        self.get(evaluator, reference, &LockOptions::default())
+    }
+
+    /// Fetches a source, and returns its store path and the reference that leads to this source only.
+    ///
+    /// # Errors
+    ///
+    /// If the source cannot be fetched.
+    pub fn fetch(&self, reference: &Reference) -> Result<(StorePath, Reference)> {
+        let source = self.fetcher.fetch(reference)?;
+        Ok((source.path, source.locked))
+    }
+
+    /// Fetches the direct and indirect inputs of a flake.
+    ///
+    /// # Errors
+    ///
+    /// If one of them cannot be fetched.
+    pub fn sources(&self, flake: &LockedFlake<'_>) -> Result<SourceTree> {
+        Ok(SourceTree { path: Some(flake.path.clone()), inputs: self.inputs(&flake.lock, 0)? })
+    }
+
+    fn inputs(&self, lock: &LockFile, number: usize) -> Result<BTreeMap<String, SourceTree>> {
+        let mut inputs = BTreeMap::new();
+        for (name, edge) in &lock.nodes[number].inputs {
+            // What an input follows is another one.
+            let Edge::Node(number) = edge else { continue };
+            let source = lock.nodes[*number].source.as_ref();
+            let source = source.filter(|source| !source.locked.is_relative());
+            let fetch = |source: &LockedSource| {
+                // The store may have it.
+                self.fetcher.fetch(&Location::new(&source.locked).source)
+            };
+            let path = source.map(fetch).transpose()?;
+            let path = path.map(|source| source.path);
+            inputs.insert(name.clone(), SourceTree { path, inputs: self.inputs(lock, *number)? });
+        }
+        Ok(inputs)
     }
 
     fn outputs<'e>(

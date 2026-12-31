@@ -22,14 +22,19 @@ impl Client {
         Self(configuration.new_agent())
     }
 
-    /// The contents at `url`, which may be a file of this machine.
-    pub(crate) fn get(&self, url: &str) -> Result<Box<dyn Read>> {
+    /// The contents at `url`, which may be a file of this machine. The server gets `token` if there is one, but not
+    /// another server to which it leads.
+    pub(crate) fn get(&self, url: &str, token: Option<&str>) -> Result<Box<dyn Read>> {
         let parsed = Url::parse(url)?;
         if parsed.scheme == "file" {
             let path = parsed.path.join("/");
             return Ok(Box::new(File::open(&path).at(&path)?));
         }
-        let response = self.0.get(url).call();
+        let mut request = self.0.get(url);
+        if let Some(token) = token {
+            request = request.header("Authorization", format!("token {token}"));
+        }
+        let response = request.call();
         let response = response
             .map_err(|error| Error::Request { url: url.to_owned(), error: Box::new(error) })?;
         Ok(Box::new(response.into_body().into_reader()))

@@ -107,13 +107,11 @@ impl<'e> Evaluation<'e> {
     /// Locks a flake, and writes its lock file if it has changed.
     fn lock(&mut self, reference: &str, options: &LockOptions) -> Result<LockedFlake<'e>> {
         let reference = Reference::resolve(reference, &self.directory)?;
-        let flake = self.flakes.get(&mut self.evaluator, &reference, options)?;
         if self.writes_lock {
-            if let Some(change) = flake.write_lock(&reference)? {
-                eprintln!("warning: {change}");
-            }
-            return Ok(flake);
+            let log = |change: &str| eprintln!("warning: {change}");
+            return Ok(self.flakes.lock(&mut self.evaluator, &reference, options, &log)?);
         }
+        let flake = self.flakes.get(&mut self.evaluator, &reference, options)?;
         let previous = flake.previous.clone().unwrap_or_default();
         if flake.lock.to_string() != previous.to_string() {
             let changes = flake.lock.changes(&previous);

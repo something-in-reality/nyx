@@ -3,6 +3,7 @@
 use eval::{Arena, Evaluator, Settings};
 use flake::{Flakes, LocalFlake, LockFile, LockOptions, Reference};
 use std::{
+    cell::RefCell,
     collections::BTreeSet,
     error::Error,
     fs,
@@ -218,4 +219,47 @@ fn a_directory_in_a_repository_is_a_flake() {
     assert_eq!(git.stdout, b"a b/flake.lock\n");
     let commit = Reference::parse(&format!("git+file://{}?ref=main", root.display())).unwrap();
     assert!(commit.write_lock(&LockFile::default()).is_err());
+}
+
+/// The result of `lock` is the flake with its lock file, and its sources are not fetched again.
+#[test]
+fn a_new_lock_file_belongs_to_the_source() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    commit(&root.join("a"), "{ outputs = _: { value = 1; }; }").unwrap();
+    let text = format!(
+        "{{ inputs.a.url = \"git+file://{0}/a\"; inputs.b.follows = \"a\"; outputs = {{ self, a, b }}: {{ }}; }}",
+        root.display()
+    );
+    fs::create_dir(root.join("flake")).unwrap();
+    fs::write(root.join("flake/flake.nix"), text).unwrap();
+    let store = Arc::new(LocalStore::open(root.join("store")).unwrap());
+    let reference = Reference::parse(&format!("path:{}/flake", root.display())).unwrap();
+    let lock = || {
+        // Another process, which remembers nothing.
+        let flakes = Rc::new(Flakes::new(store.clone(), root.join("cache")).unwrap());
+        let settings = Settings {
+            store: Some(store.clone()),
+            sources: Some(flakes.clone()),
+            ..Settings::default()
+        };
+        let arena = Arena::new();
+        let mut evaluator = Evaluator::new(&arena, settings).unwrap();
+        let changes = RefCell::new(Vec::new());
+        let log = |change: &str| changes.borrow_mut().push(change.to_owned());
+        let options = LockOptions::default();
+        let flake = flakes.lock(&mut evaluator, &reference, &options, &log).unwrap();
+        (flake.path.clone(), flakes.sources(&flake).unwrap(), changes.into_inner())
+    };
+    let (path, sources, changes) = lock();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert!(store.real_path(&path).join("flake.lock").exists());
+    assert_eq!(sources.path, Some(path));
+    assert_eq!(sources.inputs.keys().collect::<Vec<_>>(), ["a"]);
+
+    // The store has the sources, so neither the repository nor its copy is needed.
+    fs::rename(root.join("a"), root.join("moved")).unwrap();
+    fs::rename(root.join("cache"), root.join("moved-cache")).unwrap();
+    let (_, again, changes) = lock();
+    assert_eq!((again, changes), (sources, Vec::new()));
 }

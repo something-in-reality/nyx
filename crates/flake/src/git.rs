@@ -14,6 +14,7 @@ use std::{
     thread,
 };
 
+use data_encoding::BASE64;
 use store::{Algorithm, Encoding, Hash};
 
 use crate::{
@@ -259,7 +260,7 @@ pub(crate) fn fetch(
             fs::create_dir_all(&repository.0).at(&repository.0)?;
             repository.run(["init", "--quiet", "--bare"])?;
         }
-        let remote = Remote { url: &url, ssh };
+        let remote = Remote { url: &url, ssh, token: None };
         let needs_branch = branch.is_none() && rev.is_none();
         let branch =
             if needs_branch { remote.default_branch()? } else { branch.map(str::to_owned) };
@@ -288,12 +289,24 @@ pub(crate) struct Remote<'a> {
     pub(crate) url: &'a str,
     /// The command in place of `ssh`.
     pub(crate) ssh: Option<&'a str>,
+    /// An access token of GitHub.
+    pub(crate) token: Option<&'a str>,
 }
 
 impl Remote<'_> {
     /// The output of a command that connects to the machine.
     fn output(&self, command: &mut Command) -> Result<Vec<u8>> {
-        Repository::output(command.envs(self.ssh.map(|ssh| ("GIT_SSH_COMMAND", ssh))))
+        command.envs(self.ssh.map(|ssh| ("GIT_SSH_COMMAND", ssh)));
+        if let Some(token) = self.token {
+            // Other processes can read the arguments of a command, but not its environment.
+            let credentials = BASE64.encode(format!("x-access-token:{token}").as_bytes());
+            command.envs([
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", "http.extraHeader"),
+                ("GIT_CONFIG_VALUE_0", &format!("Authorization: Basic {credentials}")),
+            ]);
+        }
+        Repository::output(command)
     }
 
     /// The branches and tags with the given names, each with its object.

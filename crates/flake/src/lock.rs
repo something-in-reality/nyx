@@ -5,10 +5,9 @@ use std::{
     fmt::{self, Display},
 };
 
-use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
-use crate::{Attribute, Error, Reference, Result};
+use crate::{Error, Reference, Result};
 
 /// The names of the inputs that lead from a flake to one of its direct or indirect inputs.
 pub type InputPath = Vec<String>;
@@ -53,11 +52,7 @@ pub(crate) struct LockedSource {
 impl LockedSource {
     /// The locked reference with its date.
     fn describe(&self) -> String {
-        let date = match self.locked.0.get("lastModified") {
-            Some(Attribute::Int(seconds)) => i64::try_from(*seconds).ok(),
-            _ => None,
-        };
-        let date = date.and_then(|seconds| Timestamp::from_second(seconds).ok());
+        let date = self.locked.time();
         let date = date.map_or_default(|date| date.strftime(" (%Y-%m-%d)").to_string());
         format!("'{}'{date}", self.locked)
     }
@@ -223,13 +218,58 @@ impl LockFile {
         sources
     }
 
+    /// What the input `name` of the flake is locked to.
+    #[must_use]
+    pub fn input(&self, name: &str) -> Option<&Reference> {
+        let number = self.find(&[name.to_owned()]).ok()?;
+        self.nodes[number].source.as_ref().map(|source| &source.locked)
+    }
+
+    /// The inputs and their sources as Nix displays them. A line has the branches of the tree, the name of the input and
+    /// its source. The inputs of a source are there once.
+    #[must_use]
+    pub fn tree(&self) -> Vec<(String, String, String)> {
+        let mut lines = Vec::new();
+        self.describe_inputs(0, "", &mut BTreeSet::from([0]), &mut lines);
+        lines
+    }
+
+    fn describe_inputs(
+        &self,
+        number: usize,
+        prefix: &str,
+        visited: &mut BTreeSet<usize>,
+        lines: &mut Vec<(String, String, String)>,
+    ) {
+        let inputs = &self.nodes[number].inputs;
+        for (index, (name, edge)) in inputs.iter().enumerate() {
+            let is_last = index + 1 == inputs.len();
+            let branch = if is_last { "└───" } else { "├───" };
+            let mut push = |source| lines.push((format!("{prefix}{branch}"), name.clone(), source));
+            match edge {
+                Edge::Follows(target) => {
+                    push(format!(" follows input '{}'", target.join("/")));
+                }
+                Edge::Node(node) => {
+                    if let Some(LockedSource { locked, .. }) = &self.nodes[*node].source {
+                        let date = locked.time();
+                        let date = date.map_or_default(|it| it.strftime(" (%F %T)").to_string());
+                        push(format!(": {locked}{date}"));
+                    }
+                    if visited.insert(*node) {
+                        let prefix = format!("{prefix}{}", if is_last { "    " } else { "│   " });
+                        self.describe_inputs(*node, &prefix, visited, lines);
+                    }
+                }
+            }
+        }
+    }
+
     /// The source of an input that has uncommitted changes, so that the lock file cannot lead to it later.
     #[must_use]
     pub fn uncommitted(&self) -> Option<&Reference> {
         let mut sources = self.nodes.iter().filter_map(|node| node.source.as_ref());
-        sources
-            .find(|source| source.locked.kind() == "git" && source.locked.text("rev").is_none())
-            .map(|source| &source.original)
+        sources.find(|source| source.locked.is_dirty()).map(|source| &source.original)
     }
 
     /// The names of the nodes in the file: that of the input that first leads to the node, with a number if another
@@ -259,6 +299,13 @@ impl LockFile {
 
 impl Display for LockFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = serde_json::to_string_pretty(self).map_err(|_| fmt::Error)?;
+        writeln!(f, "{text}")
+    }
+}
+
+impl Serialize for LockFile {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let names = self.names();
         let node = |(node, name): (&Node, &String)| {
             let edge = |(input, edge): (&String, &Edge)| {
@@ -284,7 +331,6 @@ impl Display for LockFile {
         let nodes = self.nodes.iter().zip(&names).filter(|(_, name)| !name.is_empty()).map(node);
         let document =
             Document { nodes: nodes.collect(), root: names[0].clone(), version: VERSION };
-        let text = serde_json::to_string_pretty(&document).map_err(|_| fmt::Error)?;
-        writeln!(f, "{text}")
+        document.serialize(serializer)
     }
 }

@@ -5,6 +5,7 @@ use std::{
     fmt::{self, Display},
 };
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use store::{Algorithm, Encoding, Hash};
 
@@ -100,6 +101,25 @@ impl Reference {
             .0
             .extend(directory.map(|directory| ("dir".to_owned(), Attribute::String(directory))));
         Ok(reference)
+    }
+
+    /// Whether a locked source is a git repository with uncommitted changes.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.kind() == "git" && self.text("rev").is_none()
+    }
+
+    /// When a locked source was last changed.
+    #[must_use]
+    pub fn time(&self) -> Option<Timestamp> {
+        let Some(Attribute::Int(seconds)) = self.0.get("lastModified") else { return None };
+        Timestamp::from_second(i64::try_from(*seconds).ok()?).ok()
+    }
+
+    /// The path of a reference of the type `path`.
+    #[must_use]
+    pub fn path(&self) -> Option<&str> {
+        if self.kind() == "path" { self.text("path") } else { None }
     }
 
     /// The reference with the given attributes.

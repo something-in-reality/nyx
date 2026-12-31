@@ -15,7 +15,7 @@ use store::{
 use tempfile::TempDir;
 
 use crate::{
-    Attribute, Error, Reference, Result,
+    Attribute, Error, Reference, Registry, Result,
     archive::unpack,
     error::IoContext as _,
     git::{self, Files, Remote},
@@ -35,6 +35,9 @@ pub(crate) struct Fetcher {
     pub(crate) ssh: Option<String>,
     /// What copies sources with a known hash from elsewhere.
     pub(crate) builder: Option<Arc<dyn Build>>,
+    pub(crate) registry: RefCell<Registry>,
+    /// The access tokens, by the host, or the host with an owner or a repository.
+    pub(crate) tokens: BTreeMap<String, String>,
     /// What was fetched, so that a source stays the same.
     fetched: RefCell<BTreeMap<Reference, Source>>,
 }
@@ -57,6 +60,8 @@ impl Fetcher {
             client: Client::new(),
             ssh: None,
             builder: None,
+            registry: RefCell::default(),
+            tokens: BTreeMap::new(),
             fetched: RefCell::default(),
         })
     }
@@ -104,12 +109,32 @@ impl Fetcher {
         self.builder.as_ref().is_some_and(|builder| builder.realise(&paths).is_ok())
     }
 
+    /// Fetches a source again when it is needed next.
+    pub(crate) fn forget(&self, reference: &Reference) {
+        self.fetched.borrow_mut().remove(reference);
+    }
+
     fn info(&self, path: &StorePath) -> Result<PathInfo> {
         Ok(self.store.info(path)?.ok_or_else(|| store::Error::NotValid(path.clone()))?)
     }
 
+    /// The token for a repository: that for the repository, for its owner or for the host.
+    fn token(&self, repository: &str) -> Option<&str> {
+        let mut key = repository.trim_start_matches("https://");
+        loop {
+            if let Some(token) = self.tokens.get(key) {
+                return Some(token);
+            }
+            key = key.rsplit_once('/')?.0;
+        }
+    }
+
     fn fetch_new(&self, reference: &Reference, name: &str) -> Result<Source> {
         match reference.kind() {
+            "indirect" => {
+                let resolved = self.registry.borrow().resolve(reference)?;
+                self.fetch(&resolved)
+            }
             "path" => self.fetch_path(reference, name),
             "git" => {
                 let temporary = self.temporary()?;
@@ -128,21 +153,27 @@ impl Fetcher {
                 let text = |name| reference.text(name).unwrap_or_default();
                 let host = reference.text("host").unwrap_or("github.com");
                 let repository = format!("https://{host}/{}/{}", text("owner"), text("repo"));
+                let token = self.token(&repository);
                 let rev = match reference.text("rev") {
                     Some(rev) => rev.to_ascii_lowercase(),
-                    None => {
-                        Remote { url: &repository, ssh: None }.find_commit(reference.text("ref"))?
-                    }
+                    None => Remote { url: &repository, ssh: None, token }
+                        .find_commit(reference.text("ref"))?,
                 };
                 let mut locked = reference.clone();
                 locked.0.remove("ref");
                 locked.set("rev", rev.as_str().into());
-                let url = format!("{repository}/archive/{rev}.tar.gz");
-                self.fetch_archive(&url, name, locked)
+                // The archives of private repositories have another address.
+                let url = if token.is_some() && host == "github.com" {
+                    let (owner, repo) = (text("owner"), text("repo"));
+                    format!("https://api.github.com/repos/{owner}/{repo}/tarball/{rev}")
+                } else {
+                    format!("{repository}/archive/{rev}.tar.gz")
+                };
+                self.fetch_archive(&url, token, name, locked)
             }
             "tarball" => {
                 let url = reference.text("url").unwrap_or_default();
-                self.fetch_archive(url, name, reference.clone())
+                self.fetch_archive(url, None, name, reference.clone())
             }
             "file" => {
                 let url = reference.text("url").unwrap_or_default();
@@ -153,9 +184,15 @@ impl Fetcher {
         }
     }
 
-    fn fetch_archive(&self, url: &str, name: &str, mut locked: Reference) -> Result<Source> {
+    fn fetch_archive(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        name: &str,
+        mut locked: Reference,
+    ) -> Result<Source> {
         let temporary = self.temporary()?;
-        let (files, last_modified) = unpack(url, self.client.get(url)?, temporary.path())?;
+        let (files, last_modified) = unpack(url, self.client.get(url, token)?, temporary.path())?;
         if !locked.0.contains_key("lastModified") {
             locked.set("lastModified", Attribute::Int(last_modified));
         }
@@ -234,7 +271,7 @@ impl Fetcher {
 
     fn add_file(&self, url: &str, name: &str, method: Method) -> Result<StorePath> {
         let mut file = tempfile::NamedTempFile::new_in(self.cache()?).at(&self.cache)?;
-        io::copy(&mut self.client.get(url)?, &mut file).at(url)?;
+        io::copy(&mut self.client.get(url, None)?, &mut file).at(url)?;
         file.flush().at(file.path())?;
         Ok(self.store.add_files(name, file.path(), method, &|_| true)?)
     }

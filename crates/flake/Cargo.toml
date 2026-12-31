@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+data-encoding = "2"
 eval = { path = "../eval" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 jiff = { version = "0.2", default-features = false, features = ["alloc"] }
