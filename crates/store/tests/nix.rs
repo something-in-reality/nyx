@@ -7,6 +7,8 @@
 #![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 
 mod common;
+#[path = "../../../tests/cpp_nix.rs"]
+mod cpp_nix;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -22,6 +24,7 @@ use std::thread;
 use std::time::Duration;
 
 use common::{fill, some};
+use cpp_nix::cpp_nix;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use serde_json::Value;
@@ -79,7 +82,7 @@ fn derivation(store: &LocalStore) -> StorePath {
 
 /// The output of a program of Nix, without its messages.
 fn nix(program: &str, arguments: &[&str]) -> String {
-    let output = Command::new(program)
+    let output = Command::new(cpp_nix(program))
         .args(arguments)
         .env("NIX_CONFIG", "extra-experimental-features = nix-command")
         .output()
@@ -205,7 +208,8 @@ fn exports() {
         stream
     };
     for path in &paths {
-        let theirs = Command::new("nix-store").arg("--export").arg(path.to_string()).output();
+        let theirs =
+            Command::new(cpp_nix("nix-store")).arg("--export").arg(path.to_string()).output();
         assert!(theirs.unwrap().stdout == ours(&[path.clone()].into()), "{path}");
     }
 
@@ -447,7 +451,7 @@ fn garbage() {
 
 /// Starts a Nix that adds what is written to its input to the store below `root`.
 fn start_import(root: &Path) -> Child {
-    let mut command = Command::new("nix-store");
+    let mut command = Command::new(cpp_nix("nix-store"));
     command.arg("--store").arg(root).arg("--import");
     command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap()
 }
@@ -550,7 +554,7 @@ fn nix_loses_a_path_between_two_collections() {
     // The second one waits after it has read the roots, until the pipe is closed.
     let pipe = to.path().join("pipe");
     assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
-    let mut collection = Command::new("nix-store");
+    let mut collection = Command::new(cpp_nix("nix-store"));
     collection.arg("--store").arg(to.path()).arg("--gc").env("_NIX_TEST_GC_SYNC_2", &pipe);
     let mut collection = collection.stdout(Stdio::null()).spawn().unwrap();
     let pipe = File::options().write(true).open(&pipe).unwrap();

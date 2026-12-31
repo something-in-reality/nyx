@@ -105,4 +105,4 @@ These find no differences from Nix 2.35 on `aarch64-linux`:
 
 The functional tests of Nix that can use the store of the system succeed with the daemon of nyx, except for the one of channels.
 
-`cargo test` runs what needs no Nix, and `cargo test -- --ignored` the rest. `nix flake check` runs the tests with machines. `crates/eval/examples/compare.rs` compares evaluations of nixpkgs.
+`cargo test` runs what needs no Nix, and `nix develop .#comparisons -c cargo test -- --ignored` the rest: this shell has the C++ Nix to compare with, wherever `nix` is nyx. `nix flake check` runs the tests with machines. `crates/eval/examples/compare.rs` compares evaluations of nixpkgs.

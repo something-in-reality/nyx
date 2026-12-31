@@ -1,8 +1,11 @@
 //! Runs the program, on its own and beside the installed Nix.
 //!
-//! The tests that need Nix run on request: `cargo test -p nyx -- --ignored`.
+//! The tests that need the C++ Nix run on request, in its shell: `cargo test -p nyx -- --ignored`.
 
 #![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
+
+#[path = "../../../tests/cpp_nix.rs"]
+mod cpp_nix;
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -15,6 +18,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use cpp_nix::cpp_nix;
 use table::Shown;
 use tempfile::TempDir;
 
@@ -68,10 +72,11 @@ impl Files {
         }
         let script = "set -e; layers=userxattr,lowerdir=/nix/store,upperdir=$0/upper,workdir=$0/work\n\
                       mount -t overlay -o $layers overlay /nix/store\n\
-                      mount --bind $0/var /nix/var; exec nix-daemon";
+                      mount --bind $0/var /nix/var; exec $1";
         let mut unshare = Command::new("unshare");
         unshare.args(["--map-auto", "--map-root-user", "--mount", "--pid", "--fork"]);
-        unshare.args(["--kill-child", "--mount-proc", "sh", "-c", script]).arg(&directory);
+        unshare.args(["--kill-child", "--mount-proc", "sh", "-c", script]);
+        unshare.arg(&directory).arg(cpp_nix("nix-daemon"));
         unshare.env("NIX_CONFIG", CONFIGURATION).env_remove("NIX_REMOTE");
         let process = Process(unshare.spawn().unwrap());
         let socket = directory.join("var/nix/daemon-socket/socket");
@@ -100,11 +105,12 @@ impl Files {
         self.directory.path().canonicalize().unwrap().join(name)
     }
 
-    /// Runs `program` in the directory of the flake.
+    /// Runs `program` in the directory of the flake. The names of the programs of Nix are those of the C++ Nix.
     fn run(&self, program: &str, arguments: &[&str]) -> Output {
-        let mut command = self.command(program, &self.path("flake"));
-        command.args(arguments);
         let is_nix = NAMES.contains(&program);
+        let program = if is_nix { cpp_nix(program) } else { program.to_owned() };
+        let mut command = self.command(&program, &self.path("flake"));
+        command.args(arguments);
         let configuration = if is_nix { CONFIGURATION } else { "substituters =" };
         command.env("NIX_CONFIG", configuration).env("NIX_CONF_DIR", self.path("conf"));
         command.env("XDG_CACHE_HOME", self.path("cache")).env("HOME", self.path("home"));
@@ -138,8 +144,9 @@ impl Files {
     fn daemon(&self, store: &str) -> PathBuf {
         let path = self.path(&format!("{store}-daemon"));
         let text = format!(
-            "#!/bin/sh\nexport NIX_CONFIG='{CONFIGURATION}' NIX_DAEMON_SOCKET_PATH={}\nexec nix-daemon --store {} \"$@\"\n",
+            "#!/bin/sh\nexport NIX_CONFIG='{CONFIGURATION}' NIX_DAEMON_SOCKET_PATH={}\nexec {} --store {} \"$@\"\n",
             self.path(&format!("{store}-socket")).display(),
+            cpp_nix("nix-daemon"),
             self.path(store).display(),
         );
         fs::write(&path, text).unwrap();
@@ -622,8 +629,12 @@ fn options() {
 #[expect(clippy::too_many_lines, reason = "one store goes through all of it")]
 fn older_programs_change_the_store() {
     let files = Files::new();
-    let sandbox =
-        files.run("sh", &["-c", "NIX_CONF_DIR=/etc/nix nix config show sandbox-paths"]).stdout;
+    let sandbox = files
+        .run(
+            "sh",
+            &["-c", &format!("NIX_CONF_DIR=/etc/nix {} config show sandbox-paths", cpp_nix("nix"))],
+        )
+        .stdout;
     let sandbox = String::from_utf8(sandbox).unwrap();
     let shell = sandbox.split_whitespace().find(|path| path.starts_with("/bin/sh=")).unwrap();
     fs::create_dir(files.path("conf")).unwrap();
@@ -717,7 +728,8 @@ fn older_programs_change_the_store() {
     // An archive and a description of the store make paths valid again.
     let pipe = |from: &str, to: &str| {
         let text = format!(
-            "nix-store --store {store} {from} | {} --store {other} {to}",
+            "{} --store {store} {from} | {} --store {other} {to}",
+            cpp_nix("nix-store"),
             files.path("bin/nix-store").display()
         );
         let output = files.run("sh", &["-c", &text]);

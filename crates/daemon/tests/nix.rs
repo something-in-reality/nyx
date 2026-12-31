@@ -4,6 +4,9 @@
 
 #![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 
+#[path = "../../../tests/cpp_nix.rs"]
+mod cpp_nix;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -12,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use cpp_nix::cpp_nix;
 use daemon::Daemon;
 use store::{
     Build as _, Derivation, DerivingPath, Event, HashModulo, LocalStore, Log, Manage as _, Outputs,
@@ -19,7 +23,7 @@ use store::{
 };
 
 fn nix_daemon(root: &Path) -> Command {
-    let mut command = Command::new("nix-daemon");
+    let mut command = Command::new(cpp_nix("nix-daemon"));
     command.arg("--store").arg(root);
     command.env("NIX_CONFIG", "sandbox = false\nbuild-users-group =\nsubstituters =");
     command.env("NIX_DAEMON_SOCKET_PATH", socket(root));
@@ -135,12 +139,13 @@ fn connection_that_ends_within_an_archive() {
 /// Returns the archive of a large file from a daemon that ends after it has sent `limit` bytes.
 fn remote_archive(root: &Path, limit: Option<usize>) -> store::Result<Vec<u8>> {
     let daemon = nix_daemon(root);
+    let nix_daemon = cpp_nix("nix-daemon");
     let mut command = Command::new("bash");
     command.envs(daemon.get_envs().filter_map(|(name, value)| Some((name, value?))));
     let send =
         limit.map_or("cat".to_owned(), |limit| format!("stdbuf --output=0 head --bytes {limit}"));
     command
-        .args(["-c", &format!("exec nix-daemon --store \"$0\" --stdio > >({send}; kill $$)")])
+        .args(["-c", &format!("exec {nix_daemon} --store \"$0\" --stdio > >({send}; kill $$)")])
         .arg(root);
     let remote = Daemon::spawn(command, Box::new(|_| {})).unwrap();
     let path = remote.add_text("large", &vec![0; 2 << 20], BTreeSet::new())?;

@@ -1,10 +1,13 @@
 //! The daemon, beside that of the installed Nix, whose program is the client of both.
 //!
-//! These tests need Nix and user namespaces, so they run on request:
+//! These tests need the shell `comparisons` and user namespaces, so they run on request:
 //! `cargo test --release --workspace --test daemon -- --ignored --nocapture`.
 
 #![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 #![cfg(target_os = "linux")]
+
+#[path = "../../../tests/cpp_nix.rs"]
+mod cpp_nix;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -18,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cpp_nix::cpp_nix;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use rusqlite::{Connection, OpenFlags, types::Value};
@@ -69,7 +73,8 @@ impl Root {
     fn new() -> Self {
         let root = Self(tempfile::tempdir_in("/tmp").unwrap());
         fs::create_dir(root.path("settings")).unwrap();
-        let sandbox = text(&run(Command::new("nix").args(["config", "show", "sandbox-paths"])));
+        let mut nyx = Command::new(env!("CARGO_BIN_EXE_nyx"));
+        let sandbox = text(&run(nyx.args(["config", "show", "sandbox-paths"])));
         let shell = sandbox.split_whitespace().find(|path| path.starts_with("/bin/sh=")).unwrap();
         let settings = format!(
             "experimental-features = nix-command flakes\nsubstituters =\nsandbox-paths = {shell}\n\
@@ -94,7 +99,7 @@ impl Root {
 
     /// A command that uses the store of `daemon`.
     fn client(&self, daemon: &Daemon, program: &str, arguments: &[&str]) -> Command {
-        let mut command = Command::new(program);
+        let mut command = Command::new(cpp_nix(program));
         command.args(arguments).current_dir(self.0.path());
         command.env("NIX_REMOTE", &daemon.url).env("NIX_CONF_DIR", self.path("settings"));
         command.env("HOME", self.path("home")).env_remove("NIX_CONFIG");
@@ -136,8 +141,9 @@ impl Root {
         }
         let (name, value) = ("NIX_CONF_DIR", self.path("settings"));
         let url = format!("unix://{}?root={}", socket.display(), store.display());
+        let nix_daemon = cpp_nix("nix-daemon");
         let program: &[&str] = match kind {
-            Kind::Nix => &["nix-daemon", "--store", store.to_str().unwrap()],
+            Kind::Nix => &[&nix_daemon, "--store", store.to_str().unwrap()],
             Kind::Nyx => &[env!("CARGO_BIN_EXE_nyx"), "--store", store.to_str().unwrap(), "daemon"],
         };
         arguments.extend(program.iter().map(ToString::to_string));
@@ -269,7 +275,8 @@ fn state(store: &Path) -> Vec<String> {
 #[test]
 #[ignore = "runs nix"]
 fn operations_have_the_results_of_nix() {
-    let key = run(Command::new("nix").args(["key", "generate-secret", "--key-name", "test-1"]));
+    let key =
+        run(Command::new(cpp_nix("nix")).args(["key", "generate-secret", "--key-name", "test-1"]));
     let commands: &[&[&str]] = &[
         &["nix-store", "--add", "file"],
         &["nix", "store", "add", "--mode", "flat", "--hash-algo", "sha512", "file"],

@@ -1,5 +1,8 @@
 //! What the tests share.
 
+#[path = "../../../../tests/cpp_nix.rs"]
+pub(crate) mod cpp_nix;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt as _;
@@ -8,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, LazyLock};
 
 use build::{Builder, Options};
+use cpp_nix::cpp_nix;
 use store::{
     BinaryCache, Build as _, Derivation, DerivingPath, Event, HashModulo, LocalStore, Outputs,
     Store as _, StorePath,
@@ -53,7 +57,7 @@ pub(crate) fn options() -> Options {
 /// The shell of the sandbox of the installed Nix, which is linked statically.
 pub(crate) fn shell() -> &'static Path {
     static SHELL: LazyLock<PathBuf> = LazyLock::new(|| {
-        let output = Command::new("nix")
+        let output = Command::new(cpp_nix("nix"))
             .args([
                 "--extra-experimental-features",
                 "nix-command",

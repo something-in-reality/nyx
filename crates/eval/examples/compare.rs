@@ -7,6 +7,10 @@
 //! Nix writes to a new store in the directory for temporary files. The program prints each difference, and fails
 //! if there is one.
 
+#[path = "../../../tests/cpp_nix.rs"]
+mod cpp_nix;
+
+use cpp_nix::cpp_nix;
 use eval::{Arena, ErrorKind, Evaluator, Settings};
 use rand::{SeedableRng as _, rngs::StdRng, seq::index};
 use std::{
@@ -53,7 +57,7 @@ fn ours(expression: &str, directory: &Path) -> Result<String, Failure> {
 
 /// The same with Nix.
 fn theirs(expression: &str, directory: &Path) -> Result<String, Failure> {
-    let mut nix = Command::new("nix-instantiate")
+    let mut nix = Command::new(cpp_nix("nix-instantiate"))
         .args(["--eval", "--strict", "--json", "--read-write-mode", "-", "--store"])
         .arg(std::env::temp_dir().join(format!("compare-with-nix-{}", std::process::id())))
         .current_dir(directory)

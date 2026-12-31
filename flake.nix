@@ -46,7 +46,17 @@
         }
       );
       devShells = each (pkgs: {
-        default = pkgs.mkShell { packages = [ (toolchain pkgs) ]; };
+        default = pkgs.mkShell {
+          packages = [ (toolchain pkgs) ];
+          # As in the package.
+          env = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            NYX_SANDBOX_SHELL = "${pkgs.busybox-sandbox-shell}/bin/busybox";
+          };
+        };
+        # For the tests that compare with the C++ Nix.
+        comparisons = self.devShells.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs {
+          CPP_NIX = "${pkgs.nix}/bin";
+        };
       });
       formatter = each (pkgs: pkgs.nixfmt-tree);
     };

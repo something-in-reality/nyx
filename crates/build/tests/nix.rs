@@ -24,6 +24,7 @@ use std::time::Instant;
 
 use build::Builder;
 use bzip2::read::BzDecoder;
+use common::cpp_nix::cpp_nix;
 use common::{
     RESULT, Root, add_derivation, build_command, cache, options, outputs_of, shell, silent_builder,
 };
@@ -73,7 +74,7 @@ const FAILING: &[&str] = &[
 
 /// Runs a program of Nix on the store at `root`, and returns its output and messages.
 fn nix(root: &Path, arguments: &[&str]) -> (String, String) {
-    let output = Command::new(arguments[0])
+    let output = Command::new(cpp_nix(arguments[0]))
         .args(&arguments[1..])
         .args(["--store", root.to_str().unwrap()])
         .args(["--option", "sandbox-paths", &format!("/bin/sh={}", shell().display())])
