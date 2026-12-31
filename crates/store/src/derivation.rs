@@ -1,6 +1,7 @@
 //! Derivations, their `.drv` format and the hash modulo that gives their outputs' paths.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 
 use bstr::{BString, ByteSlice as _};
 
@@ -478,6 +479,17 @@ impl HashModulo {
         let inputs = inputs.iter().map(|(hash, names)| (hash.clone(), names));
         Hash::of(Algorithm::Sha256, derivation.print(outputs, inputs, environment))
     }
+}
+
+/// The features that this machine has for the attribute `requiredSystemFeatures` of derivations, unless its settings name
+/// others.
+#[must_use]
+pub fn system_features() -> BTreeSet<String> {
+    let mut features = vec!["benchmark", "big-parallel", "nixos-test"];
+    if Path::new("/dev/kvm").exists() {
+        features.push("kvm");
+    }
+    features.into_iter().map(ToOwned::to_owned).collect()
 }
 
 /// The text that stands for the path of the derivation's own output `output` until the build.

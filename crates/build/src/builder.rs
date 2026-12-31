@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 use std::{env, fmt, thread};
@@ -70,10 +70,6 @@ impl Options {
             ("aarch64", "macos") => &["aarch64-darwin"],
             _ => &[],
         };
-        let mut features = vec!["benchmark", "big-parallel", "nixos-test"];
-        if Path::new("/dev/kvm").exists() {
-            features.push("kvm");
-        }
         Self {
             sandbox: sandbox.into(),
             caches: Vec::new(),
@@ -84,7 +80,7 @@ impl Options {
             max_silent_time: None,
             cores: thread::available_parallelism().map_or(1, Into::into),
             systems: systems.iter().map(ToString::to_string).collect(),
-            features: features.into_iter().map(ToOwned::to_owned).collect(),
+            features: store::system_features(),
             paths: BTreeMap::new(),
             environment: env::vars_os().collect(),
             users: 30001..30033,

@@ -676,6 +676,13 @@ fn a_setting_that_is_given_twice_is_sent_with_all_of_it() {
     // The one that is not extra clears those before it.
     assert_eq!(count("http://b http://c http://d http://e"), 1);
     assert_eq!(count("http://a"), 0);
+
+    // It takes the place of what the daemon has.
+    let sent = self::sent(&root, &["--extra-system-features", "special"]);
+    let mut features = store::system_features();
+    features.insert("special".to_owned());
+    let features = features.into_iter().collect::<Vec<_>>().join(" ");
+    assert!(sent.windows(features.len()).any(|part| part == features.as_bytes()));
 }
 
 /// A daemon may be on another machine, and gets what is about builds only.

@@ -145,9 +145,8 @@ mod tests {
     /// Each setting is an option, too.
     #[test]
     fn every_setting_is_in_the_table() {
-        let mut settings: BTreeSet<_> =
+        let settings: BTreeSet<_> =
             daemon::Settings::default().values().into_keys().map(str::to_owned).collect();
-        settings.insert("system-features".to_owned());
         let table: BTreeSet<_> = table::settings().into_iter().map(|row| row.option).collect();
         assert_eq!(table, settings);
     }

@@ -132,9 +132,7 @@ pub(crate) fn with_settings(arguments: impl IntoIterator<Item = OsString>) -> Ve
             _ if let Some(number) = text.strip_prefix("-j") => ("max-jobs", Some(number.into())),
             _ => match text.strip_prefix("--") {
                 Some(name) if is_flag(name) => (name, Some("true".into())),
-                Some(name) if kind(name).is_some() || name == "system-features" => {
-                    (name, arguments.next())
-                }
+                Some(name) if kind(name).is_some() => (name, arguments.next()),
                 Some(name)
                     if let Some(name) = name.strip_prefix("no-").filter(|name| is_flag(name)) =>
                 {

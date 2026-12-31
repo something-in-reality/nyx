@@ -221,9 +221,7 @@ pub fn open_store(
     if settings.cores > 0 {
         options.cores = settings.cores;
     }
-    if let Some(features) = &settings.system_features {
-        options.features.clone_from(features);
-    }
+    options.features.clone_from(&settings.system_features);
     options.paths.clone_from(&settings.sandbox_paths);
     options.environment.retain(|name, _| {
         let name = name.to_str().map(str::to_ascii_lowercase);

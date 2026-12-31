@@ -93,8 +93,8 @@ pub struct Settings {
     pub timeout: Duration,
     /// `max-silent-time`, where 0 stands for no limit.
     pub max_silent_time: Duration,
-    /// `system-features`, unless they follow from the machine.
-    pub system_features: Option<BTreeSet<String>>,
+    /// `system-features`
+    pub system_features: BTreeSet<String>,
     /// `sandbox-paths`: what builders see, by its path in the sandbox.
     pub sandbox_paths: BTreeMap<PathBuf, PathBuf>,
     /// `substitute`
@@ -138,7 +138,7 @@ impl Default for Settings {
             log_lines: 25,
             timeout: Duration::ZERO,
             max_silent_time: Duration::ZERO,
-            system_features: None,
+            system_features: store::system_features(),
             sandbox_paths,
             substitute: true,
             substituters: vec!["https://cache.nixos.org/".to_owned()],
@@ -191,6 +191,7 @@ impl Settings {
             }
         });
         let tokens = self.access_tokens.keys().map(|host| format!("{host}=…"));
+        let features: Vec<_> = self.system_features.iter().map(String::as_str).collect();
         let mut values = BTreeMap::from([
             ("access-tokens", tokens.collect::<Vec<_>>().join(" ")),
             ("connect-timeout", self.connect_timeout.as_secs().to_string()),
@@ -208,16 +209,13 @@ impl Settings {
             ("sandbox-paths", paths.collect::<Vec<_>>().join(" ")),
             ("substitute", self.substitute.to_string()),
             ("substituters", self.substituters.join(" ")),
+            ("system-features", features.join(" ")),
             ("tarball-ttl", self.tarball_ttl.as_secs().to_string()),
             ("timeout", self.timeout.as_secs().to_string()),
             ("trusted-public-keys", self.trusted_public_keys.join(" ")),
             ("trusted-users", self.trusted_users.join(" ")),
             ("warn-dirty", self.warn_dirty.to_string()),
         ]);
-        if let Some(features) = &self.system_features {
-            let features: Vec<_> = features.iter().map(String::as_str).collect();
-            values.insert("system-features", features.join(" "));
-        }
         values.extend(FIXED.iter().map(|(name, value)| (*name, (*value).to_owned())));
         values
     }
@@ -268,11 +266,10 @@ impl Settings {
             "keep-going" => self.keep_going = boolean()?,
             "log-lines" => self.log_lines = number(value).ok_or_else(|| wrong("a number"))?,
             "system-features" => {
-                let features = self.system_features.get_or_insert_default();
                 if !extra {
-                    features.clear();
+                    self.system_features.clear();
                 }
-                features.extend(words());
+                self.system_features.extend(words());
             }
             "sandbox-paths" => {
                 if !extra {
@@ -446,9 +443,18 @@ mod tests {
 
     #[test]
     fn daemons_have_settings_of_this_name() {
-        let mut settings = Settings::default().values();
-        settings.insert("system-features", String::new());
+        let settings = Settings::default().values();
         assert!(OF_DAEMONS.iter().all(|name| settings.contains_key(name)));
+    }
+
+    #[test]
+    fn features_are_added_to_those_of_the_machine() {
+        let mut settings = Settings::default();
+        settings.set("extra-system-features", "special").unwrap();
+        let features = &settings.system_features;
+        assert!(features.contains("special") && features.is_superset(&store::system_features()));
+        settings.set("system-features", "special").unwrap();
+        assert_eq!(settings.system_features, ["special".to_owned()].into());
     }
 
     /// Every setting that is shown can be set to its value.
