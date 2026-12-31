@@ -6,6 +6,7 @@ mod commands;
 mod evaluation;
 mod installable;
 mod listen;
+mod mounts;
 mod serve;
 mod stores;
 

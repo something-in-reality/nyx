@@ -3,6 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    crane.url = "github:ipetkov/crane";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -10,25 +11,39 @@
   };
 
   outputs =
-    { nixpkgs, rust-overlay, ... }:
+    {
+      self,
+      nixpkgs,
+      crane,
+      rust-overlay,
+    }:
     let
-      each = nixpkgs.lib.genAttrs [
-        "aarch64-linux"
-        "x86_64-linux"
-        "aarch64-darwin"
-      ];
+      inherit (nixpkgs) lib;
+      each =
+        f:
+        lib.genAttrs [ "aarch64-linux" "x86_64-linux" "aarch64-darwin" ] (
+          platform: f nixpkgs.legacyPackages.${platform}
+        );
+      toolchain =
+        pkgs: (rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ./rust-toolchain.toml;
     in
     {
-      devShells = each (
-        platform:
-        let
-          pkgs = nixpkgs.legacyPackages.${platform}.extend (import rust-overlay);
-        in
-        {
-          default = pkgs.mkShell {
-            packages = [ (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml) ];
-          };
+      packages = each (pkgs: {
+        default = pkgs.callPackage ./nix/package.nix {
+          craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
+        };
+      });
+      nixosModules.default = import ./nix/nixos.nix self;
+      checks = each (
+        pkgs:
+        lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          daemon = import ./nix/tests/daemon.nix { inherit self pkgs; };
+          functional = import ./nix/tests/functional.nix { inherit self pkgs; };
         }
       );
+      devShells = each (pkgs: {
+        default = pkgs.mkShell { packages = [ (toolchain pkgs) ]; };
+      });
+      formatter = each (pkgs: pkgs.nixfmt-tree);
     };
 }

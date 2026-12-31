@@ -12,10 +12,10 @@ It is young: use it beside Nix, and not in its place.
 | `eval` | The Nix language: a parser, a lazy evaluator and the builtin functions |
 | `flake` | Flake references, fetching sources, `flake.lock` |
 | `build` | Building derivations in a sandbox |
-| `daemon` | A store that a Nix daemon manages, on this machine or behind `ssh` |
-| `nyx` | The program, with `build`, `eval`, `flake update`, `path-info` and `copy` |
+| `daemon` | A store that a Nix daemon manages, on this machine or behind `ssh`; a daemon; the settings of `nix.conf` |
+| `nyx` | The program, with `build`, `eval`, `flake update`, `path-info`, `copy`, `config show` and `daemon` |
 
-The client of the daemon protocol is from [Harmonia](https://github.com/nix-community/harmonia).
+The daemon protocol is from [Harmonia](https://github.com/nix-community/harmonia).
 
 ## Use
 
@@ -35,14 +35,22 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 `cargo doc --open` shows the interfaces. The program has the options of Nix: `cargo run -p nyx -- build --no-link --print-out-paths .#default`.
 
+## The daemon
+
+On NixOS, the module `nixosModules.default` of the flake serves the store of the machine with nyx in place of the daemon of Nix. The programs of Nix stay, and use it as before. `nyx daemon` starts `nyx daemon --stdio` for each connection to the socket, so a client that ends takes its builders with it. What is built during an update, or during a switch from or to the daemon of Nix, goes on. `nix.daemon.enable = true` brings the daemon of Nix back.
+
+The daemon uses the store, the database and the locks of Nix, so a machine can go back to the daemon of Nix at any time. It has the settings of `nix.conf` that `nyx config show` prints, and refuses others. `nixos-rebuild` and Locket check them before they switch.
+
+It does not optimise, verify or repair a store, and does not build on other machines by itself. Channels need the builder `builtin:unpack-channel`, which it does not have.
+
 ## What does not work yet
 
-- nyx has no daemon of its own. A user who does not own `/nix/store` needs the daemon of Nix 2.20 or later, whose protocol is 1.37 or later. Lix has an older protocol.
+- The client needs the daemon of nyx, or that of Nix 2.20 or later, whose protocol is 1.37 or later. Lix has an older protocol.
 - The sandbox for macOS compiles, but has never run.
 - Content-addressed and impure derivations are an error.
 - Flakes have no registry, submodules, LFS or Mercurial, and no access tokens for GitHub.
-- The settings in `nix.conf` are not read.
-- There is no `nix develop`, `nix run`, `nix profile` or `nix repl`.
+- Only the daemon reads the settings in `nix.conf`. The program has a few options of its own.
+- There is no `nix develop`, `nix run`, `nix profile` or `nix repl`. The daemon serves those of Nix.
 
 The documentation of `eval` and `flake` lists the smaller differences.
 
@@ -54,6 +62,9 @@ These find no differences from Nix 2.35 on `aarch64-linux`:
 - the derivation paths of a NixOS system, some packages and 300 random attributes of nixpkgs;
 - the archives, database, derivations and exports of an installed system, and copies to and from binary caches;
 - the builds of 66 small derivations (which of them fail, and the logs and outputs of the others), and of 28 packages that are bit for bit those of the public cache;
-- the output of the program, and a build on another machine through `ssh`.
+- the output of the program, and a build on another machine through `ssh`;
+- the rows of the database and the output of the programs of Nix after the same operations through both daemons.
 
-`cargo test` runs what needs no Nix, and `cargo test -- --ignored` the rest. `crates/eval/examples/compare.rs` compares evaluations of nixpkgs.
+The functional tests of Nix that can use the store of the system succeed with the daemon of nyx, except for the one of channels.
+
+`cargo test` runs what needs no Nix, and `cargo test -- --ignored` the rest. `nix flake check` runs the tests with machines. `crates/eval/examples/compare.rs` compares evaluations of nixpkgs.

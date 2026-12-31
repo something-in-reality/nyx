@@ -1403,6 +1403,7 @@ dependencies = [
  "eval",
  "flake",
  "listenfd",
+ "nix 0.31.4",
  "percent-encoding",
  "rand",
  "rusqlite",

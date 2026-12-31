@@ -15,10 +15,13 @@ eval = { path = "../eval" }
 flake = { path = "../flake" }
 listenfd = "1"
 percent-encoding = "2"
-rustix = { version = "1", features = ["event"] }
+rustix = { version = "1", features = ["event", "fs", "mount", "process"] }
 serde_json = "1"
 shlex = "2"
 store = { path = "../store" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.31", features = ["sched"] }
 
 [dev-dependencies]
 rand = "0.10"
