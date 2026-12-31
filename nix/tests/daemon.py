@@ -22,7 +22,16 @@ def wait_for_end_of_connections():
 
 
 def verify():
-    machine.succeed("NIX_REMOTE=local nix-store --verify --check-contents")
+    """Checks the contents of all paths. A derivation may be damaged after a crash, and is then deleted."""
+    status, output = machine.execute("NIX_REMOTE=local nix-store --verify --check-contents 2>&1")
+    # Nix forgets a path whose files are gone, and calls that a success.
+    wrong = [line for line in output.splitlines() if "disappeared" in line or "was modified" in line]
+    others = [line for line in wrong if ".drv'" not in line]
+    assert not others and (status == 0 or wrong), output
+    damaged = " ".join(line.split("'")[1] for line in wrong if "was modified" in line)
+    print(f"{len(wrong)} derivations are damaged")
+    if damaged:
+        machine.succeed(f"nix-store --delete $(nix-store --query --referrers-closure {damaged})")
 
 
 with subtest("nyx serves the store, with a process for each client"):
@@ -116,6 +125,19 @@ with subtest("a crash during operations"):
         machine.wait_for_unit("sockets.target")
         verify()
     machine.succeed(build("chain"))
+    verify()
+
+with subtest("a power loss right after a registration"):
+    machine.succeed("nix-store --gc")
+    path = machine.succeed(build("chain-3")).strip()
+    # The database is on the disk from here on, whether or not the files are.
+    machine.succeed("""python3 -c '
+import sqlite3
+print(sqlite3.connect("/nix/var/nix/db/db.sqlite").execute("pragma wal_checkpoint(truncate)").fetchall())'""")
+    machine.crash()
+    machine.start()
+    machine.wait_for_unit("sockets.target")
+    machine.succeed(f"nix path-info {path}")
     verify()
 
 with subtest("a setting that nyx does not have"):

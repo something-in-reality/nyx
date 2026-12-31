@@ -75,6 +75,8 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("multi-user.target")
     for user in ["root", "alice", "bob"]:
         with subtest(f"as {user}"):
+            # The tests of another user leave it.
+            machine.succeed("rm -rf /tmp/nix-test")
             trusted = "TEST_TRUSTED_USER=1 " if user != "bob" else ""
             lines = machine.succeed(f"su - {user} -c '{trusted}run-suites'", timeout=5000).splitlines()
             results = [line.rsplit(" ", 1) for line in lines]

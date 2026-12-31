@@ -115,6 +115,20 @@ pub(crate) fn install(files: &Path, place: &Path) -> Result<()> {
     canonicalize_one(&tree(place)?.object()).map(drop)
 }
 
+/// Waits until all files of the file system with `directory` are on the disk. This takes less time than to do so for each
+/// file of a large tree, and builds and copies that end at the same time share it.
+pub(crate) fn sync(directory: &Path) -> Result<()> {
+    let file = File::open(directory).at(directory)?;
+    #[cfg(target_os = "linux")]
+    rustix::fs::syncfs(file).map_err(io::Error::from).at(directory)?;
+    #[cfg(not(target_os = "linux"))]
+    {
+        drop(file);
+        rustix::fs::sync();
+    }
+    Ok(())
+}
+
 /// Removes the object at `path`, if there is one. Returns the number of bytes that this frees.
 ///
 /// Others may change the files meanwhile. No link is followed, and directories may be nested as often as they like.

@@ -305,6 +305,9 @@ impl LocalStore {
     /// Makes a path valid, and moves its files there from `files`, a place in the store that only the caller changes.
     /// The files are not at the path before they are complete and checked.
     ///
+    /// They are on the disk before the path is valid, so that they are still there after a loss of power, unless they are
+    /// a derivation or another text. An evaluation adds many of these, for each of which this would take 20 ms.
+    ///
     /// The caller has registered the path with [`LocalStore::add_temp_root`] and locked it with [`LocalStore::lock`],
     /// it is not valid, and `info` has the hash and the size of the archive of the files.
     ///
@@ -316,6 +319,10 @@ impl LocalStore {
         let outputs = self.check(info, files)?;
         let path = self.real_path(&info.path);
         tree::install(files, &path)?;
+        let is_text = |address: &ContentAddress| address.method == Method::Text;
+        if !info.content_address.as_ref().is_some_and(is_text) {
+            tree::sync(&self.directory)?;
+        }
         self.database().register(info, &outputs).inspect_err(|_| {
             // The garbage collector removes what remains.
             let _ = tree::remove(&path);

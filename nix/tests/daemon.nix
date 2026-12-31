@@ -26,6 +26,7 @@ let
     }) [ 20 31 32 33 ])
     // {
       chain = chain 200;
+      chain-3 = chain 3;
     }
   '';
 in
@@ -36,6 +37,9 @@ pkgs.testers.runNixOSTest {
     {
       imports = [ self.nixosModules.default ];
       virtualisation.writableStore = true;
+      # In memory, it would not be there after a crash.
+      virtualisation.writableStoreUseTmpfs = false;
+      virtualisation.diskSize = 4096;
       virtualisation.useNixStoreImage = true;
       virtualisation.memorySize = 2048;
       nix.settings = {

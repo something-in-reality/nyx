@@ -41,6 +41,10 @@ On NixOS, the module `nixosModules.default` of the flake serves the store of the
 
 The daemon uses the store, the database and the locks of Nix, so a machine can go back to the daemon of Nix at any time. It has the settings of `nix.conf` that `nyx config show` prints, and refuses others. `nixos-rebuild` and Locket check them before they switch.
 
+The files of a path are on the disk before it is valid, so that a loss of power leaves no valid path without them. Derivations and other texts are the exception, as everything is in Nix by default: one of the last seconds can be damaged, and nyx then says to delete it and to evaluate again.
+
+Every user may connect, at most 1,000 times at once. A builder with a fixed output sees no variables of the daemon but those for proxies and certificates, whatever `impureEnvVars` names.
+
 It does not optimise, verify or repair a store, and does not build on other machines by itself. Channels need the builder `builtin:unpack-channel`, which it does not have.
 
 ## What does not work yet
