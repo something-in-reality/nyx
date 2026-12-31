@@ -10,7 +10,6 @@ use std::{env, fs, io, thread};
 const FIXED: &[(&str, &str)] = &[
     ("allowed-users", "*"),
     ("auto-optimise-store", "false"),
-    ("build-users-group", "nixbld"),
     ("builders", ""),
     ("require-sigs", "true"),
     ("sandbox", "true"),
@@ -99,6 +98,8 @@ pub struct Settings {
     pub system: String,
     /// `extra-platforms`: the other systems for which this machine builds.
     pub extra_platforms: BTreeSet<String>,
+    /// `build-users-group`: its members are the users of builders if the process that builds is root.
+    pub build_users_group: String,
     /// `system-features`
     pub system_features: BTreeSet<String>,
     /// `sandbox-paths`: what builders see, by its path in the sandbox.
@@ -148,6 +149,7 @@ impl Default for Settings {
             max_silent_time: Duration::ZERO,
             system: store::system(),
             extra_platforms: store::extra_platforms(),
+            build_users_group: "nixbld".to_owned(),
             system_features: store::system_features(),
             sandbox_paths,
             substitute: true,
@@ -207,6 +209,7 @@ impl Settings {
         };
         let mut values = BTreeMap::from([
             ("access-tokens", tokens.collect::<Vec<_>>().join(" ")),
+            ("build-users-group", self.build_users_group.clone()),
             ("connect-timeout", self.connect_timeout.as_secs().to_string()),
             ("cores", self.cores.to_string()),
             ("experimental-features", FEATURES.join(" ")),
@@ -294,6 +297,8 @@ impl Settings {
             "max-jobs" if value == "auto" => self.max_jobs = processors(),
             "max-jobs" => self.max_jobs = number(value).ok_or_else(|| wrong("a number or auto"))?,
             "cores" => self.cores = number(value).ok_or_else(|| wrong("a number"))?,
+            "build-users-group" if value.is_empty() => return Err(wrong("the name of a group")),
+            "build-users-group" => value.clone_into(&mut self.build_users_group),
             "keep-going" => self.keep_going = boolean()?,
             "log-lines" => self.log_lines = number(value).ok_or_else(|| wrong("a number"))?,
             "system" => value.clone_into(&mut self.system),
@@ -495,6 +500,7 @@ mod tests {
         settings.set("extra-platforms", "c-d").unwrap();
         settings.set("extra-extra-platforms", "e-f").unwrap();
         assert_eq!(settings.values()["extra-platforms"], "c-d e-f");
+        settings.set("build-users-group", "builders").unwrap();
         let mut others = Settings { cores: 7, ..Settings::default() };
         for (name, value) in settings.values() {
             others.set(name, &value).unwrap_or_else(|error| panic!("{error}"));

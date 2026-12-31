@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use store::{LocalStore, Store as _, StorePath};
 
 use crate::error::IoContext as _;
+use crate::users::Ids;
 use crate::{Error, Result};
 
 /// What every program needs. Later rules take precedence over earlier ones.
@@ -36,6 +37,9 @@ const PROFILE: &str = r#"(version 1)
     (literal "/dev/ptmx") (literal "/dev/dtracehelper") (regex #"^/dev/ttys[0-9]+$")
     (subpath "/dev/fd"))
 (allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+; `/bin/sh` executes the shell that the link in this directory names.
+(allow file-read* process-exec (literal "/bin/sh") (literal "/bin/bash")
+    (subpath "/private/var/select"))
 "#;
 
 /// The rules for a builder with a fixed output.
@@ -54,7 +58,7 @@ pub(crate) struct Sandbox {
     directory: PathBuf,
     /// Where the builder creates its outputs.
     outputs: BTreeMap<StorePath, PathBuf>,
-    user: Option<u32>,
+    user: Option<Ids>,
     confinement: Confinement,
 }
 
@@ -76,7 +80,7 @@ impl Sandbox {
     pub(crate) fn new(
         store: &LocalStore,
         path: &StorePath,
-        user: Option<u32>,
+        user: Option<Ids>,
         inputs: &BTreeSet<StorePath>,
         paths: &BTreeMap<PathBuf, PathBuf>,
         has_network: bool,
@@ -125,7 +129,7 @@ impl Sandbox {
         let sandbox = Self { derivation: path.clone(), directory, outputs, user, confinement };
         for path in [&sandbox.directory, &sandbox.confinement.build_directory] {
             fs::DirBuilder::new().recursive(true).mode(0o700).create(path).at(path)?;
-            chown(path, user, user).at(path)?;
+            chown(path, user.map(|ids| ids.user), user.map(|ids| ids.group)).at(path)?;
         }
         Ok(sandbox)
     }
@@ -139,7 +143,7 @@ impl Sandbox {
     pub(crate) fn add_file(&self, name: &str, contents: &[u8]) -> Result<()> {
         let path = self.build_directory().join(name);
         fs::write(&path, contents).at(&path)?;
-        chown(&path, self.user, self.user).at(&path)
+        chown(&path, self.user.map(|ids| ids.user), self.user.map(|ids| ids.group)).at(&path)
     }
 
     /// Returns where the files are that the builder has created at `path`, if there are any. The
@@ -158,7 +162,7 @@ impl Sandbox {
         self.directory.join("copy")
     }
 
-    pub(super) fn user(&self) -> Option<u32> {
+    pub(super) fn user(&self) -> Option<Ids> {
         self.user
     }
 

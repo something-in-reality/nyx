@@ -51,11 +51,13 @@ pub struct Options {
     /// The variables that the attribute `impureEnvVars` of a derivation with a fixed output can name. Whoever may build
     /// can read them.
     pub environment: BTreeMap<OsString, OsString>,
-    /// The ids of the users and groups of builders if this process is root. Each builder has its
-    /// own. Otherwise, builders run as the user of this process.
+    /// The group whose members are the users of builders if this process is root. Each builder has
+    /// its own. Otherwise, builders run as the user of this process.
+    ///
+    /// On macOS, this group has to be able to write to the store directory.
     ///
     /// A root process has to let others read what it creates, as the usual `umask` of 022 does.
-    pub users: Range<u32>,
+    pub users: String,
 }
 
 impl Options {
@@ -76,7 +78,7 @@ impl Options {
             features: store::system_features(),
             paths: BTreeMap::new(),
             environment: env::vars_os().collect(),
-            users: 30001..30033,
+            users: "nixbld".to_owned(),
         }
     }
 }
@@ -540,7 +542,7 @@ impl Builder {
         self.check_support(path, derivation, &attributes)?;
         let inputs = self.inputs(derivation)?;
         let user = if geteuid().is_root() {
-            Some(User::acquire(&self.store, self.options.users.clone(), &self.options.sandbox)?)
+            Some(User::acquire(&self.store, &self.options.users, &self.options.sandbox)?)
         } else {
             None
         };
@@ -552,7 +554,7 @@ impl Builder {
         let sandbox = Sandbox::new(
             &self.store,
             path,
-            user.as_ref().map(|user| user.id),
+            user.as_ref().map(|user| user.ids),
             &inputs,
             &paths,
             matches!(derivation.outputs, Outputs::Fixed(_)),

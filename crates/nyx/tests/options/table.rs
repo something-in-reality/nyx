@@ -184,7 +184,7 @@ const SETTINGS: &[(&str, Shown)] = &[
     ("allowed-users", Fails("nix config show", "--allowed-users a", "has to be '*'")),
     ("auto-optimise-store", Fails("nix config show", "--auto-optimise-store", "has to be 'false'")),
     ("builders", Fails("nix config show", "--builders ssh://a", "has to be ''")),
-    ("build-users-group", Fails("nix config show", "--build-users-group a", "has to be 'nixbld'")),
+    ("build-users-group", By("nix config show", "--build-users-group a", "build-users-group = a")),
     ("connect-timeout", By("nix config show", "--connect-timeout 7", "connect-timeout = 7")),
     ("cores", By("nix build .#cores", "--cores 7", "cores: 7")),
     (

@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::builtins;
 use crate::error::IoContext as _;
+use crate::users::Ids;
 use crate::{Error, Result};
 
 #[cfg(target_os = "linux")]
@@ -160,7 +161,7 @@ impl Sandbox {
             .stdout(terminal.try_clone().at("terminal")?)
             .stderr(terminal);
         if let Some(user) = self.user() {
-            command.uid(user).gid(user);
+            user.apply(&mut command);
         }
         let mut supervisor = command.spawn().at(helper)?;
         // The process that was started has the only copies of the terminal and the socket.
@@ -246,14 +247,15 @@ fn wait_for(output: &File, socket: &UnixStream, end: Option<Instant>) -> Result<
 /// Ends all processes of `user`, who is one for builders. The caller has the lock of the user.
 ///
 /// A process can end all processes of a user at once only if it is one of them, so `helper` does it.
-pub(crate) fn end_processes(helper: &Path, user: u32) -> Result<()> {
+pub(crate) fn end_processes(helper: &Path, ids: Ids) -> Result<()> {
     let mut command = Command::new(helper);
     command.arg(END).env_clear().stdin(Stdio::null()).stdout(Stdio::null());
-    let status = command.uid(user).gid(user).status().at(helper)?;
+    ids.apply(&mut command);
+    let status = command.status().at(helper)?;
     if has_ended_processes(status) {
         Ok(())
     } else {
-        Err(Error::Sandbox(format!("cannot end the processes of the user {user}")))
+        Err(Error::Sandbox(format!("cannot end the processes of the user {}", ids.user)))
     }
 }
 
@@ -264,7 +266,7 @@ fn has_ended_processes(status: ExitStatus) -> bool {
 }
 
 /// Opens a terminal that passes on its output as it is, and returns its two sides.
-fn open_terminal(user: Option<u32>) -> Result<(File, File)> {
+fn open_terminal(user: Option<Ids>) -> Result<(File, File)> {
     let output = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).at("/dev/ptmx")?;
     fcntl_setfd(&output, FdFlags::CLOEXEC).at("/dev/ptmx")?;
     grantpt(&output).at("/dev/ptmx")?;
@@ -277,7 +279,7 @@ fn open_terminal(user: Option<u32>) -> Result<(File, File)> {
     let mut attributes = tcgetattr(&terminal).at(name)?;
     attributes.make_raw();
     tcsetattr(&terminal, OptionalActions::Now, &attributes).at(name)?;
-    fchown(&terminal, user, None).at(name)?;
+    fchown(&terminal, user.map(|ids| ids.user), None).at(name)?;
     Ok((output.into(), terminal.into()))
 }
 

@@ -35,6 +35,7 @@ use store::{LocalStore, STORE_DIR, StorePath};
 
 use super::seccomp;
 use crate::error::IoContext as _;
+use crate::users::Ids;
 use crate::{Error, Result};
 
 /// The build directory, as the builder sees it.
@@ -57,7 +58,7 @@ const NETWORK_FILES: [&str; 4] =
 pub(crate) struct Sandbox {
     derivation: StorePath,
     directory: PathBuf,
-    user: Option<u32>,
+    user: Option<Ids>,
     confinement: Confinement,
 }
 
@@ -89,7 +90,7 @@ impl Sandbox {
     pub(crate) fn new(
         store: &LocalStore,
         path: &StorePath,
-        user: Option<u32>,
+        user: Option<Ids>,
         inputs: &BTreeSet<StorePath>,
         paths: &BTreeMap<PathBuf, PathBuf>,
         has_network: bool,
@@ -133,11 +134,12 @@ impl Sandbox {
         // a fixed output.
         let mode = if self.user.is_some() { 0o710 } else { 0o700 };
         fs::DirBuilder::new().mode(mode).create(&directory).at(&directory)?;
-        chown(&directory, None, self.user).at(&directory)?;
+        chown(&directory, None, self.user.map(|ids| ids.group)).at(&directory)?;
         for (name, mode) in [("store", 0o755), ("build", 0o700)] {
             let path = directory.join(name);
             fs::DirBuilder::new().mode(mode).create(&path).at(&path)?;
-            chown(&path, self.user, self.user).at(&path)?;
+            chown(&path, self.user.map(|ids| ids.user), self.user.map(|ids| ids.group))
+                .at(&path)?;
         }
         for name in ["build", "dev/pts", "dev/shm", "etc", &STORE_DIR[1..], "proc", "tmp"] {
             let path = self.confinement.root.join(name);
@@ -217,7 +219,7 @@ impl Sandbox {
     pub(crate) fn add_file(&self, name: &str, contents: &[u8]) -> Result<()> {
         let path = self.directory.join("build").join(name);
         fs::write(&path, contents).at(&path)?;
-        chown(&path, self.user, self.user).at(&path)
+        chown(&path, self.user.map(|ids| ids.user), self.user.map(|ids| ids.group)).at(&path)
     }
 
     /// Returns where the files are that the builder has created at `path`, if there are any. The
@@ -236,7 +238,7 @@ impl Sandbox {
         self.directory.join("copy")
     }
 
-    pub(super) fn user(&self) -> Option<u32> {
+    pub(super) fn user(&self) -> Option<Ids> {
         self.user
     }
 

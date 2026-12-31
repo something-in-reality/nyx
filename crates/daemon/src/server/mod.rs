@@ -218,6 +218,7 @@ pub fn open_store(
     let limit = |time: Duration| (!time.is_zero()).then_some(time);
     options.timeout = limit(settings.timeout);
     options.max_silent_time = limit(settings.max_silent_time);
+    options.users.clone_from(&settings.build_users_group);
     if settings.cores > 0 {
         options.cores = settings.cores;
     }
