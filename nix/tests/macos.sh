@@ -1,12 +1,15 @@
 # Tests nyx as root on a Mac: users, permissions, the sandbox, launchd, connections, and collections.
 #
 # `NYX` is a package of nyx that was built for the prefix `PREFIX`. Its store is in a disk image that is mounted there,
-# with a group and users of its own. At the end, all of this is removed, also after a failure. A thing that exists
-# already is not touched, and an error.
+# with a group of its own. At the end, all of this is removed, also after a failure. A thing that exists already is not
+# touched, and an error.
+#
+# The builders run as users that exist already, since macOS lets a program delete users only if it has full access to the
+# disk. The tests neither make nor change them. Without them, they print how to make them.
 set -euo pipefail
 
 group=_nyxtest
-id=30600 # of the group, and of the users those after it
+id=30600 # of the group; its users have those after it
 label=nyx-test
 name=nyx-test-$$
 socket=$PREFIX/var/nix/daemon-socket/socket
@@ -31,9 +34,26 @@ done
 ! launchctl print "system/$label" > /dev/null 2>&1 || fail "the job $label exists"
 [ -z "$(dscl . -search /Groups PrimaryGroupID $id)" ] || fail "the group $id exists"
 for i in "${!users[@]}"; do
-  ! dscl . -read "/Users/${users[i]}" > /dev/null 2>&1 || fail "the user ${users[i]} exists"
-  [ -z "$(dscl . -search /Users UniqueID $((id + i + 1)))" ] || fail "the user $((id + i + 1)) exists"
+  user=${users[i]}
+  expected="$user $((id + i + 1))"
+  # Each user that has the name or the id.
+  found=$(dscl . -list /Users UniqueID | awk -v name="$user" -v id=$((id + i + 1)) '$1 == name || $2 == id { print $1, $2 }')
+  if [ -z "$found" ]; then
+    cat >&2 << EOF
+There is no user $user. These commands make it:
+  sudo dscl . -create /Users/$user
+  sudo dscl . -create /Users/$user UniqueID $((id + i + 1))
+  sudo dscl . -create /Users/$user PrimaryGroupID $id
+  sudo dscl . -create /Users/$user UserShell /usr/bin/false
+  sudo dscl . -create /Users/$user NFSHomeDirectory /var/empty
+  sudo dscl . -create /Users/$user IsHidden 1
+EOF
+    missing=1
+  elif [ "$found" != "$expected" ]; then
+    fail "there is another user than '$expected': $found"
+  fi
 done
+[ -z "${missing:-}" ] || fail "there are users missing"
 ! dscl . -read "/Groups/$group" > /dev/null 2>&1 || fail "the group $group exists"
 
 work=$(mktemp -d /private/tmp/nyx-test.XXXXXX)
@@ -54,10 +74,7 @@ clean() {
         ! launchctl print "system/$label" > /dev/null 2>&1 || launchctl bootout "system/$label"
         # The processes for clients go on without the job.
         pkill -KILL -f "$NYX/bin/"
-        ;;
-      user:*)
-        pkill -KILL -u "${thing#user:}"
-        dscl . -delete "/Users/${thing#user:}"
+        pkill -KILL -u "$(IFS=,; echo "${users[*]}")"
         ;;
       group) dscl . -delete "/Groups/$group" ;;
       image) hdiutil detach -quiet -force "$PREFIX" ;;
@@ -81,17 +98,7 @@ made image
 hdiutil attach -quiet -nobrowse -owners on -mountpoint "$PREFIX" "$work/image.dmg"
 made group
 dscl . -create "/Groups/$group" PrimaryGroupID $id
-for i in "${!users[@]}"; do
-  user=${users[i]}
-  made "user:$user"
-  dscl . -create "/Users/$user"
-  dscl . -create "/Users/$user" UniqueID $((id + i + 1))
-  dscl . -create "/Users/$user" PrimaryGroupID $id
-  dscl . -create "/Users/$user" UserShell /usr/bin/false
-  dscl . -create "/Users/$user" NFSHomeDirectory /var/empty
-  dscl . -create "/Users/$user" IsHidden 1
-  dscl . -append "/Groups/$group" GroupMembership "$user"
-done
+for user in "${users[@]}"; do dscl . -append "/Groups/$group" GroupMembership "$user"; done
 mkdir "$PREFIX/store"
 chown "root:$group" "$PREFIX/store"
 chmod 1775 "$PREFIX/store"
@@ -248,7 +255,10 @@ fi
 status=$?
 # Nor does it end if the terminal is gone.
 trap '' HUP INT TERM PIPE
-[ $status = 0 ] || tail -n 30 "$work/daemon.log" 2> /dev/null
+if [ $status != 0 ] && [ -e "$work/daemon.log" ]; then
+  echo "== the last lines of the daemon, which has written $(wc -l < "$work/daemon.log")" >&2
+  tail -n 100 "$work/daemon.log" >&2
+fi
 clean
 rm -r "$work"
 if [ $status != 0 ]; then
