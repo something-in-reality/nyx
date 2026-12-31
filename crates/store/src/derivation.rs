@@ -502,7 +502,22 @@ pub fn system_features() -> BTreeSet<String> {
     if Path::new("/dev/kvm").exists() {
         features.push("kvm");
     }
+    if has_apple_virtualization() {
+        features.push("apple-virt");
+    }
     features.into_iter().map(ToOwned::to_owned).collect()
+}
+
+/// Whether this is a Mac that can run virtual machines.
+fn has_apple_virtualization() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use sysctl::Sysctl as _;
+        let support = sysctl::Ctl::new("kern.hv_support").and_then(|it| it.value_string());
+        support.is_ok_and(|support| support == "1")
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 /// The text that stands for the path of the derivation's own output `output` until the build.

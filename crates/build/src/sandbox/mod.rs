@@ -13,6 +13,7 @@ mod macos;
 #[cfg(target_os = "linux")]
 mod seccomp;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -23,7 +24,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::fchown;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -38,6 +39,7 @@ use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::stdio::{dup2_stderr, dup2_stdin, dup2_stdout};
 use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
 use serde::{Deserialize, Serialize};
+use store::StorePath;
 
 use crate::builtins;
 use crate::error::IoContext as _;
@@ -63,6 +65,24 @@ pub(crate) struct Program {
     pub(crate) path: BString,
     pub(crate) arguments: Vec<BString>,
     pub(crate) environment: Vec<(BString, BString)>,
+}
+
+/// What the builder of a derivation sees and may do.
+#[derive(Debug)]
+pub(crate) struct Access<'a> {
+    pub(crate) inputs: &'a BTreeSet<StorePath>,
+    /// Files of this machine, by their path in the sandbox.
+    pub(crate) paths: &'a BTreeMap<PathBuf, PathBuf>,
+    pub(crate) has_network: bool,
+    /// Whether its programs are for processors with 32 bits, which only Linux runs.
+    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "macOS has no such programs"))]
+    pub(crate) is_32_bit: bool,
+    /// Rules that the derivation adds to the profile of its sandbox, which only macOS has.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "other systems have no profile")
+    )]
+    pub(crate) rules: String,
 }
 
 /// How long a program may run.

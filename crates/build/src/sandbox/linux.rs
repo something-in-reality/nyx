@@ -4,7 +4,6 @@
 //! 100. If the process that builds is root, the supervisor runs as one of the users for builds from
 //! the start; everything else is the same for root and for others.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, chown, symlink};
 use std::os::unix::process::CommandExt as _;
@@ -35,6 +34,7 @@ use store::{LocalStore, STORE_DIR, StorePath};
 
 use super::seccomp;
 use crate::error::IoContext as _;
+use crate::sandbox::Access;
 use crate::users::Ids;
 use crate::{Error, Result};
 
@@ -85,17 +85,14 @@ impl Sandbox {
     /// Creates a sandbox for the derivation at `path`, whose builder runs as `user` or as the
     /// user of this process.
     ///
-    /// The builder sees `inputs`, and `paths`, each at its key. The caller has the outputs of the
-    /// derivation locked.
+    /// The caller has the outputs of the derivation locked.
     pub(crate) fn new(
         store: &LocalStore,
         path: &StorePath,
         user: Option<Ids>,
-        inputs: &BTreeSet<StorePath>,
-        paths: &BTreeMap<PathBuf, PathBuf>,
-        has_network: bool,
-        is_32_bit: bool,
+        access: &Access<'_>,
     ) -> Result<Self> {
+        let Access { has_network, is_32_bit, .. } = *access;
         let mut directory = store.real_path(path).into_os_string();
         directory.push(".chroot");
         let directory = PathBuf::from(directory);
@@ -109,10 +106,10 @@ impl Sandbox {
         };
         sandbox.create_directories()?;
         sandbox.create_files()?;
-        for input in inputs {
+        for input in access.inputs {
             sandbox.show_input(store, input)?;
         }
-        for (target, source) in paths {
+        for (target, source) in access.paths {
             sandbox.show(source, target)?;
         }
         for device in DEVICES.map(|name| Path::new("/dev").join(name)) {

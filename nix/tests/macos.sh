@@ -144,6 +144,9 @@ rec {
     x=0123456789abcdef; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do x=$x$x; done
     while echo $x; do :; done > $out
   '';
+  rules = build "rules" {
+    __sandboxProfile = "(allow file-read* (literal \"/private/etc/hosts\"))";
+  } "read -r x < /private/etc/hosts; echo $x > $out";
   denied-passwords = denied "passwords" "read -r x < /private/etc/master.passwd";
   denied-hosts = denied "hosts" "read -r x < /private/etc/hosts";
   denied-users = denied "users" "read -r x < /Users/.localized";
@@ -163,6 +166,8 @@ for _ in $(seq 100); do [ ! -S "$socket" ] || break; sleep 0.1; done
 
 # A user who is not trusted. The one for builders would be ended.
 client() { sudo -u nobody env HOME="$work/home" NIX_CONF_DIR="$work/conf" NIX_REMOTE=daemon "$NYX/bin/nyx" "$@"; }
+# A user who is.
+as_root() { env XDG_CACHE_HOME="$work/cache" NIX_CONF_DIR="$work/conf" NIX_REMOTE=daemon "$NYX/bin/nyx" "$@"; }
 mkdir "$work/home"
 chown nobody "$work/home"
 build() { client build -L --no-link --print-out-paths -f "$work/tests.nix" "$@"; }
@@ -189,6 +194,11 @@ for test in passwords hosts users program tmp store state network; do
   build "denied-$test" > /dev/null || fail "the sandbox allows: $test"
 done
 [ ! -e /private/tmp/nyx-test-denied ] || fail "a builder has written to /private/tmp"
+
+echo "== only a trusted user adds rules to the sandbox"
+! build rules > /dev/null 2> "$work/rules.log" || fail "any user may add rules"
+grep -q __sandboxProfile "$work/rules.log" || fail "$(cat "$work/rules.log")"
+as_root build --no-link -f "$work/tests.nix" rules
 
 echo "== nothing of a build runs on"
 build leaves > /dev/null
@@ -223,7 +233,6 @@ client path-info -r "$path" > /dev/null
 echo "== a collection"
 client build -o "$work/home/kept" -f "$work/tests.nix" needs
 mkdir "$PREFIX/store/00000000000000000000000000000000-left"
-as_root() { env HOME="$work/home" NIX_CONF_DIR="$work/conf" NIX_REMOTE=daemon "$NYX/bin/nyx" "$@"; }
 as_root store gc > "$work/gc.log" 2>&1 || fail "$(cat "$work/gc.log")"
 [ -e "$path" ] && [ -e "$input" ] || fail "a path with a root is gone"
 [ ! -e "$PREFIX/store/00000000000000000000000000000000-left" ] || fail "a leftover stays"

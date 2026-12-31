@@ -355,6 +355,28 @@ fn limits() {
     }
 }
 
+/// With rules of its own, a derivation could leave its sandbox. Only macOS uses them, and all systems ask who may.
+#[test]
+#[ignore = "runs builders"]
+fn rules_for_the_sandbox() {
+    let root = Root::new();
+    let store = Arc::new(LocalStore::open(root.path()).unwrap());
+    for (rules, allows_rules, is_built) in
+        [("(allow default)", false, false), ("(allow default)", true, true), (" \n", false, true)]
+    {
+        let environment = [("__sandboxProfile", rules.to_owned())];
+        let arguments = ["-c", "echo > $out"];
+        let path = add_derivation(&store, "/bin/sh", &arguments, &environment, BTreeSet::new());
+        let options = Options { allows_rules, ..options() };
+        let result = silent_builder(&store, options).realise(&outputs_of(&store, &path));
+        assert_eq!(result.is_ok(), is_built, "{rules}: {result:?}");
+        if let Err(error) = result {
+            assert!(error.to_string().contains("`__sandboxProfile`"), "{error}");
+        }
+    }
+    check(root.path());
+}
+
 /// A builder that does not exist is one that fails, as in Nix.
 #[test]
 #[ignore = "runs builders"]

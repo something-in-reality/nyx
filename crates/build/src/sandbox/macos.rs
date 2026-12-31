@@ -4,7 +4,7 @@
 //! outputs in the store, so the store has to be at its usual place, and an output that is valid
 //! cannot be built again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use store::{LocalStore, Store as _, StorePath};
 
 use crate::error::IoContext as _;
+use crate::sandbox::Access;
 use crate::users::Ids;
 use crate::{Error, Result};
 
@@ -75,16 +76,12 @@ impl Sandbox {
     /// Creates a sandbox for the derivation at `path`, whose builder runs as `user` or as the user
     /// of this process.
     ///
-    /// The builder may read `inputs`, and use the values of `paths`. The caller has the outputs of
-    /// the derivation locked.
+    /// The caller has the outputs of the derivation locked.
     pub(crate) fn new(
         store: &LocalStore,
         path: &StorePath,
         user: Option<Ids>,
-        inputs: &BTreeSet<StorePath>,
-        paths: &BTreeMap<PathBuf, PathBuf>,
-        has_network: bool,
-        _is_32_bit: bool,
+        access: &Access<'_>,
     ) -> Result<Self> {
         let unsupported = |requirement: &str| Error::Unsupported {
             derivation: path.clone(),
@@ -112,16 +109,17 @@ impl Sandbox {
             let path = path.to_string_lossy().replace('\\', r"\\").replace('"', r#"\""#);
             let _ = writeln!(profile, "(allow {operations} (subpath \"{path}\"))");
         };
-        for input in inputs {
+        for input in access.inputs {
             allow("file-read* process-exec", &store.real_path(input));
         }
-        for path in paths.values() {
+        for path in access.paths.values() {
             allow("file* process-exec", path);
         }
         for path in outputs.values().chain([&build_directory]) {
             allow("file* process-exec", path);
         }
-        profile.push_str(if has_network { NETWORK } else { LOOPBACK });
+        profile.push_str(if access.has_network { NETWORK } else { LOOPBACK });
+        profile.extend([&*access.rules, "\n"]);
         profile.push_str("(deny file-write-setugid)\n");
 
         let has_own_user = user.is_some();

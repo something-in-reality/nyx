@@ -247,7 +247,7 @@ dependencies = [
  "serde_json",
  "store",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.27",
  "ureq",
 ]
 
@@ -256,6 +256,12 @@ name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
+
+[[package]]
+name = "byteorder"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "bytes"
@@ -506,7 +512,7 @@ dependencies = [
  "rustix",
  "store",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-util",
 ]
@@ -577,6 +583,18 @@ dependencies = [
  "sha2",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "enum-as-inner"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1e6a265c649f3f5979b601d26f1d05ada116434c87741c9493cb56218f76cbc"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -668,7 +686,7 @@ dependencies = [
  "store",
  "tar",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.27",
  "ureq",
  "zstd",
 ]
@@ -776,7 +794,7 @@ dependencies = [
  "harmonia-utils-io",
  "harmonia-utils-signature",
  "serde",
- "thiserror",
+ "thiserror 2.0.27",
  "tokio",
  "toml",
  "tracing",
@@ -790,7 +808,7 @@ source = "git+https://github.com/nix-community/harmonia?rev=e39f0d0fb469abbf3f45
 dependencies = [
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -810,7 +828,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-util",
  "tracing",
@@ -845,7 +863,7 @@ dependencies = [
  "pin-project-lite",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-util",
  "tracing",
@@ -874,7 +892,7 @@ dependencies = [
  "harmonia-utils-hash",
  "memchr",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -897,7 +915,7 @@ dependencies = [
  "harmonia-store-path",
  "harmonia-utils-hash",
  "serde",
- "thiserror",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -913,7 +931,7 @@ dependencies = [
  "harmonia-utils-hash",
  "harmonia-utils-signature",
  "rusqlite",
- "thiserror",
+ "thiserror 2.0.27",
  "tracing",
 ]
 
@@ -933,7 +951,7 @@ dependencies = [
  "memchr",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.27",
  "zerocopy",
 ]
 
@@ -946,7 +964,7 @@ dependencies = [
  "harmonia-utils-base-encoding",
  "harmonia-utils-hash",
  "serde",
- "thiserror",
+ "thiserror 2.0.27",
  "zerocopy",
 ]
 
@@ -1010,7 +1028,7 @@ dependencies = [
  "serde",
  "sha1",
  "sha2",
- "thiserror",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1038,7 +1056,7 @@ dependencies = [
  "harmonia-utils-base-encoding",
  "serde",
  "subtle",
- "thiserror",
+ "thiserror 2.0.27",
  "zeroize",
 ]
 
@@ -1177,7 +1195,7 @@ dependencies = [
  "jni-sys",
  "log",
  "simd_cesu8",
- "thiserror",
+ "thiserror 2.0.27",
  "windows-link 0.100.0",
 ]
 
@@ -1587,7 +1605,7 @@ dependencies = [
  "lazy_static",
  "memchr",
  "parking_lot",
- "thiserror",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1713,7 +1731,7 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2001,7 +2019,7 @@ dependencies = [
  "build",
  "serde_json",
  "store",
- "thiserror",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2104,8 +2122,9 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "sysctl",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.27",
  "ureq",
  "zstd",
 ]
@@ -2145,6 +2164,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysctl"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01198a2debb237c62b6826ec7081082d951f46dbb64b0e8c7649a452230d1dfc"
+dependencies = [
+ "bitflags",
+ "byteorder",
+ "enum-as-inner",
+ "libc",
+ "thiserror 1.0.69",
+ "walkdir",
+]
+
+[[package]]
 name = "tar"
 version = "0.4.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2179,11 +2212,31 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
+dependencies = [
+ "thiserror-impl 1.0.69",
+]
+
+[[package]]
+name = "thiserror"
 version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
 dependencies = [
- "thiserror-impl",
+ "thiserror-impl 2.0.27",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

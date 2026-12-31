@@ -21,6 +21,9 @@ thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["platform-verifier", "rustls"] }
 zstd = { version = "0.14", default-features = false }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+sysctl = "0.6"
+
 [dev-dependencies]
 proptest = "1"
 rand = "0.10"

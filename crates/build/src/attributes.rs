@@ -75,6 +75,21 @@ impl<'a> Attributes<'a> {
         }
     }
 
+    /// The string `name`, or `None` if there is no such attribute.
+    pub(crate) fn text(&self, name: &str) -> Result<Option<String>> {
+        match &self.source {
+            Source::Environment(variables) => variables
+                .get(name.as_bytes().as_bstr())
+                .map(|value| Ok(value.to_str().map_err(|_| self.error(name, "UTF-8"))?.to_owned()))
+                .transpose(),
+            Source::Structured(attributes) => attributes
+                .get(name)
+                .map(|value| value.as_str().map(str::to_owned))
+                .map(|value| value.ok_or_else(|| self.error(name, "a string")))
+                .transpose(),
+        }
+    }
+
     /// The list of strings `name`, or `None` if there is no such attribute.
     pub(crate) fn list(&self, name: &str) -> Result<Option<Vec<String>>> {
         match &self.source {

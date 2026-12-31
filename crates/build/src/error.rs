@@ -39,6 +39,11 @@ pub enum Error {
         /// The system or the feature that it needs.
         requirement: String,
     },
+    /// A derivation adds rules to its sandbox, which the options do not allow.
+    #[error(
+        "{0} adds rules to its sandbox with `__sandboxProfile`, which only a trusted user may do"
+    )]
+    Rules(StorePath),
     /// The options do not allow any builds.
     #[error("Cannot build '{0}'.\nReason: local builds are disabled, as max-jobs is 0.")]
     Disabled(StorePath),

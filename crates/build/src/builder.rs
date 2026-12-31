@@ -18,7 +18,7 @@ use crate::attributes::Attributes;
 use crate::environment::{Environment, resolve_placeholders};
 use crate::log::LogFile;
 use crate::outputs::{self, Output};
-use crate::sandbox::{Limits, Program, Sandbox, Stop};
+use crate::sandbox::{Access, Limits, Program, Sandbox, Stop};
 use crate::users::User;
 use crate::{Error, Result, builtins};
 
@@ -51,6 +51,9 @@ pub struct Options {
     /// The variables that the attribute `impureEnvVars` of a derivation with a fixed output can name. Whoever may build
     /// can read them.
     pub environment: BTreeMap<OsString, OsString>,
+    /// Whether a derivation may add rules to its sandbox on macOS, with the attribute
+    /// `__sandboxProfile`. They can allow all that its user can do.
+    pub allows_rules: bool,
     /// The group whose members are the users of builders if this process is root. Each builder has
     /// its own. Otherwise, builders run as the user of this process.
     ///
@@ -78,6 +81,7 @@ impl Options {
             features: store::system_features(),
             paths: BTreeMap::new(),
             environment: env::vars_os().collect(),
+            allows_rules: true,
             users: "nixbld".to_owned(),
         }
     }
@@ -540,6 +544,10 @@ impl Builder {
         resolve_placeholders(derivation)?;
         let attributes = Attributes::new(path, derivation)?;
         self.check_support(path, derivation, &attributes)?;
+        let rules = attributes.text("__sandboxProfile")?.unwrap_or_default();
+        if !rules.trim().is_empty() && !self.options.allows_rules {
+            return Err(Error::Rules(path.clone()));
+        }
         let inputs = self.inputs(derivation)?;
         let user = if geteuid().is_root() {
             Some(User::acquire(&self.store, &self.options.users, &self.options.sandbox)?)
@@ -551,15 +559,15 @@ impl Builder {
         if self.options.features.contains("kvm") && kvm.exists() {
             paths.insert(kvm.clone(), kvm);
         }
-        let sandbox = Sandbox::new(
-            &self.store,
-            path,
-            user.as_ref().map(|user| user.ids),
-            &inputs,
-            &paths,
-            matches!(derivation.outputs, Outputs::Fixed(_)),
-            derivation.platform.starts_with(b"i686-") || derivation.platform.starts_with(b"armv"),
-        )?;
+        let platform = &derivation.platform;
+        let access = Access {
+            inputs: &inputs,
+            paths: &paths,
+            has_network: matches!(derivation.outputs, Outputs::Fixed(_)),
+            is_32_bit: platform.starts_with(b"i686-") || platform.starts_with(b"armv"),
+            rules,
+        };
+        let sandbox = Sandbox::new(&self.store, path, user.as_ref().map(|user| user.ids), &access)?;
         let environment = Environment::new(
             &self.store,
             derivation,
