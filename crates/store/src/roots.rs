@@ -157,9 +157,8 @@ impl Drop for Requests {
 
 /// The store paths that something outside the store uses, each with what uses it.
 ///
-/// They include paths that are not valid. A place of a user that cannot be read, which the user may have made so, leads to
-/// nothing, and `failures` gets the reason. If that is so for a place of the system, the roots are not known, and this
-/// fails.
+/// They include paths that are not valid. A link of a user that cannot be read, or whose target cannot, leads to nothing,
+/// and `failures` gets the reason. If that is so for one of the system, the roots are not known, and this fails.
 pub(crate) fn find(
     state: &Path,
     failures: &mut Vec<String>,
@@ -183,10 +182,10 @@ struct State<'a> {
 }
 
 impl State<'_> {
-    /// Whether `path`, which cannot be read, may be so because of another user than that of the store: it is outside of
-    /// the state directory, in a directory of that user, or in a file system that the user has mounted.
+    /// Whether another user than that of the store may have made what is at `path` in the state directory: it is in a
+    /// directory of that user, or in a file system that the user has mounted.
     fn is_of_user(self, path: &Path) -> bool {
-        let Ok(inner) = path.strip_prefix(self.directory) else { return true };
+        let Ok(inner) = path.strip_prefix(self.directory) else { return false };
         let mut place = self.directory.to_owned();
         for name in inner {
             place.push(name);
@@ -224,26 +223,31 @@ fn is_mount_of_user(mounts: &[u8], path: &Path) -> bool {
 }
 
 /// Finds the links below the directory `name` of the state to store paths, directly or through one other link.
+///
+/// A target that cannot be read is only reported if a user may have chosen it.
 fn find_links(
     state: &State<'_>,
     name: &str,
     roots: &mut BTreeSet<(StorePath, PathBuf)>,
     failures: &mut Vec<String>,
 ) -> Result<()> {
-    let mut report = |error, path: &Path| {
-        if state.is_of_user(path) {
-            failures.push(format!("this keeps nothing, as it cannot be read: {error}"));
+    let mut report = |error, path: &Path, is_of_user: bool| {
+        if is_of_user {
+            let path = path.display();
+            failures.push(format!("{path} keeps nothing, as it cannot be read: {error}"));
             Ok(())
         } else {
             Err(error)
         }
     };
+    let registered = state.directory.join("gcroots/auto");
     let mut directories = vec![state.directory.join(name)];
     while let Some(directory) = directories.pop() {
         let entries = match fs::read_dir(&directory) {
             Err(error) if is_missing(&error) => continue,
             Err(source) => {
-                report(Error::Io { path: directory.clone(), source }, &directory)?;
+                let error = Error::Io { path: directory.clone(), source };
+                report(error, &directory, state.is_of_user(&directory))?;
                 continue;
             }
             Ok(entries) => entries,
@@ -252,16 +256,22 @@ fn find_links(
             let entry = match entry.at(&directory) {
                 Ok(entry) => entry,
                 Err(error) => {
-                    report(error, &directory)?;
+                    report(error, &directory, state.is_of_user(&directory))?;
                     // The next call may fail in the same way without an end.
                     break;
                 }
             };
+            let path = entry.path();
             match find_link(&entry) {
                 Ok(Found::Root(root, source)) => _ = roots.insert((root, source)),
-                Ok(Found::Directory) => directories.push(entry.path()),
+                Ok(Found::Directory) => directories.push(path),
                 Ok(Found::Nothing) => {}
-                Err((error, path)) => report(error, &path)?,
+                Ok(Found::Unreadable(error)) => {
+                    // The store makes a link there for every user.
+                    let is_of_user = directory == registered || state.is_of_user(&path);
+                    report(error, &path, is_of_user)?;
+                }
+                Err(error) => report(error, &path, state.is_of_user(&path))?,
             }
         }
     }
@@ -273,12 +283,13 @@ enum Found {
     Root(StorePath, PathBuf),
     Directory,
     Nothing,
+    /// A link whose target cannot be read.
+    Unreadable(Error),
 }
 
-/// An error has the path that cannot be read.
-fn find_link(entry: &DirEntry) -> Result<Found, (Error, PathBuf)> {
+fn find_link(entry: &DirEntry) -> Result<Found> {
     let path = entry.path();
-    let kind = entry.file_type().at(&path).map_err(|error| (error, path.clone()))?;
+    let kind = entry.file_type().at(&path)?;
     if kind.is_dir() {
         return Ok(Found::Directory);
     }
@@ -286,13 +297,17 @@ fn find_link(entry: &DirEntry) -> Result<Found, (Error, PathBuf)> {
         let root = in_store(&Path::new(STORE_DIR).join(entry.file_name()));
         return Ok(root.map_or(Found::Nothing, |root| Found::Root(root, path)));
     }
-    let read = |path: &Path| read_link(path).map_err(|error| (error, path.to_owned()));
-    let Some(target) = read(&path)? else { return Ok(Found::Nothing) };
+    let Some(target) = read_link(&path)? else { return Ok(Found::Nothing) };
     if let Some(root) = in_store(&target) {
         return Ok(Found::Root(root, path));
     }
-    let root = read(&target)?.and_then(|target| in_store(&target));
-    Ok(root.map_or(Found::Nothing, |root| Found::Root(root, target)))
+    Ok(match read_link(&target) {
+        Ok(inner) => match inner.and_then(|inner| in_store(&inner)) {
+            Some(root) => Found::Root(root, target),
+            None => Found::Nothing,
+        },
+        Err(error) => Found::Unreadable(error),
+    })
 }
 
 /// The absolute target of the link at `path`, or `None` if there is no link.
@@ -648,18 +663,35 @@ mod tests {
         }
     }
 
-    /// A link that leads to another one of the system is one of the system.
-    #[test]
-    fn a_link_to_a_profile_that_cannot_be_read_ends_the_search() {
+    /// The kernel cannot read what `link` leads to, wherever that is.
+    fn find_through(link: &str, target: impl Fn(&Path) -> PathBuf) -> Result<Vec<String>> {
         let directory = state();
         let state = directory.path();
-        let closed = state.join("profiles/closed");
-        fs::create_dir(&closed).unwrap();
-        symlink(closed.join("system"), state.join("gcroots/auto/a")).unwrap();
-        set_mode(&closed, 0o600);
-        let found = find(state, &mut Vec::new());
-        set_mode(&closed, 0o700);
-        assert!(found.is_err(), "{found:?}");
+        symlink(target(state), state.join(link)).unwrap();
+        let mut failures = Vec::new();
+        find(state, &mut failures).map(|_| failures)
+    }
+
+    /// The running system is such a link, which leads out of the state directory.
+    #[test]
+    fn a_link_of_the_system_whose_target_cannot_be_read_ends_the_search() {
+        let long = "x".repeat(300);
+        for link in ["gcroots/a", "profiles/a"] {
+            assert!(find_through(link, |state| state.join(&long)).is_err());
+            assert!(find_through(link, |_| Path::new("/").join(&long)).is_err());
+        }
+    }
+
+    /// Every user can have a link made in `gcroots/auto`, to any place.
+    #[test]
+    fn a_registered_link_whose_target_cannot_be_read_is_reported() {
+        let long = "x".repeat(300);
+        let places = ["", "profiles", "gcroots", "gcroots/auto", "/"];
+        for place in places.map(|place| Path::new(place).join(&long)) {
+            let failures = find_through("gcroots/auto/a", |state| state.join(&place)).unwrap();
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert!(failures[0].contains("gcroots/auto/a"), "{failures:?}");
+        }
     }
 
     /// What is below a directory of another user than the one of the store may fail.

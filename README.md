@@ -45,7 +45,7 @@ The files of a path are on the disk before it is valid, so that a loss of power 
 
 Every user may connect, at most 1,000 times at once. A builder with a fixed output sees no variables of the daemon but those for proxies and certificates, whatever `impureEnvVars` names.
 
-A collection ends with an error if it cannot read a root of the system. A root in a place of a user that cannot be read, such as a link `result` on a disk that is away for a moment, keeps nothing, and the collection names it.
+A collection ends with an error if it cannot read a root of the system, wherever that leads. A root of a user that cannot be read, such as a link `result` on a disk that is away for a moment, keeps nothing, and the collection names it, as `--print-dead` does.
 
 As root, builders run as the users 30001 to 30032, which NixOS has for them. Before and after a build, all processes of its user end. So nobody else builds as root with these users meanwhile: neither `nixos-install` nor a build with `--store <directory>` while the daemon builds.
 

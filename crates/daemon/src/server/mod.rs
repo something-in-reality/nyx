@@ -871,16 +871,19 @@ impl DaemonStore for Session {
                 keep_outputs: tools.settings.keep_outputs,
                 max_freed,
             };
-            let mut freed = 0;
             let files = |paths: Vec<StorePath>| -> BTreeSet<PathBuf> {
                 paths.iter().map(|path| path.to_string().into()).collect()
             };
-            let paths = match action {
+            let (paths, failures, freed) = match action {
                 GCAction::ReturnLive => {
                     let paths = files(tools.store.paths()?.into_iter().collect());
-                    &paths - &tools.store.dead_paths(options)?
+                    let dead = tools.store.dead_paths(options)?;
+                    (&paths - &dead.paths, dead.failures, 0)
                 }
-                GCAction::ReturnDead => tools.store.dead_paths(options)?,
+                GCAction::ReturnDead => {
+                    let dead = tools.store.dead_paths(options)?;
+                    (dead.paths, dead.failures, 0)
+                }
                 GCAction::DeleteDead if !asked.is_empty() => {
                     return Err(refused("nyx deletes either all garbage or certain paths"));
                 }
@@ -890,14 +893,12 @@ impl DaemonStore for Session {
                     } else {
                         tools.store.delete(&asked)?
                     };
-                    for failure in &garbage.failures {
-                        let warning = format!("warning: {failure}");
-                        session.0.events.report(Event::Message(&warning));
-                    }
-                    freed = garbage.freed;
-                    files(garbage.paths)
+                    (files(garbage.paths), garbage.failures, garbage.freed)
                 }
             };
+            for failure in failures {
+                session.0.events.report(Event::Message(&format!("warning: {failure}")));
+            }
             let mut response = CollectGarbageResponse::default();
             response.bytes_freed = freed;
             response.paths_deleted =

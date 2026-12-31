@@ -592,6 +592,25 @@ fn connections_of_a_user() {
     }
 }
 
+/// Any user can register one. It ends no collection, and every command names it.
+#[test]
+#[ignore = "runs nix"]
+fn root_that_cannot_be_read() {
+    let root = Root::new();
+    let daemon = root.serve(Kind::Nyx, None);
+    root.ask(&daemon, "nix", &["build", "-o", "kept", "-f", ".", "large"]);
+    let link = root.path("store/nix/var/nix").join("x".repeat(300));
+    root.store().add_indirect_root(&link).unwrap();
+    for arguments in [&["--gc", "--print-live"][..], &["--gc", "--print-dead"], &["--gc"]] {
+        let output = root.client(&daemon, "nix-store", arguments).output().unwrap();
+        let errors = errors(&output);
+        assert!(output.status.success(), "{arguments:?}: {errors}");
+        assert!(errors.contains("keeps nothing"), "{arguments:?}: {errors}");
+    }
+    root.ask(&daemon, "nix", &["path-info", "-f", ".", "large"]);
+    root.check();
+}
+
 /// A number of a client that overflows ends its connection, and no other one.
 #[test]
 #[ignore = "runs nix"]

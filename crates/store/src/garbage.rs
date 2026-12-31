@@ -71,6 +71,15 @@ pub struct Garbage {
     pub failures: Vec<String>,
 }
 
+/// What [`LocalStore::collect_garbage`] would remove.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Dead {
+    /// The files in the store directory.
+    pub paths: BTreeSet<PathBuf>,
+    /// Which files could not be read as roots, and why.
+    pub failures: Vec<String>,
+}
+
 impl Garbage {
     /// Adds the result of removing files.
     fn count(&mut self, removed: Result<u64>) {
@@ -149,8 +158,9 @@ impl LocalStore {
     /// # Errors
     ///
     /// If the roots, the store directory or the database cannot be read.
-    pub fn dead_paths(&self, options: GarbageOptions) -> Result<BTreeSet<PathBuf>> {
-        let live = self.live(options, |_| true, &mut Vec::new())?;
+    pub fn dead_paths(&self, options: GarbageOptions) -> Result<Dead> {
+        let mut failures = Vec::new();
+        let live = self.live(options, |_| true, &mut failures)?;
         let mut names: BTreeSet<OsString> = BTreeSet::new();
         for path in self.paths()? {
             if !live.contains(&path) {
@@ -164,7 +174,8 @@ impl LocalStore {
                 names.insert(name);
             }
         }
-        Ok(names.into_iter().map(|name| Path::new(STORE_DIR).join(name)).collect())
+        let paths = names.into_iter().map(|name| Path::new(STORE_DIR).join(name)).collect();
+        Ok(Dead { paths, failures })
     }
 
     /// What the roots need of which `is_counted` accepts the file.

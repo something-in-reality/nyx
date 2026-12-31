@@ -410,7 +410,7 @@ fn garbage() {
             keep_outputs: seed % 4 < 2,
             ..GarbageOptions::default()
         };
-        let dead = store.dead_paths(options).unwrap();
+        let dead = store.dead_paths(options).unwrap().paths;
         // Nix 2.35 removes what has no name of a store path here.
         let output = nix(
             "nix-store",

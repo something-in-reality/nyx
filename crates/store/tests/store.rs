@@ -55,7 +55,7 @@ fn garbage_is_what_no_root_needs() {
             keep_outputs: seed % 3 == 0,
             max_freed: u64::MAX,
         };
-        let expected = store.dead_paths(options).unwrap();
+        let expected = store.dead_paths(options).unwrap().paths;
         let limited = store.collect_garbage(GarbageOptions { max_freed: 1, ..options }).unwrap();
         assert!(limited.paths.len() <= 1);
         check(&store);
