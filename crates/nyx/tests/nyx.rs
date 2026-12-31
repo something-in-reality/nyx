@@ -486,7 +486,7 @@ const FLAKE: &str = r#"{
 }"#;
 
 const INPUT: &str = r#"{ outputs = _: { n = "NUMBER"; drv = DERIVATION; }; }"#;
-const IMPURE: &str = r#"{ outputs = _: { packages.SYSTEM.default = derivation { name = builtins.currentSystem; system = "a"; builder = "b"; }; }; }"#;
+const IMPURE: &str = r#"{ inputs.input.url = "path:RUN/input"; outputs = _: { packages.SYSTEM.default = derivation { name = builtins.currentSystem; system = "a"; builder = "b"; }; }; }"#;
 
 /// An expression for a derivation of this name.
 fn derivation(name: &str) -> String {
@@ -521,6 +521,7 @@ fn write_examples(template: &Path, run: &Path) {
 /// Whether each option does something, by the calls in the table.
 #[test]
 #[ignore = "runs nix"]
+#[expect(clippy::too_many_lines, reason = "one set of files is for all calls")]
 fn options() {
     let files = Files::with_store();
     let (template, run) = (files.path("template"), files.path("run"));
@@ -552,6 +553,8 @@ fn options() {
     };
     start();
     let full = files.path("full");
+    let source = text("daemon", "nix flake prefetch --json path:../other");
+    let source: serde_json::Value = serde_json::from_str(&source).unwrap();
     let names = [
         ("FILE", text("daemon", "nix eval --raw .#file")),
         ("DRV", text("daemon", "nix eval --raw --apply '(it: it.drvPath)' .#unbuilt")),
@@ -562,11 +565,13 @@ fn options() {
         ("FAILING", text("daemon", "nix eval --raw --apply '(it: it.drvPath)' .#failing")),
         ("EXPRESSION", format!("'{{ drv = {}; }}'", derivation("of-expression"))),
         ("HASH", HASH.to_owned()),
+        ("SOURCE", source["storePath"].as_str().unwrap().to_owned()),
+        ("RUN", run.to_str().unwrap().to_owned()),
         ("../full", full.to_str().unwrap().to_owned()),
     ];
     let replace =
         |text: &str| names.iter().fold(text.to_owned(), |it, (name, to)| it.replace(name, to));
-    // Whether a call succeeds, and what it prints, the files that there are then, and the lock file.
+    // Whether a call succeeds, what it prints, and the files that there are then with the lock file.
     let result = |arguments: &str| {
         start();
         let output = call("daemon", &shlex::split(&replace(arguments)).unwrap());
@@ -578,7 +583,7 @@ fn options() {
         let lock = fs::read_to_string(run.join("flake/flake.lock")).unwrap_or_default();
         let [stdout, stderr] =
             [output.stdout, output.stderr].map(|it| String::from_utf8(it).unwrap());
-        (output.status.success(), [&stdout, &stderr, &*files.join("\n"), &lock].join("\n"))
+        (output.status.success(), [stdout, stderr].join("\n"), [files.join("\n"), lock].join("\n"))
     };
     let (mut wrong, mut checked) = (Vec::new(), 0);
     for row in table::all().into_iter().chain(table::settings()) {
@@ -594,6 +599,8 @@ fn options() {
             }
             Shown::By(_, added, _)
             | Shown::Without(_, added, _)
+            | Shown::Writes(_, added, _)
+            | Shown::Omits(_, added, _)
             | Shown::Fails(_, added, _)
             | Shown::Works(_, added) => added,
         };
@@ -604,12 +611,17 @@ fn options() {
         };
         // The first one may build something, or write to a cache.
         let [_, without, with] = [&call, &call, &with].map(|call| result(call));
-        let has = |result: &(bool, String), text| result.1.contains(&replace(text));
+        let only = |one: &str, other: &str, text| {
+            let text = replace(text);
+            one.contains(&text) && !other.contains(&text)
+        };
         let newly_fails = without.0 && !with.0;
         let is_shown = match shown {
-            Shown::By(.., text) => has(&with, text) && !has(&without, text) && !newly_fails,
-            Shown::Without(.., text) => has(&without, text) && !has(&with, text) && !newly_fails,
-            Shown::Fails(.., text) => has(&with, text) && newly_fails,
+            Shown::By(.., text) => only(&with.1, &without.1, text) && !newly_fails,
+            Shown::Without(.., text) => only(&without.1, &with.1, text) && !newly_fails,
+            Shown::Writes(.., text) => only(&with.2, &without.2, text) && !newly_fails,
+            Shown::Omits(.., text) => only(&without.2, &with.2, text) && !newly_fails,
+            Shown::Fails(.., text) => only(&with.1, &without.1, text) && newly_fails,
             _ => !without.0 && with.0,
         };
         checked += 1;
@@ -782,14 +794,16 @@ fn a_lock_file_gets_the_present_source() {
     };
     let read = || nyx(&["eval", "--raw", "--no-write-lock-file", "../top#n"]);
     assert_eq!((read(), read()), ("0".to_owned(), "0".to_owned()));
+    let refresh = ["eval", "--raw", "--no-write-lock-file", "--refresh", "../top#n"];
+    assert_eq!((nyx(&refresh), read()), ("1".to_owned(), "1".to_owned()));
     nyx(&["flake", "lock", "../top"]);
-    assert_eq!(read(), "1");
-    nyx(&["flake", "lock", "../top", "--override-input", "a", &place]);
     assert_eq!(read(), "2");
+    nyx(&["flake", "lock", "../top", "--override-input", "a", &place]);
+    assert_eq!(read(), "3");
     nyx(&["flake", "update", "--flake", "../top"]);
-    assert_eq!(read(), "3");
+    assert_eq!(read(), "4");
     fs::remove_file(lock).unwrap();
-    assert_eq!(read(), "3");
+    assert_eq!(read(), "4");
 }
 
 /// The store that gets paths looks into its own binary caches first.
@@ -848,13 +862,137 @@ fn caches_of_the_other_store() {
     assert_eq!(copy("second", &["--substitute-on-destination"]), 1);
 
     // Without the network, no cache is asked. The sources of flakes are copied in the same way.
-    let build = |options: &[&str]| {
-        let store = files.path("third");
-        let store = ["--store", store.to_str().unwrap(), "--option", "substituters", &place];
-        let arguments = [&store[..], &["build", "--no-link", &path], options].concat();
-        let output = files.run(env!("CARGO_BIN_EXE_nyx"), &arguments);
-        (output.status.success(), requests.try_iter().count())
+    let third = files.path("third");
+    let third = third.to_str().unwrap();
+    let get = |call: &[&str], options: &[&str]| {
+        let settings = ["--store", third, "--option", "substituters", &place];
+        let program = files.path("bin").join(call[0]);
+        let arguments = [&call[1..], &[&path], &settings, options].concat();
+        let output = files.run(program.to_str().unwrap(), &arguments);
+        let messages = String::from_utf8(output.stderr).unwrap();
+        (output.status.success(), requests.try_iter().count(), messages)
     };
-    assert_eq!(build(&["--offline"]), (false, 0));
-    assert!(build(&[]).0);
+    let profile = files.path("profile");
+    let calls: [&[&str]; 3] = [
+        &["nix", "build", "--no-link"],
+        &["nix-store", "--realise"],
+        &["nix-env", "--profile", profile.to_str().unwrap(), "--set"],
+    ];
+    for call in calls {
+        for option in ["--offline", "--no-substitute"] {
+            let (is_there, requests, messages) = get(call, &[option]);
+            assert_eq!((is_there, requests), (false, 0), "{call:?} {option}: {messages}");
+            assert!(messages.contains(&path), "{call:?} {option}: {messages}");
+        }
+        let (is_there, requests, messages) = get(call, &[]);
+        assert!(is_there && requests > 0, "{call:?}: {messages}");
+        for link in ["profile", "profile-1-link"] {
+            fs::remove_file(files.path(link)).ok();
+        }
+        files.nyx(&["--store", third, "store", "delete", &path]);
+    }
+
+    // A daemon whose client says nothing about it.
+    fs::create_dir(files.path("ssh")).unwrap();
+    let ssh = files.path("ssh/ssh");
+    let search = format!("{}:{}", files.path("ssh").display(), std::env::var("PATH").unwrap());
+    for (option, expected) in [("--offline", false), ("", true)] {
+        let daemon = files.path("bin/nix-daemon");
+        let daemon = format!("{} --stdio --store {third} {option}", daemon.display());
+        let script = format!("#!/bin/sh\nexec {daemon} --option substituters {place}\n");
+        fs::write(&ssh, script).unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut client = files.command(env!("CARGO_BIN_EXE_nyx"), &files.path("flake"));
+        client.args(["--store", "ssh-ng://there", "build", "--no-link", &path]);
+        client.env("PATH", &search).env("NIX_CONF_DIR", files.path("conf"));
+        let output = client.env_remove("NIX_CONFIG").output().unwrap();
+        assert_eq!(output.status.success(), expected, "{output:?}");
+        assert_eq!(requests.try_iter().count() > 0, expected, "{option}");
+    }
+}
+
+/// The settings that no output of a single call shows, by their effect on a store of nyx.
+#[test]
+#[ignore = "builds"]
+fn settings_of_builds_and_collections() {
+    let files = Files::new();
+    let text = "let
+      make = name: text: derivation {
+        inherit name;
+        system = builtins.currentSystem;
+        builder = \"/bin/sh\";
+        args = [ \"-c\" text ];
+      };
+      slow = make \"slow\" \"read -t 1 x <&2; echo > $out\";
+    in {
+      failing = make \"failing\" \"exit 1\";
+      after-slow = make \"after-slow\" \"echo ${slow} > $out\";
+      inherit slow;
+      plain = make \"plain\" \"echo > $out\";
+      reading = make \"reading\" \"read x < /other && echo $x > $out\";
+    }";
+    fs::write(files.path("builds.nix"), text).unwrap();
+    let store = files.path("store");
+    let run = |arguments: &[&str]| {
+        let store = ["--store", store.to_str().unwrap()];
+        let output = files.run(env!("CARGO_BIN_EXE_nyx"), &[&store, arguments].concat());
+        let messages = String::from_utf8(output.stderr).unwrap();
+        (output.status.success(), String::from_utf8(output.stdout).unwrap(), messages)
+    };
+    let get = |attribute: &str, function: &str| {
+        let apply = format!("it: \"${{it.{function}}}\"");
+        let result = run(&[
+            "eval",
+            "--impure",
+            "--raw",
+            "--file",
+            "../builds.nix",
+            attribute,
+            "--apply",
+            &apply,
+        ]);
+        assert!(result.0, "{result:?}");
+        result.1
+    };
+    let is_valid = |path: &str| run(&["path-info", path]).0;
+    let build = |attributes: &[&str], options: &[&str]| {
+        run(&[&["build", "--impure", "--no-link", "--file", "../builds.nix"], attributes, options]
+            .concat())
+    };
+    let link = |name: &str| files.path(name).to_str().unwrap().to_owned();
+    let [plain, reading, slow, last] =
+        ["plain", "reading", "slow", "after-slow"].map(|name| get(name, "outPath"));
+
+    // Another build goes on after a failure.
+    assert!(!build(&["failing", "after-slow"], &["-j", "2"]).0);
+    assert!(!is_valid(&slow));
+    assert!(!build(&["failing", "after-slow"], &["-j", "2", "--keep-going"]).0);
+    assert!(is_valid(&last));
+
+    let option = format!("/other={}", files.path("other").display());
+    fs::write(files.path("other"), "text\n").unwrap();
+    assert!(!build(&["reading"], &[]).0);
+    let result = build(&["reading"], &["--extra-sandbox-paths", &option]);
+    assert!(result.0 && is_valid(&reading), "{result:?}");
+
+    // Nobody listens there.
+    let place = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let cache = ["--substituters", &format!("http://{place}")];
+    assert!(!build(&["plain"], &cache).0 && !is_valid(&plain));
+    let result = build(&["plain"], &[&cache[..], &["--fallback"]].concat());
+    assert!(result.0 && is_valid(&plain), "{result:?}");
+
+    let derivation = get("plain", "drvPath");
+    assert!(run(&["build", "--out-link", &link("output"), &plain]).0);
+    let collect = |options: &[&str]| {
+        assert!(run(&[&["store", "gc"], options].concat()).0);
+        (is_valid(&derivation), is_valid(&plain))
+    };
+    assert_eq!(collect(&[]), (true, true));
+    assert_eq!(collect(&["--no-keep-derivations"]), (false, true));
+    assert_eq!(get("plain", "drvPath"), derivation);
+    assert!(run(&["build", "--out-link", &link("derivation"), &derivation]).0);
+    fs::remove_file(files.path("output")).unwrap();
+    assert_eq!(collect(&["--keep-outputs"]), (true, true));
+    assert_eq!(collect(&[]), (true, false));
 }

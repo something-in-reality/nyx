@@ -1,15 +1,19 @@
 //! What shows that each option does something. A unit test compares the names with those of the program, and the test
 //! `options` runs the calls.
 
-/// What shows that an option does something: a call, what is added to it, and a text. The result is what the call prints,
-/// the names of the files that there are then, and the lock file. In calls, `FILE` is a store path, `DRV` a derivation that
+/// What shows that an option does something: a call, what is added to it, and a text. A call that newly fails shows nothing,
+/// unless it is said. In calls, `FILE` is a store path, `DRV` a derivation that
 /// is not built, `FAILING` one that fails, and `OTHER` a path of the store `../full` only.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Shown {
-    /// With the option, the text is in the result, and the call does not newly fail.
+    /// The call prints the text with the option only.
     By(&'static str, &'static str, &'static str),
-    /// Only without the option is the text in the result, and the call does not newly fail.
+    /// The call prints the text without the option only.
     Without(&'static str, &'static str, &'static str),
+    /// With the option only, a file has a name with the text, or it is in the lock file.
+    Writes(&'static str, &'static str, &'static str),
+    /// Without the option only, a file has a name with the text.
+    Omits(&'static str, &'static str, &'static str),
     /// The call fails with the option only, and says this.
     Fails(&'static str, &'static str, &'static str),
     /// The call succeeds with the option only.
@@ -20,7 +24,7 @@ pub(crate) enum Shown {
     Not(&'static str),
 }
 
-use Shown::{By, Fails, In, Not, Without, Works};
+use Shown::{By, Fails, In, Not, Omits, Without, Works, Writes};
 
 /// The commands with the options of an evaluation: how a call starts, and how it ends after the installable.
 const EVALUATING: &[(&str, &str, &str)] = &[
@@ -46,7 +50,7 @@ const OF_EVALUATIONS: &[(&str, Shown)] = &[
     ("--inputs-from", By("CALL input#drv END", "--inputs-from .", "drv-of-input-1")),
     (
         "--no-write-lock-file",
-        Without("CALL .#of-input END", "--no-write-lock-file", "flake/flake.lock"),
+        Omits("CALL .#of-input END", "--no-write-lock-file", "flake/flake.lock "),
     ),
     ("--expr", By("CALL drv END", "--expr EXPRESSION", "of-expression")),
     ("--file", By("CALL drv END", "--file ./file.nix", "of-file")),
@@ -66,7 +70,7 @@ const OF_FLAKES: &[(&str, &str)] = &[
 /// For each command of [`OF_FLAKES`].
 const OF_ONE_FLAKE: &[(&str, Shown)] = &[
     ("--inputs-from", Works("CALL input", "--inputs-from .")),
-    ("--no-write-lock-file", Without("CALL", "--no-write-lock-file", "flake/flake.lock")),
+    ("--no-write-lock-file", Omits("CALL", "--no-write-lock-file", "flake/flake.lock ")),
 ];
 
 const INPUTS_ONLY: &str =
@@ -187,13 +191,10 @@ const SETTINGS: &[(&str, Shown)] = &[
         "experimental-features",
         Fails("nix config show", "--experimental-features a", "has to be some of"),
     ),
-    ("fallback", By("nix config show", "--fallback", "fallback = true")),
-    (
-        "keep-derivations",
-        By("nix config show", "--no-keep-derivations", "keep-derivations = false"),
-    ),
-    ("keep-going", By("nix config show", "--keep-going", "keep-going = true")),
-    ("keep-outputs", By("nix config show", "--keep-outputs", "keep-outputs = true")),
+    ("fallback", In("settings_of_builds_and_collections")),
+    ("keep-derivations", In("settings_of_builds_and_collections")),
+    ("keep-going", In("settings_of_builds_and_collections")),
+    ("keep-outputs", In("settings_of_builds_and_collections")),
     ("log-lines", By("nix build .#failing", "--log-lines 1", "Last 1 log lines")),
     ("max-free", In("little_space")),
     ("max-jobs", By("nix build .#failing", "--max-jobs 0", "local builds are disabled")),
@@ -202,7 +203,7 @@ const SETTINGS: &[(&str, Shown)] = &[
     ("require-sigs", Fails("nix config show", "--no-require-sigs", "has to be 'true'")),
     ("sandbox", Fails("nix config show", "--no-sandbox", "has to be 'true'")),
     ("sandbox-fallback", Fails("nix config show", "--sandbox-fallback", "has to be 'false'")),
-    ("sandbox-paths", By("nix config show", "--sandbox-paths /a=/b", "sandbox-paths = /a=/b")),
+    ("sandbox-paths", In("settings_of_builds_and_collections")),
     ("substitute", In("caches_of_the_other_store")),
     ("substituters", In("caches_of_the_other_store")),
     (
@@ -228,20 +229,20 @@ const OTHERS: &[(&str, &[(&str, Shown)])] = &[
     (
         "nix build",
         &[
-            ("--no-link", Without("nix build FILE", "--no-link", "flake/result ")),
-            ("--out-link", By("nix build FILE", "--out-link other", "flake/other ")),
+            ("--no-link", Omits("nix build FILE", "--no-link", "flake/result ")),
+            ("--out-link", Writes("nix build FILE", "--out-link other", "flake/other ")),
             ("--print-out-paths", By("nix build FILE", "--print-out-paths", "-file\n\n")),
             ("--json", By("nix build DRV^*", "--json", "\"drvPath\":\"DRV\"")),
-            ("--dry-run", Without("nix build DRV^*", "--dry-run", "flake/result ")),
-            ("--profile", By("nix build FILE", "--profile profile", "flake/profile-1-link")),
+            ("--dry-run", Omits("nix build DRV^*", "--dry-run", "flake/result ")),
+            ("--profile", Writes("nix build FILE", "--profile profile", "flake/profile-1-link")),
         ],
     ),
     (
         "nix copy",
         &[
             ("--from", Works("nix copy --to ../to OTHER", "--from ../full")),
-            ("--to", By("nix copy --from ../full OTHER", "--to ../to", "to/nix/store/")),
-            ("--derivation", By("nix copy --to ../to DRV^*", "--derivation", "-unbuilt.drv ")),
+            ("--to", Writes("nix copy --from ../full OTHER", "--to ../to", "toOTHER ")),
+            ("--derivation", Writes("nix copy --to ../to DRV^*", "--derivation", "toDRV ")),
             ("--no-check-sigs", In("builds_on_another_machine")),
             ("--substitute-on-destination", In("caches_of_the_other_store")),
         ],
@@ -263,7 +264,7 @@ const OTHERS: &[(&str, &[(&str, Shown)])] = &[
             ("--command", In("output_is_that_of_nix")),
             (
                 "--profile",
-                By("nix develop .#drv -c true", "--profile profile", "flake/profile-1-link"),
+                Writes("nix develop .#drv -c true", "--profile profile", "flake/profile-1-link"),
             ),
         ],
     ),
@@ -280,7 +281,7 @@ const OTHERS: &[(&str, &[(&str, Shown)])] = &[
         &[
             ("--impure", Not(INPUTS_ONLY)),
             ("--json", By("nix flake archive", "--json", "\"inputs\":{\"input\":")),
-            ("--override-input", By("nix flake archive", OVERRIDE, "run/other")),
+            ("--override-input", By("nix flake archive --json", OVERRIDE, "\"path\":\"SOURCE\"")),
         ],
     ),
     (
@@ -303,7 +304,7 @@ const OTHERS: &[(&str, &[(&str, Shown)])] = &[
         "nix flake lock",
         &[
             ("--impure", Not(INPUTS_ONLY)),
-            ("--override-input", By("nix flake lock", OVERRIDE, "run/other")),
+            ("--override-input", Writes("nix flake lock", OVERRIDE, "run/other")),
         ],
     ),
     (
@@ -311,7 +312,10 @@ const OTHERS: &[(&str, &[(&str, Shown)])] = &[
         &[
             ("--impure", Not(INPUTS_ONLY)),
             ("--json", By("nix flake metadata", "--json", "\"resolvedUrl\"")),
-            ("--override-input", By("nix flake metadata", OVERRIDE, "run/other")),
+            (
+                "--override-input",
+                By("nix flake metadata --json", OVERRIDE, "\"path\":\"RUN/other\""),
+            ),
         ],
     ),
     (
@@ -320,7 +324,7 @@ const OTHERS: &[(&str, &[(&str, Shown)])] = &[
             ("--json", By("nix flake prefetch path:../other", "--json", "\"storePath\"")),
             (
                 "--out-link",
-                By("nix flake prefetch path:../other", "--out-link link", "flake/link "),
+                Writes("nix flake prefetch path:../other", "--out-link link", "flake/link "),
             ),
         ],
     ),
@@ -335,7 +339,7 @@ const OTHERS: &[(&str, &[(&str, Shown)])] = &[
     ),
     (
         "nix flake update",
-        &[("--flake", Without("nix flake update", "--flake ../other", "flake/flake.lock"))],
+        &[("--flake", Writes("nix flake update", "--flake ../impure", "impure/flake.lock "))],
     ),
     (
         "nix hash convert",
@@ -363,7 +367,7 @@ const OTHERS: &[(&str, &[(&str, Shown)])] = &[
         "nix print-dev-env",
         &[(
             "--profile",
-            By("nix print-dev-env .#drv", "--profile profile", "flake/profile-1-link"),
+            Writes("nix print-dev-env .#drv", "--profile profile", "flake/profile-1-link"),
         )],
     ),
     ("nix shell", &[("--command", In("output_is_that_of_nix"))]),
@@ -415,7 +419,12 @@ pub(crate) struct Row {
 fn rows(command: &str, options: &[(&str, Shown)], call: &dyn Fn(&str) -> String) -> Vec<Row> {
     let row = |(option, shown): &(&str, Shown)| {
         let call = match shown {
-            By(base, ..) | Without(base, ..) | Fails(base, ..) | Works(base, _) => call(base),
+            By(base, ..)
+            | Without(base, ..)
+            | Writes(base, ..)
+            | Omits(base, ..)
+            | Fails(base, ..)
+            | Works(base, _) => call(base),
             In(_) | Not(_) => String::new(),
         };
         Row { command: command.to_owned(), option: (*option).to_owned(), shown: *shown, call }

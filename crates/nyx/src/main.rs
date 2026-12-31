@@ -129,11 +129,15 @@ mod tests {
         for table::Row { command, option, shown, call } in
             table::all().into_iter().chain(table::settings())
         {
-            use table::Shown::{By, Fails, In, Not, Without, Works};
+            use table::Shown::{By, Fails, In, Not, Omits, Without, Works, Writes};
             let is_right = match shown {
                 In(name) => text.contains(&format!("fn {name}()")),
                 Not(reason) => !reason.is_empty(),
-                By(_, added, text) | Without(_, added, text) | Fails(_, added, text) => {
+                By(_, added, text)
+                | Without(_, added, text)
+                | Writes(_, added, text)
+                | Omits(_, added, text)
+                | Fails(_, added, text) => {
                     !call.is_empty() && added.contains(option.as_str()) && !text.is_empty()
                 }
                 Works(_, added) => !call.is_empty() && added.contains(option.as_str()),
