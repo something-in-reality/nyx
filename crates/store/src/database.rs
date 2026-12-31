@@ -10,9 +10,9 @@ use rusqlite::{
 
 use crate::{ContentAddress, Encoding, Error, PathInfo, Result, Signature, StorePath};
 
-/// How the paths that [`Database::related`] returns relate to the given one.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Relation {
+/// How valid paths relate to a given one; see [`Manage::related`](crate::Manage::related).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relation {
     /// The path refers to them.
     Reference,
     /// They refer to the path.
@@ -28,6 +28,19 @@ pub(crate) enum Relation {
 }
 
 impl Relation {
+    /// The relation that the given path has to the related ones.
+    #[must_use]
+    pub const fn inverse(self) -> Self {
+        match self {
+            Self::Reference => Self::Referrer,
+            Self::Referrer => Self::Reference,
+            Self::Deriver => Self::Built,
+            Self::Built => Self::Deriver,
+            Self::Output => Self::Derivation,
+            Self::Derivation => Self::Output,
+        }
+    }
+
     const fn query(self) -> &'static str {
         match self {
             Self::Reference => {

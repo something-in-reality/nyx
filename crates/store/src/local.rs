@@ -380,12 +380,8 @@ impl Manage for LocalStore {
         self.database().valid_paths()
     }
 
-    fn referrers(&self, path: &StorePath) -> Result<BTreeSet<StorePath>> {
-        Ok(self.database().related(path, Relation::Referrer)?.into_iter().collect())
-    }
-
-    fn derivers(&self, path: &StorePath) -> Result<BTreeSet<StorePath>> {
-        Ok(self.database().related(path, Relation::Derivation)?.into_iter().collect())
+    fn related(&self, path: &StorePath, relation: Relation) -> Result<BTreeSet<StorePath>> {
+        Ok(self.database().related(path, relation)?.into_iter().collect())
     }
 
     fn roots(&self) -> Result<BTreeSet<(StorePath, PathBuf)>> {

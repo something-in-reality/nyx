@@ -92,6 +92,19 @@ impl Garbage {
     }
 }
 
+impl GarbageOptions {
+    /// What a path that is kept keeps, too. A path is kept because of those that have the inverse relation.
+    pub fn kept(self) -> impl Iterator<Item = Relation> {
+        [
+            (true, Relation::Reference),
+            (self.keep_derivations, Relation::Deriver),
+            (self.keep_outputs, Relation::Output),
+        ]
+        .into_iter()
+        .filter_map(|(is_kept, relation)| is_kept.then_some(relation))
+    }
+}
+
 /// The hash parts of the paths to keep.
 ///
 /// A file in the store directory belongs to the path with the same hash part, such as its lock.
@@ -108,12 +121,8 @@ impl Live<'_> {
         while let Some(path) = paths.pop() {
             if self.hash_parts.insert(path.hash_part().to_owned()) {
                 let database = self.store.database();
-                paths.extend(database.related(&path, Relation::Reference)?);
-                if self.options.keep_derivations {
-                    paths.extend(database.related(&path, Relation::Deriver)?);
-                }
-                if self.options.keep_outputs {
-                    paths.extend(database.related(&path, Relation::Output)?);
+                for relation in self.options.kept() {
+                    paths.extend(database.related(&path, relation)?);
                 }
             }
         }
@@ -128,14 +137,13 @@ impl Live<'_> {
     /// not show what it needs then.
     fn need(&self, path: &StorePath) -> Result<bool> {
         let database = self.store.database();
-        let mut paths = database.related(path, Relation::Referrer)?;
-        if self.options.keep_derivations {
-            paths.extend(database.related(path, Relation::Built)?);
+        for relation in self.options.kept() {
+            let paths = database.related(path, relation.inverse())?;
+            if paths.iter().any(|path| self.contains(path)) {
+                return Ok(true);
+            }
         }
-        if self.options.keep_outputs {
-            paths.extend(database.related(path, Relation::Derivation)?);
-        }
-        Ok(paths.iter().any(|path| self.contains(path)))
+        Ok(false)
     }
 }
 
@@ -212,7 +220,8 @@ impl LocalStore {
                 garbage.freed += self.remove_unused(path.base_name().as_ref(), &live)?;
                 continue;
             }
-            let referrers = self.referrers(&path)?.into_iter().filter(|other| *other != path);
+            let referrers = self.related(&path, Relation::Referrer)?;
+            let referrers = referrers.into_iter().filter(|other| *other != path);
             let referrers: Vec<_> = referrers.collect();
             if !referrers.iter().all(|referrer| paths.contains(referrer)) {
                 return Err(Error::InUse(path));
@@ -341,7 +350,7 @@ impl LocalStore {
             }
             if !self.database().invalidate(&path)? {
                 let referrers =
-                    self.referrers(&path)?.into_iter().filter(|referrer| *referrer != path);
+                    self.related(&path, Relation::Referrer)?.into_iter().filter(|it| *it != path);
                 let referrers: Vec<_> = referrers.collect();
                 paths.push(path);
                 paths.extend(referrers);

@@ -5,10 +5,13 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
+use rustix::fs::OFlags;
+
 use crate::Result;
 use crate::error::IoContext as _;
 
-/// Opens a file that is only locked, or creates it for the owner alone.
+/// Opens a file that is only locked, or creates it for the owner alone. A link in its place is an error, as a user could
+/// lead root to another file with it.
 pub(crate) fn open(path: &Path) -> Result<File> {
     OpenOptions::new()
         .read(true)
@@ -16,6 +19,7 @@ pub(crate) fn open(path: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .mode(0o600)
+        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
         .open(path)
         .at(path)
 }

@@ -23,6 +23,7 @@ mod store;
 mod tree;
 
 pub use cache::{BinaryCache, Substitutes};
+pub use database::Relation;
 pub use derivation::{Derivation, HashModulo, Outputs, placeholder};
 pub use error::{Error, Result};
 pub use export::{export, import};

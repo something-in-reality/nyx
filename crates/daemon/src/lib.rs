@@ -43,7 +43,7 @@ use harmonia_store_remote::{
 };
 use store::{
     Build, Dead, DerivingPath, Event, Garbage, GarbageOptions, Log, Manage, Missing, PathInfo,
-    STORE_DIR, Signatures, Store, StorePath, WriteArchive, replace_link, with_archives,
+    Relation, STORE_DIR, Signatures, Store, StorePath, WriteArchive, replace_link, with_archives,
 };
 use tokio::io::{AsyncReadExt as _, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, pipe};
@@ -405,16 +405,41 @@ impl Manage for Daemon {
         paths.iter().map(convert::path_from).collect()
     }
 
-    fn referrers(&self, path: &StorePath) -> store::Result<BTreeSet<StorePath>> {
-        let path = convert::path(path)?;
-        let paths = self.call(async |client| self.follow(client.query_referrers(&path)).await)?;
-        paths.iter().map(convert::path_from).collect()
-    }
-
-    fn derivers(&self, path: &StorePath) -> store::Result<BTreeSet<StorePath>> {
-        let path = convert::path(path)?;
-        let paths =
-            self.call(async |client| self.follow(client.query_valid_derivers(&path)).await)?;
+    fn related(&self, path: &StorePath, relation: Relation) -> store::Result<BTreeSet<StorePath>> {
+        let theirs = convert::path(path)?;
+        let paths = match relation {
+            Relation::Referrer => {
+                self.call(async |client| self.follow(client.query_referrers(&theirs)).await)?
+            }
+            Relation::Derivation => {
+                self.call(async |client| self.follow(client.query_valid_derivers(&theirs)).await)?
+            }
+            Relation::Reference => {
+                return Ok(self.info(path)?.map_or_default(|info| info.references));
+            }
+            Relation::Deriver => {
+                let mut derivations = self.related(path, Relation::Derivation)?;
+                let deriver = self.info(path)?.and_then(|info| info.deriver);
+                derivations.retain(|derivation| Some(derivation) == deriver.as_ref());
+                return Ok(derivations);
+            }
+            Relation::Output | Relation::Built => {
+                if path.derivation_name().is_none() || !self.is_valid(path)? {
+                    return Ok(BTreeSet::new());
+                }
+                let outputs = self.derivation(path)?.output_paths()?.into_values().collect();
+                let mut outputs = self.valid(&outputs)?;
+                if relation == Relation::Built {
+                    for output in outputs.clone() {
+                        if self.info(&output)?.and_then(|info| info.deriver).as_ref() != Some(path)
+                        {
+                            outputs.remove(&output);
+                        }
+                    }
+                }
+                return Ok(outputs);
+            }
+        };
         paths.iter().map(convert::path_from).collect()
     }
 

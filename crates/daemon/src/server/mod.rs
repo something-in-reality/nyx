@@ -48,7 +48,7 @@ use harmonia_utils_signature::Signature;
 use rustix::io::ioctl_fionbio;
 use store::{
     BinaryCache, Build as _, DerivingPath, Error, Event, GarbageOptions, LocalStore, Manage as _,
-    Method, Result, STORE_DIR, Store as _, StorePath,
+    Method, Relation, Result, STORE_DIR, Store as _, StorePath,
 };
 use tokio::io::AsyncBufRead;
 use tokio::net::unix::pipe;
@@ -766,7 +766,7 @@ impl DaemonStore for Session {
         path: &'a theirs::StorePath,
     ) -> impl ResultLog<Output = DaemonResult<StorePathSet>> + Send + 'a {
         let path = convert::path_from(path);
-        self.run(|_, tools| paths_from(&tools.store.referrers(&path?)?))
+        self.run(|_, tools| paths_from(&tools.store.related(&path?, Relation::Referrer)?))
     }
 
     fn query_valid_derivers<'a>(
@@ -774,7 +774,7 @@ impl DaemonStore for Session {
         path: &'a theirs::StorePath,
     ) -> impl ResultLog<Output = DaemonResult<StorePathSet>> + Send + 'a {
         let path = convert::path_from(path);
-        self.run(|_, tools| paths_from(&tools.store.derivers(&path?)?))
+        self.run(|_, tools| paths_from(&tools.store.related(&path?, Relation::Derivation)?))
     }
 
     fn query_path_from_hash_part<'a>(

@@ -20,8 +20,8 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use store::{
     Algorithm, BinaryCache, Compression, Derivation, Error, Event, GarbageOptions, HashModulo,
-    LocalStore, Manage as _, Method, NarInfo, Outputs, PathInfo, Signatures, Store as _, StorePath,
-    copy, nar, set_profile,
+    LocalStore, Manage as _, Method, NarInfo, Outputs, PathInfo, Relation, Signatures, Store as _,
+    StorePath, copy, nar, set_profile,
 };
 
 /// Checks that each valid path has its files and its references.
@@ -479,6 +479,7 @@ fn registrations_make_files_valid() {
     for path in &paths {
         let (loaded, info) = (to.info(path).unwrap().unwrap(), from.info(path).unwrap().unwrap());
         assert_eq!((loaded.references, loaded.deriver), (info.references, info.deriver));
-        assert_eq!(to.derivers(path).unwrap(), from.derivers(path).unwrap());
+        let related = |store: &LocalStore| store.related(path, Relation::Derivation).unwrap();
+        assert_eq!(related(&to), related(&from));
     }
 }

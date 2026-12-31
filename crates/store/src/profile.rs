@@ -29,6 +29,11 @@ fn split(profile: &Path) -> Result<(&Path, &str)> {
     })
 }
 
+/// The path of a link itself, without other links in it.
+fn canonical(link: &Path) -> Option<PathBuf> {
+    Some(link.parent()?.canonicalize().ok()?.join(link.file_name()?))
+}
+
 /// The generations of `profile`, the oldest first.
 ///
 /// # Errors
@@ -36,7 +41,7 @@ fn split(profile: &Path) -> Result<(&Path, &str)> {
 /// If the directory of the profile cannot be read.
 pub fn generations(profile: &Path) -> Result<Vec<Generation>> {
     let (directory, name) = split(profile)?;
-    let current = fs::read_link(profile).ok().map(|target| directory.join(target));
+    let current = fs::read_link(profile).ok().and_then(|target| canonical(&directory.join(target)));
     let mut generations = Vec::new();
     for entry in fs::read_dir(directory).at(directory)? {
         let entry = entry.at(directory)?;
@@ -47,7 +52,7 @@ pub fn generations(profile: &Path) -> Result<Vec<Generation>> {
         let Some(number) = number else { continue };
         let link = entry.path();
         let time = entry.metadata().and_then(|metadata| metadata.modified()).at(&link)?;
-        let is_current = current.as_ref() == Some(&link);
+        let is_current = current.is_some() && current == canonical(&link);
         generations.push(Generation { number, link, time, is_current });
     }
     generations.sort_unstable_by_key(|generation| generation.number);
@@ -136,5 +141,35 @@ mod tests {
         assert_eq!(numbers(&left), [3, 5]);
         assert!(left[0].is_current && !left[1].is_current);
         assert_eq!(fs::read_link(&left[0].link).unwrap(), Path::new(&paths[2].to_string()));
+    }
+
+    /// The link may name its directory by another path, and the generation that it leads to stays.
+    #[test]
+    fn the_current_generation_stays_whatever_its_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let profiles = directory.path().join("profiles");
+        let profile = profiles.join("a");
+        for name in ["1", "2", "3"] {
+            let path = store.add_text(name, b"", BTreeSet::new()).unwrap();
+            set_profile(&store, &profile, &path).unwrap();
+        }
+        std::os::unix::fs::symlink(&profiles, directory.path().join("alias")).unwrap();
+        replace_link(&directory.path().join("alias/a-1-link"), &profile).unwrap();
+        let later = SystemTime::now() + Duration::from_secs(1);
+        let deleted = delete_generations(&profile, later).unwrap();
+        assert_eq!(deleted.iter().map(|it| it.number).collect::<Vec<_>>(), [2]);
+    }
+
+    /// A user could lead root to a file of another one.
+    #[test]
+    fn a_link_in_the_place_of_a_lock_is_an_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let path = store.add_text("a", b"", BTreeSet::new()).unwrap();
+        let other = directory.path().join("other");
+        std::os::unix::fs::symlink(&other, directory.path().join("profile.lock")).unwrap();
+        set_profile(&store, &directory.path().join("profile"), &path).unwrap_err();
+        assert!(!other.exists());
     }
 }

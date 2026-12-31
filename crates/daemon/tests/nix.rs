@@ -15,7 +15,7 @@ use std::time::Duration;
 use daemon::Daemon;
 use store::{
     Build as _, Derivation, DerivingPath, Event, HashModulo, LocalStore, Log, Manage as _, Outputs,
-    PathInfo, Signatures, Store, StorePath, copy,
+    PathInfo, Relation, Signatures, Store, StorePath, copy,
 };
 
 fn nix_daemon(root: &Path) -> Command {
@@ -169,6 +169,19 @@ fn socket_of_a_daemon() {
     assert_eq!(std::fs::read_link(link).unwrap().to_str().unwrap(), path.to_string());
     let store = LocalStore::open(&remote).unwrap();
     assert!(store.roots().unwrap().iter().any(|(root, _)| *root == path));
+
+    let mut count = 0;
+    for path in store.paths().unwrap() {
+        for relation in [Relation::Reference, Relation::Deriver, Relation::Output] {
+            for relation in [relation, relation.inverse()] {
+                let related = daemon.related(&path, relation).unwrap();
+                assert_eq!(related, store.related(&path, relation).unwrap(), "{path} {relation:?}");
+                count += related.len();
+            }
+        }
+    }
+    println!("{count} related paths");
+    assert!(count > 10);
 }
 
 #[test]

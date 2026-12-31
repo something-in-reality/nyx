@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::{Args, Parser};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use store::{DerivingPath, Encoding, GarbageOptions, LocalStore, StorePath};
+use store::{DerivingPath, Encoding, GarbageOptions, LocalStore, Relation, StorePath};
 
 use crate::commands::{print, print_failures, print_garbage};
 use crate::options::Options;
@@ -244,7 +244,7 @@ impl Query {
                     info(path)?.references
                 } else {
                     info(path)?;
-                    store.referrers(path)?
+                    store.related(path, Relation::Referrer)?
                 });
             }
             return print_paths(store.sort(&found)?.into_iter().map(|info| info.path));
@@ -254,7 +254,9 @@ impl Query {
             let mut next = paths.to_vec();
             while let Some(path) = next.pop() {
                 if keeping.insert(path.clone()) {
-                    next.extend(kept_by(opened, &path)?);
+                    for relation in opened.garbage.kept() {
+                        next.extend(store.related(&path, relation.inverse())?);
+                    }
                 }
             }
             let mut roots = store.roots()?;
@@ -275,24 +277,6 @@ impl Query {
         }
         Ok(())
     }
-}
-
-/// The paths because of which a collection keeps `path`.
-fn kept_by(opened: &Opened, path: &StorePath) -> Result<BTreeSet<StorePath>> {
-    let store = &*opened.store;
-    let mut paths = store.referrers(path)?;
-    if opened.garbage.keep_outputs {
-        paths.append(&mut store.derivers(path)?);
-    }
-    if opened.garbage.keep_derivations && path.derivation_name().is_some() {
-        let outputs = store.derivation(path)?.output_paths()?.into_values().collect();
-        for output in store.valid(&outputs)? {
-            if store.info(&output)?.and_then(|info| info.deriver).as_ref() == Some(path) {
-                paths.insert(output);
-            }
-        }
-    }
-    Ok(paths)
 }
 
 fn print_root(path: &StorePath, source: &Path) -> Result<()> {

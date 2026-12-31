@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use crate::{Dead, Garbage, GarbageOptions, Result, Store, StorePath};
+use crate::{Dead, Garbage, GarbageOptions, Relation, Result, Store, StorePath};
 
 /// A store that knows its roots, and which of its paths belong together.
 pub trait Manage: Store {
@@ -14,19 +14,12 @@ pub trait Manage: Store {
     /// If the store cannot be read.
     fn paths(&self) -> Result<BTreeSet<StorePath>>;
 
-    /// The valid paths that refer to `path`, which may include the path itself.
+    /// The valid paths that relate so to `path`, which may include the path itself.
     ///
     /// # Errors
     ///
     /// If the store cannot be read.
-    fn referrers(&self, path: &StorePath) -> Result<BTreeSet<StorePath>>;
-
-    /// The valid derivations with the output `path`.
-    ///
-    /// # Errors
-    ///
-    /// If the store cannot be read.
-    fn derivers(&self, path: &StorePath) -> Result<BTreeSet<StorePath>>;
+    fn related(&self, path: &StorePath, relation: Relation) -> Result<BTreeSet<StorePath>>;
 
     /// The valid paths that something outside the store uses, each with a file that shows it.
     ///
