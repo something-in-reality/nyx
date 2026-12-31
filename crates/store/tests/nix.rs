@@ -472,7 +472,7 @@ fn garbage_while_nix_adds() {
     let mut count = 0;
     for seed in 0..20 {
         println!("seed {seed}");
-        let mut random = StdRng::seed_from_u64(seed);
+        let mut random = StdRng::seed_from_u64(1000 + seed);
         let [from, to] = [(), ()].map(|()| tempfile::tempdir().unwrap());
         let source = LocalStore::open(from.path()).unwrap();
         let paths: BTreeSet<_> = fill(&source, &mut random, 200).into_iter().collect();
