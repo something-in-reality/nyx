@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex},
 };
-use store::LocalStore;
+use store::{Build, DerivingPath, LocalStore, Signatures, Store};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -145,6 +145,55 @@ fn the_flake_in_a_directory_is_locked_and_evaluated() {
     assert_eq!(changes.lock().unwrap().len(), 2);
     assert!(matches!(flake.json("value.c"), Err(flake::Error::MissingOutput(_))));
     assert!(matches!(flake.update(Some("c")), Err(flake::Error::MissingInput(_))));
+}
+
+/// Copies from another store, as from a binary cache.
+#[derive(Debug)]
+struct Cache {
+    from: Arc<LocalStore>,
+    to: Arc<LocalStore>,
+}
+
+impl Build for Cache {
+    fn store(&self) -> &dyn Store {
+        &*self.to
+    }
+
+    fn realise(&self, paths: &BTreeSet<DerivingPath>) -> store::Result<()> {
+        let path = |path: &DerivingPath| match path {
+            DerivingPath::Constant(path) => path.clone(),
+            DerivingPath::Output { .. } => unreachable!("a source is no output"),
+        };
+        let paths = paths.iter().map(path).collect();
+        store::copy(&*self.from, &*self.to, &paths, Signatures::Ignored, &|_| {})
+    }
+}
+
+#[test]
+fn a_locked_source_is_copied_before_it_is_fetched() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    commit(&root.join("a"), "{ outputs = _: { value = 1; }; }").unwrap();
+    let url = format!("git+file://{}", root.join("a").display());
+    let text = format!("{{ inputs.a.url = \"{url}\"; outputs = {{ a, ... }}: a; }}");
+    commit(&root.join("flake"), &text).unwrap();
+    let store = |name: &str| Arc::new(LocalStore::open(root.join(name)).unwrap());
+    let flake = |store: &Arc<LocalStore>, cache: Option<&Arc<LocalStore>>| LocalFlake {
+        store: store.clone(),
+        builder: cache.map(|from| {
+            Arc::new(Cache { from: from.clone(), to: store.clone() }) as Arc<dyn Build>
+        }),
+        directory: root.join("flake"),
+        ssh: None,
+        log: Box::new(|_| {}),
+    };
+    let (full, empty) = (store("full"), store("empty"));
+    // What the cache lacks comes from its origin.
+    assert_eq!(flake(&full, Some(&empty)).json("value").unwrap(), "1");
+
+    fs::remove_dir_all(root.join("a")).unwrap();
+    assert!(flake(&store("other"), None).json("value").is_err());
+    assert_eq!(flake(&store("new"), Some(&full)).json("value").unwrap(), "1");
 }
 
 #[test]

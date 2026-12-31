@@ -41,7 +41,8 @@
 //! A [`Reference`] is a set of attributes. Fetching it adds a source to the store and gives a reference with the
 //! attributes `narHash`, `rev`, `lastModified` and others, which leads to this source only. The hash determines the
 //! store path, so a source in a lock file is not fetched if the store has it, and nothing else has to remember what was
-//! fetched.
+//! fetched. With [`Flakes::with_builder`], a source that the store lacks comes from a binary cache if one has it, such as
+//! that of nixpkgs, and from its origin otherwise.
 //!
 //! The program `git` reads repositories. Those of other machines are copied to bare repositories in the cache
 //! directory. Commits are read as objects, so that the attribute `export-subst` has no effect, and the files of a
@@ -92,7 +93,7 @@ pub use update::LockOptions;
 use std::{env, path::PathBuf, sync::Arc};
 
 use eval::{Data, Evaluator, Thunk};
-use store::Store;
+use store::{Build, Store};
 
 use crate::{
     fetch::{Fetcher, Source},
@@ -165,6 +166,13 @@ impl Flakes {
     #[must_use]
     pub fn with_ssh(mut self, command: &str) -> Self {
         self.fetcher.ssh = Some(command.to_owned());
+        self
+    }
+
+    /// Lets `builder` copy the sources in a lock file from binary caches, before they are fetched from their origin.
+    #[must_use]
+    pub fn with_builder(mut self, builder: Arc<dyn Build>) -> Self {
+        self.fetcher.builder = Some(builder);
         self
     }
 

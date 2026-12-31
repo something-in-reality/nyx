@@ -57,7 +57,8 @@ pub(crate) fn evaluate<T>(
 ) -> Result<T> {
     let cache = flake::cache_directory().context("there is no home directory")?;
     let flakes = Flakes::new(opened.store.clone(), cache);
-    let flakes = Rc::new(flakes.context("use `--eval-store auto`")?);
+    let flakes = flakes.context("use `--eval-store auto`")?.with_builder(opened.builder.clone());
+    let flakes = Rc::new(flakes);
     let system = format!("{}-{}", consts::ARCH, consts::OS.replace("macos", "darwin"));
     let settings = Settings {
         system: system.clone(),

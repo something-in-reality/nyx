@@ -23,7 +23,7 @@ use crate::{
 pub struct LocalFlake {
     /// The store of this machine.
     pub store: Arc<dyn Store>,
-    /// What builds in the store what the evaluation reads.
+    /// What builds in the store what the evaluation reads, and copies sources from binary caches.
     pub builder: Option<Arc<dyn Build>>,
     /// The directory of the flake.
     pub directory: PathBuf,
@@ -85,6 +85,9 @@ impl LocalFlake {
         let mut flakes = Flakes::new(self.store.clone(), cache_directory().ok_or(Error::NoHome)?)?;
         if let Some(ssh) = &self.ssh {
             flakes = flakes.with_ssh(ssh);
+        }
+        if let Some(builder) = &self.builder {
+            flakes = flakes.with_builder(builder.clone());
         }
         let flakes = Rc::new(flakes);
         let settings = Settings {

@@ -9,7 +9,9 @@ use std::{
     sync::Arc,
 };
 
-use store::{ContentAddress, Encoding, Hash, Method, PathInfo, Store, StorePath};
+use store::{
+    Build, ContentAddress, DerivingPath, Encoding, Hash, Method, PathInfo, Store, StorePath,
+};
 use tempfile::TempDir;
 
 use crate::{
@@ -31,6 +33,8 @@ pub(crate) struct Fetcher {
     client: Client,
     /// The command with which `git` connects to other machines, in place of `ssh`.
     pub(crate) ssh: Option<String>,
+    /// What copies sources with a known hash from elsewhere.
+    pub(crate) builder: Option<Arc<dyn Build>>,
     /// What was fetched, so that a source stays the same.
     fetched: RefCell<BTreeMap<Reference, Source>>,
 }
@@ -52,6 +56,7 @@ impl Fetcher {
             cache,
             client: Client::new(),
             ssh: None,
+            builder: None,
             fetched: RefCell::default(),
         })
     }
@@ -61,7 +66,7 @@ impl Fetcher {
         self.directory.join(source.path.base_name())
     }
 
-    /// Fetches a source, unless the reference is from a lock file and the store has it.
+    /// Fetches a source, unless the reference is from a lock file and the store has it or can copy it.
     pub(crate) fn fetch(&self, reference: &Reference) -> Result<Source> {
         let name = reference.text("name").unwrap_or("source");
         let expected = reference.nar_hash()?;
@@ -69,7 +74,7 @@ impl Fetcher {
             && reference.flag("__final")
         {
             let path = fixed_path(name, Method::Nar, hash)?;
-            if self.store.is_valid(&path)? {
+            if self.store.is_valid(&path)? || self.copy(&path) {
                 return Ok(Source { path, locked: reference.clone() });
             }
         }
@@ -90,6 +95,13 @@ impl Fetcher {
         source.locked.set("narHash", info.nar_hash.encode(Encoding::Sri).as_str().into());
         self.fetched.borrow_mut().insert(reference.clone(), source.clone());
         Ok(source)
+    }
+
+    /// Copies a store path from where the builder finds it, and returns whether this succeeded. If not, the source is
+    /// fetched from its origin.
+    fn copy(&self, path: &StorePath) -> bool {
+        let paths = [DerivingPath::Constant(path.clone())].into();
+        self.builder.as_ref().is_some_and(|builder| builder.realise(&paths).is_ok())
     }
 
     fn info(&self, path: &StorePath) -> Result<PathInfo> {
