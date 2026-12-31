@@ -3,8 +3,8 @@
 //! They need user namespaces and the shell of the installed Nix, so they run on request:
 //! `cargo test -p build --test faults -- --ignored --nocapture`.
 
-#![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 #![cfg(target_os = "linux")]
+#![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 
 mod common;
 

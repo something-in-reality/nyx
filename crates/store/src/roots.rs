@@ -405,6 +405,11 @@ fn find_in_processes(roots: &mut BTreeSet<(StorePath, PathBuf)>) -> Result<()> {
     let program = Path::new("/usr/sbin/lsof");
     let output =
         process::Command::new(program).args(["-n", "-w", "-F", "n"]).output().at(program)?;
+    // It fails if it cannot read one of the processes, but at least it finds itself.
+    if output.status.code().is_none() || output.stdout.is_empty() {
+        return Err(io::Error::other(format!("it has not listed the files: {}", output.status)))
+            .at(program);
+    }
     find_in_text(&output.stdout, program, roots);
     Ok(())
 }
@@ -468,6 +473,7 @@ pub(crate) fn remove_stale(state: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::{GarbageOptions, LocalStore, Manage as _, Store as _};
+    #[cfg(target_os = "linux")]
     use rustix::io::Errno;
 
     /// A process makes a link to what it uses and ends, while the roots are searched.
@@ -749,6 +755,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_process_that_has_ended_is_no_error() {
         let result = |error: Errno| of_process::<()>(Err(error.into()), Path::new("/proc/1/maps"));
         for error in [Errno::NOENT, Errno::SRCH, Errno::ACCESS, Errno::PERM] {

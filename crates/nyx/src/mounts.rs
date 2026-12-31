@@ -1,9 +1,8 @@
 //! Writing to a store that is mounted read-only.
 
-use std::io;
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 
 /// Lets this process write to the store in `root`, if it is root and the store is mounted read-only, as NixOS does.
 /// Other processes still cannot.
@@ -11,6 +10,9 @@ use anyhow::{Context as _, Result};
 /// This only has an effect on the threads that start later.
 #[cfg(target_os = "linux")]
 pub(crate) fn make_writable(root: &Path) -> Result<()> {
+    use std::io;
+
+    use anyhow::Context as _;
     use nix::sched::{CloneFlags, unshare};
     use rustix::fs::{StatVfsMountFlags, statvfs};
     use rustix::mount::{MountFlags, mount_remount};
@@ -37,7 +39,9 @@ pub(crate) fn make_writable(root: &Path) -> Result<()> {
     remount().with_context(|| format!("cannot make '{}' writable", store.display()))
 }
 
+/// The store is never mounted read-only here.
 #[cfg(not(target_os = "linux"))]
+#[expect(clippy::unnecessary_wraps, reason = "it can fail on other systems")]
 pub(crate) fn make_writable(_root: &Path) -> Result<()> {
     Ok(())
 }

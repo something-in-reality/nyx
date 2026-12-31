@@ -3,8 +3,8 @@
 //! These tests need the shell `comparisons` and user namespaces, so they run on request:
 //! `cargo test --release --workspace --test daemon -- --ignored --nocapture`.
 
-#![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 #![cfg(target_os = "linux")]
+#![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 
 #[path = "../../../tests/cpp_nix.rs"]
 mod cpp_nix;

@@ -5,7 +5,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::{io, vec};
@@ -142,6 +142,8 @@ impl Object<'_> {
     /// A path that is short and leads to the object through the open directory, for calls that need one.
     #[cfg(target_os = "linux")]
     pub(crate) fn short_path(&self) -> PathBuf {
+        use std::os::fd::AsRawFd as _;
+
         Path::new("/proc/self/fd").join(self.directory.as_raw_fd().to_string()).join(self.name)
     }
 

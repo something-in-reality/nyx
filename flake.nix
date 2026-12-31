@@ -39,7 +39,10 @@
       nixosModules.default = import ./nix/nixos.nix self;
       checks = each (
         pkgs:
-        lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        {
+          package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           daemon = import ./nix/tests/daemon.nix { inherit self pkgs; };
           functional = import ./nix/tests/functional.nix { inherit self pkgs; };
           system = import ./nix/tests/system.nix { inherit self pkgs; };
