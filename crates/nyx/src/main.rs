@@ -123,16 +123,32 @@ mod tests {
     #[test]
     fn tests_in_the_table_exist() {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let files = ["tests/nyx.rs", "tests/daemon.rs", "../flake/tests/flakes.rs"];
+        let files = ["tests/nyx.rs", "tests/daemon.rs", "../flake/src/git.rs"];
         let text =
             files.map(|file| std::fs::read_to_string(directory.join(file)).unwrap()).concat();
-        for table::Row { command, option, shown, call } in table::all() {
+        for table::Row { command, option, shown, call } in
+            table::all().into_iter().chain(table::settings())
+        {
+            use table::Shown::{By, Fails, In, Not, Without, Works};
             let is_right = match shown {
-                table::Shown::In(name) => text.contains(&format!("fn {name}()")),
-                table::Shown::Not(reason) => !reason.is_empty(),
-                table::Shown::By(_, added) => !call.is_empty() && added.starts_with(option),
+                In(name) => text.contains(&format!("fn {name}()")),
+                Not(reason) => !reason.is_empty(),
+                By(_, added, text) | Without(_, added, text) | Fails(_, added, text) => {
+                    !call.is_empty() && added.contains(option.as_str()) && !text.is_empty()
+                }
+                Works(_, added) => !call.is_empty() && added.contains(option.as_str()),
             };
             assert!(is_right, "{command} {option}: {shown:?}");
         }
+    }
+
+    /// Each setting is an option, too.
+    #[test]
+    fn every_setting_is_in_the_table() {
+        let mut settings: BTreeSet<_> =
+            daemon::Settings::default().values().into_keys().map(str::to_owned).collect();
+        settings.insert("system-features".to_owned());
+        let table: BTreeSet<_> = table::settings().into_iter().map(|row| row.option).collect();
+        assert_eq!(table, settings);
     }
 }

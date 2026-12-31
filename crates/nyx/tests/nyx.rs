@@ -4,7 +4,6 @@
 
 #![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -454,32 +453,45 @@ const FLAKE: &str = r#"{
       args = [ "-c" text ];
     };
     drv = make "drv" "echo > $out";
+    of-input = make "of-input-${input.n}" "echo > $out";
     impure = make "impure-${if builtins ? currentSystem then "yes" else "no"}" "echo > $out";
   in {
-    inherit drv impure;
+    inherit drv impure of-input;
     text = "text";
     set.a = 1;
     file = builtins.toFile "file" "text";
     unbuilt = make "unbuilt" "echo > $out";
-    of-input = make "of-input-${input.n}" "echo > $out";
-    failing = make "failing" "echo a line; exit 1";
+    built = make "built" "echo > $out";
+    cores = make "cores" "echo cores: $NIX_BUILD_CORES; exit 1";
+    special = derivation {
+      name = "special";
+      system = "SYSTEM";
+      builder = "/run/current-system/sw/bin/bash";
+      args = [ "-c" "echo > $out" ];
+      requiredSystemFeatures = [ "special" ];
+    };
+    failing = make "failing" "echo a line; echo another; exit 1";
     needing = make "needing" "echo ${drv} > $out";
-    packages.SYSTEM.default = drv;
+    packages.SYSTEM = { default = drv; inherit of-input; };
     packages.x86_64-darwin.default = throw "this is for another machine";
     checks.SYSTEM.a = drv;
   };
 }"#;
 
-const INPUT: &str = r#"{ outputs = _: { n = "N"; drv = derivation { name = "N"; system = "SYSTEM"; builder = "/bin/bash"; }; }; }"#;
+const INPUT: &str = r#"{ outputs = _: { n = "NUMBER"; drv = DERIVATION; }; }"#;
 const IMPURE: &str = r#"{ outputs = _: { packages.SYSTEM.default = derivation { name = builtins.currentSystem; system = "a"; builder = "b"; }; }; }"#;
 
-/// Whether each option does something, by the calls in the table.
-#[test]
-#[ignore = "runs nix"]
-fn options() {
-    let files = Files::with_store();
+/// An expression for a derivation of this name.
+fn derivation(name: &str) -> String {
+    let builder = "outputs = [ \"out\" ]; builder = \"/run/current-system/sw/bin/bash\";";
+    let script = "args = [ \"-c\" \"echo > $out\" ];";
+    let system = format!("system = \"{}-linux\";", std::env::consts::ARCH);
+    format!("derivation {{ name = \"{name}\"; {system} {builder} {script} }}")
+}
+
+/// Writes the files of the test of the options, which are used in `run`, to `template`.
+fn write_examples(template: &Path, run: &Path) {
     let system = format!("{}-linux", std::env::consts::ARCH);
-    let (template, run) = (files.path("template"), files.path("run"));
     let write = |name: &str, text: &str| {
         let path = template.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -487,18 +499,33 @@ fn options() {
         fs::write(path, text).unwrap();
     };
     write("flake/flake.nix", FLAKE);
-    write("input/flake.nix", &INPUT.replace('N', "1"));
-    write("other/flake.nix", &INPUT.replace('N', "2"));
+    for (directory, number) in [("input", "1"), ("other", "2")] {
+        let text = INPUT.replace("DERIVATION", &derivation(&format!("drv-of-input-{number}")));
+        write(&format!("{directory}/flake.nix"), &text.replace("NUMBER", number));
+    }
+    write("broken/flake.nix", "{ outputs = _: { n = throw \"a broken input\"; }; }");
     write("impure/flake.nix", IMPURE);
-    let function = r#"derivation { name = "NAME"; system = "SYSTEM"; builder = "/bin/bash"; }"#;
-    write("flake/file.nix", &format!("{{ drv = {}; }}", function.replace("NAME", "of-file")));
-    let name = "f-${toString number}-${text}";
-    let function = format!("{{ drv = {}; }}", function.replace("NAME", name));
-    write("flake/function.nix", &format!("{{ number ? 1, text ? \"b\" }}: {function}"));
+    write("flake/file.nix", &format!("{{ drv = {}; }}", derivation("of-file")));
+    let function = derivation("f-${toString number}-${text}");
+    let function = format!("{{ number ? 1, text ? \"b\" }}: {{ drv = {function}; }}");
+    write("flake/function.nix", &function);
+}
 
+/// Whether each option does something, by the calls in the table.
+#[test]
+#[ignore = "runs nix"]
+fn options() {
+    let files = Files::with_store();
+    let (template, run) = (files.path("template"), files.path("run"));
+    write_examples(&template, &run);
     let call = |store: &str, arguments: &[String]| {
-        let mut command = files.command(env!("CARGO_BIN_EXE_nyx"), &run.join("flake"));
-        command.args(["--store", store]).args(arguments);
+        let (program, arguments) = arguments.split_first().unwrap();
+        let program = files.path("bin").join(program);
+        let mut command = files.command(program.to_str().unwrap(), &run.join("flake"));
+        if !arguments.iter().any(|argument| argument == "--store") {
+            command.args(["--store", store]);
+        }
+        command.args(arguments);
         command.env("NIX_CONFIG", "substituters =").env("NIX_CONF_DIR", files.path("conf"));
         command.env("XDG_CACHE_HOME", files.path("cache")).env("HOME", files.path("home"));
         command.output().unwrap()
@@ -519,62 +546,70 @@ fn options() {
     start();
     let full = files.path("full");
     let names = [
-        ("FILE", text("daemon", "eval --raw .#file")),
-        ("DRV", text("daemon", "eval --raw --apply '(it: it.drvPath)' .#unbuilt")),
+        ("FILE", text("daemon", "nix eval --raw .#file")),
+        ("DRV", text("daemon", "nix eval --raw --apply '(it: it.drvPath)' .#unbuilt")),
         (
             "OTHER",
-            text(full.to_str().unwrap(), "eval --raw --expr 'builtins.toFile \"other\" \"\"'"),
+            text(full.to_str().unwrap(), "nix eval --raw --expr 'builtins.toFile \"other\" \"\"'"),
         ),
+        ("FAILING", text("daemon", "nix eval --raw --apply '(it: it.drvPath)' .#failing")),
+        ("EXPRESSION", format!("'{{ drv = {}; }}'", derivation("of-expression"))),
         ("HASH", HASH.to_owned()),
         ("../full", full.to_str().unwrap().to_owned()),
     ];
-    // What a call prints, and the files that there are then.
+    let replace =
+        |text: &str| names.iter().fold(text.to_owned(), |it, (name, to)| it.replace(name, to));
+    // Whether a call succeeds, and what it prints, the files that there are then, and the lock file.
     let result = |arguments: &str| {
-        let arguments =
-            names.iter().fold(arguments.to_owned(), |it, (name, to)| it.replace(name, to));
         start();
-        let output = call("daemon", &shlex::split(&arguments).unwrap());
+        let output = call("daemon", &shlex::split(&replace(arguments)).unwrap());
         let mut find = Command::new("find");
         find.arg(&run).args(["-name", "db", "-prune", "-o", "-printf", "%P %l\n"]);
-        let files = find.output().unwrap().stdout;
-        let lock = fs::read_to_string(run.join("flake/flake.lock")).unwrap_or_default();
-        let files = String::from_utf8(files).unwrap();
-        let mut files: Vec<_> = files.lines().map(str::to_owned).collect();
+        let files = String::from_utf8(find.output().unwrap().stdout).unwrap();
+        let mut files: Vec<_> = files.lines().collect();
         files.sort_unstable();
+        let lock = fs::read_to_string(run.join("flake/flake.lock")).unwrap_or_default();
         let [stdout, stderr] =
             [output.stdout, output.stderr].map(|it| String::from_utf8(it).unwrap());
-        (output.status.code(), stdout, stderr, files, lock)
+        (output.status.success(), [&stdout, &stderr, &*files.join("\n"), &lock].join("\n"))
     };
     let (mut wrong, mut checked) = (Vec::new(), 0);
-    let mut calls = BTreeSet::new();
-    for table::Row { command: name, option, shown, call: base } in table::all() {
+    for row in table::all().into_iter().chain(table::settings()) {
+        let table::Row { command, option, shown, call } = row;
         let added = match shown {
-            Shown::By(_, added) => added,
             Shown::In(other) => {
-                println!("{name} {option}: see the test `{other}`");
+                println!("{command} {option}: see the test `{other}`");
                 continue;
             }
             Shown::Not(reason) => {
-                println!("{name} {option}: {reason}");
+                println!("{command} {option}: {reason}");
                 continue;
             }
+            Shown::By(_, added, _)
+            | Shown::Without(_, added, _)
+            | Shown::Fails(_, added, _)
+            | Shown::Works(_, added) => added,
         };
-        // Those of all programs are in one place.
-        if !calls.insert((base.clone(), added)) {
-            continue;
-        }
-        // The first one may build something, or write to a cache.
-        let [_, first, second] = [(); 3].map(|()| result(&base));
-        assert_eq!(first, second, "{base}");
         // What follows `-c` is not for this program.
-        let with = match base.split_once(" -c ") {
+        let with = match call.split_once(" -c ") {
             Some((start, end)) => format!("{start} {added} -c {end}"),
-            None => format!("{base} {added}"),
+            None => format!("{call} {added}"),
+        };
+        // The first one may build something, or write to a cache.
+        let [_, without, with] = [&call, &call, &with].map(|call| result(call));
+        let has = |result: &(bool, String), text| result.1.contains(&replace(text));
+        let newly_fails = without.0 && !with.0;
+        let is_shown = match shown {
+            Shown::By(.., text) => has(&with, text) && !has(&without, text) && !newly_fails,
+            Shown::Without(.., text) => has(&without, text) && !has(&with, text) && !newly_fails,
+            Shown::Fails(.., text) => has(&with, text) && newly_fails,
+            _ => !without.0 && with.0,
         };
         checked += 1;
-        let with = result(&with);
-        if with == first || with.0 == Some(2) {
-            wrong.push(format!("{name} {option}: `{base}` and `{added}`: {with:?}"));
+        if !is_shown {
+            wrong.push(format!(
+                "== {command} {option}: `{call}`\n{without:?}\nand `{added}`\n{with:?}"
+            ));
         }
     }
     println!("{checked} options do something");
