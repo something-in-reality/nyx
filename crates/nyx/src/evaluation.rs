@@ -1,18 +1,19 @@
-//! Evaluating flakes.
+//! Evaluating flakes, files and expressions.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env::{self, consts};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anstream::eprintln;
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::Args;
 use eval::{Arena, Data, Evaluator, Settings, Thunk};
-use flake::{Flakes, LockOptions, LockedFlake, Reference};
-use store::{DerivingPath, StorePath};
+use flake::{Flakes, LockOptions, LockedFlake, Reference, Registry};
+use store::{DerivingPath, Manage, StorePath};
 
-use crate::installable::{Attribute, OutputNames};
+use crate::installable::{Attribute, OutputNames, Purpose};
 use crate::stores::Opened;
 
 /// The options of an evaluation.
@@ -21,9 +22,24 @@ pub(crate) struct EvaluationOptions {
     /// Let the evaluation read files, the environment and the time
     #[arg(long)]
     impure: bool,
+    /// Use the attributes of this expression in place of those of a flake
+    #[arg(long, value_name = "EXPRESSION", conflicts_with = "file")]
+    expr: Option<String>,
+    /// Use the attributes of the expression in this file, with the option `--impure`
+    #[arg(long, short, value_name = "FILE")]
+    file: Option<PathBuf>,
+    /// Pass an expression to a function in the place of a set of attributes
+    #[arg(long, num_args = 2, value_names = ["NAME", "EXPRESSION"])]
+    arg: Vec<String>,
+    /// Pass a string to a function in the place of a set of attributes
+    #[arg(long, num_args = 2, value_names = ["NAME", "STRING"])]
+    argstr: Vec<String>,
     /// Lock an input to another flake, without writing the lock file
     #[arg(long, num_args = 2, value_names = ["INPUT", "FLAKE"])]
     override_input: Vec<String>,
+    /// Let the names of the inputs of this flake stand for them, as those of the registry do
+    #[arg(long, value_name = "FLAKE")]
+    inputs_from: Option<String>,
     /// Do not write the lock file
     #[arg(long)]
     no_write_lock_file: bool,
@@ -31,13 +47,18 @@ pub(crate) struct EvaluationOptions {
 
 /// An evaluation of flakes.
 pub(crate) struct Evaluation<'e> {
-    evaluator: Evaluator<'e>,
-    flakes: Rc<Flakes>,
+    pub(crate) evaluator: Evaluator<'e>,
+    pub(crate) flakes: Rc<Flakes>,
+    /// The value of `--expr` or `--file`, and what it returns for the arguments, if it is a function.
+    expression: Option<[Thunk<'e>; 2]>,
     /// The flakes so far.
-    locked: BTreeMap<String, Thunk<'e>>,
-    system: String,
+    locked: BTreeMap<String, Rc<LockedFlake<'e>>>,
+    pub(crate) system: String,
+    /// The store that has the derivations once the evaluation has ended.
+    pub(crate) store: Arc<dyn Manage>,
     directory: PathBuf,
     writes_lock: bool,
+    warns_dirty: bool,
     overrides: BTreeMap<Vec<String>, Reference>,
 }
 
@@ -49,24 +70,59 @@ pub(crate) enum Value {
     Outputs(StorePath, OutputNames),
 }
 
+/// The system of this machine, such as `x86_64-linux`.
+pub(crate) fn system() -> String {
+    format!("{}-{}", consts::ARCH, consts::OS.replace("macos", "darwin"))
+}
+
+/// The registry of this machine.
+fn registry() -> Result<Registry> {
+    let directory = env::var_os("NIX_CONF_DIR").map_or("/etc/nix".into(), PathBuf::from);
+    Ok(Registry::read(&directory.join("registry.json"))?)
+}
+
+/// The entries of `NIX_PATH`. The path of an entry with a flake is that of its source, if it is on this machine.
+fn search_path(registry: &Registry) -> Vec<(String, String)> {
+    let variable = env::var("NIX_PATH").unwrap_or_default();
+    // The colon after `flake` separates no entries.
+    let variable = variable.replace("flake:", "flake\0");
+    let entry = |entry: &str| {
+        let (prefix, path) = entry.split_once('=').unwrap_or(("", entry));
+        let path = match path.strip_prefix("flake\0") {
+            Some(name) => {
+                let source = registry.resolve(&Reference::parse(name).ok()?).ok()?;
+                source.path()?.to_owned()
+            }
+            None => path.to_owned(),
+        };
+        Some((prefix.to_owned(), path))
+    };
+    variable.split(':').filter(|text| !text.is_empty()).filter_map(entry).collect()
+}
+
 /// Evaluates something with `evaluate`, and adds the store objects that the evaluation makes to the store.
 pub(crate) fn evaluate<T>(
     opened: &Opened,
+    settings: &daemon::Settings,
     options: &EvaluationOptions,
     evaluate: impl FnOnce(&mut Evaluation<'_>) -> Result<T>,
 ) -> Result<T> {
     let cache = flake::cache_directory().context("there is no home directory")?;
     let flakes = Flakes::new(opened.store.clone(), cache);
-    let flakes = flakes.context("use `--eval-store auto`")?.with_builder(opened.builder.clone());
-    let flakes = Rc::new(flakes);
-    let system = format!("{}-{}", consts::ARCH, consts::OS.replace("macos", "darwin"));
-    let settings = Settings {
+    let registry = registry()?;
+    let is_pure = !options.impure && options.file.is_none();
+    let search_path = if is_pure { Vec::new() } else { search_path(&registry) };
+    let flakes = flakes.context("use `--eval-store auto`")?.with_registry(registry);
+    let flakes = flakes.with_builder(opened.builder.clone());
+    let flakes = Rc::new(flakes.with_tokens(settings.access_tokens.clone()));
+    let system = system();
+    let evaluator_settings = Settings {
         system: system.clone(),
+        search_path,
         store: Some(opened.store.clone()),
         builder: Some(opened.builder.clone()),
-        is_pure: !options.impure,
+        is_pure,
         sources: Some(flakes.clone()),
-        ..Settings::default()
     };
     let directory = env::current_dir()?;
     let overrides = options.override_input.as_chunks().0.iter().map(|[input, flake]| {
@@ -75,20 +131,30 @@ pub(crate) fn evaluate<T>(
     });
     let arena = Arena::new();
     let mut evaluation = Evaluation {
-        evaluator: Evaluator::new(&arena, settings)?,
+        evaluator: Evaluator::new(&arena, evaluator_settings)?,
         flakes,
+        expression: None,
         locked: BTreeMap::new(),
         system,
+        store: opened.store.clone(),
         overrides: overrides.collect::<Result<_>>()?,
         directory,
         writes_lock: !options.no_write_lock_file && options.override_input.is_empty(),
+        warns_dirty: settings.warn_dirty,
     };
-    let result = evaluate(&mut evaluation);
+    let result = evaluation.prepare(options).and_then(|()| evaluate(&mut evaluation));
     let result = result.and_then(|value| {
         evaluation.evaluator.write()?;
         Ok(value)
     });
     result.map_err(|error| evaluation.report(error))
+}
+
+impl EvaluationOptions {
+    /// Whether attributes are those of an expression and not of a flake.
+    pub(crate) const fn has_expression(&self) -> bool {
+        self.expr.is_some() || self.file.is_some()
+    }
 }
 
 impl<'e> Evaluation<'e> {
@@ -104,19 +170,60 @@ impl<'e> Evaluation<'e> {
         }
     }
 
+    /// Evaluates what the options have beside the attributes.
+    fn prepare(&mut self, options: &EvaluationOptions) -> Result<()> {
+        if let Some(flake) = &options.inputs_from {
+            let flake = self.flake(flake)?;
+            self.flakes.add_inputs(&flake.lock);
+        }
+        let expression = match (&options.expr, &options.file) {
+            (Some(text), _) => self.evaluator.expression(text, &self.directory)?,
+            (None, Some(path)) => self.evaluator.file(&self.directory.join(path))?,
+            (None, None) => return Ok(()),
+        };
+        let mut arguments = Vec::new();
+        for [name, text] in options.arg.as_chunks().0 {
+            arguments.push((name.clone(), self.evaluator.expression(text, &self.directory)?));
+        }
+        for [name, text] in options.argstr.as_chunks().0 {
+            arguments.push((name.clone(), self.evaluator.thunk(Data::String(text.clone()))));
+        }
+        self.expression = Some([expression, self.evaluator.call_with(expression, &arguments)?]);
+        Ok(())
+    }
+
+    /// The flake that `reference` leads to, which is locked once.
+    pub(crate) fn flake(&mut self, reference: &str) -> Result<Rc<LockedFlake<'e>>> {
+        if let Some(flake) = self.locked.get(reference) {
+            return Ok(flake.clone());
+        }
+        let options = LockOptions { overrides: self.overrides.clone(), ..LockOptions::default() };
+        let flake = Rc::new(self.lock(reference, &options)?);
+        self.locked.insert(reference.to_owned(), flake.clone());
+        Ok(flake)
+    }
+
     /// Locks a flake, and writes its lock file if it has changed.
     fn lock(&mut self, reference: &str, options: &LockOptions) -> Result<LockedFlake<'e>> {
         let reference = Reference::resolve(reference, &self.directory)?;
-        if self.writes_lock {
+        let evaluator = &mut self.evaluator;
+        let flake = if self.writes_lock {
             let log = |change: &str| eprintln!("warning: {change}");
-            return Ok(self.flakes.lock(&mut self.evaluator, &reference, options, &log)?);
-        }
-        let flake = self.flakes.get(&mut self.evaluator, &reference, options)?;
-        let previous = flake.previous.clone().unwrap_or_default();
-        if flake.lock.to_string() != previous.to_string() {
-            let changes = flake.lock.changes(&previous);
-            let changes = changes.trim_end();
-            eprintln!("warning: not writing modified lock file of flake '{reference}':\n{changes}");
+            self.flakes.lock(evaluator, &reference, options, &log)?
+        } else {
+            let flake = self.flakes.get(evaluator, &reference, options)?;
+            let previous = flake.previous.clone().unwrap_or_default();
+            if flake.lock.to_string() != previous.to_string() {
+                let changes = flake.lock.changes(&previous);
+                let changes = changes.trim_end();
+                eprintln!(
+                    "warning: not writing modified lock file of flake '{reference}':\n{changes}"
+                );
+            }
+            flake
+        };
+        if self.warns_dirty && flake.locked.is_dirty() {
+            eprintln!("warning: the git repository of '{reference}' has uncommitted changes");
         }
         Ok(flake)
     }
@@ -132,40 +239,49 @@ impl<'e> Evaluation<'e> {
         self.lock(reference, &options).map(drop)
     }
 
-    /// The value of an attribute.
-    fn find(&mut self, attribute: &Attribute) -> Result<Thunk<'e>> {
-        let flake = &attribute.reference;
-        let outputs = if let Some(outputs) = self.locked.get(flake) {
-            *outputs
-        } else {
-            let overrides = self.overrides.clone();
-            let outputs =
-                self.lock(flake, &LockOptions { overrides, ..LockOptions::default() })?.outputs;
-            self.locked.insert(flake.clone(), outputs);
-            outputs
+    /// The value of an attribute, with the names that lead to it.
+    pub(crate) fn find(
+        &mut self,
+        attribute: &Attribute,
+        purpose: Purpose,
+    ) -> Result<(Vec<String>, Thunk<'e>)> {
+        let root = match (&attribute.flake, self.expression) {
+            (Some(flake), _) => self.flake(flake)?.outputs,
+            (None, Some([_, expression])) => expression,
+            (None, None) => bail!("there is no expression"),
         };
-        let candidates = attribute.candidates(&self.system)?;
+        let candidates = attribute.candidates(&self.system, purpose)?;
         for names in &candidates {
-            if let Some(value) = self.evaluator.attribute(outputs, names)? {
-                return Ok(value);
+            if let Some(value) = self.evaluator.attribute(root, names)? {
+                return Ok((names.clone(), value));
             }
         }
         let names: Vec<_> =
             candidates.iter().map(|names| format!("'{}'", names.join("."))).collect();
-        bail!("flake '{flake}' has none of the attributes {}", names.join(", "))
+        match &attribute.flake {
+            Some(flake) => bail!("flake '{flake}' does not provide attribute {}", names.join(", ")),
+            None => bail!("the expression does not have the attribute {}", names.join(", ")),
+        }
     }
 
     /// What a store path, or a set that describes a derivation, stands for.
-    pub(crate) fn value(&mut self, attribute: &Attribute, outputs: OutputNames) -> Result<Value> {
-        let value = self.find(attribute)?;
-        let kind = self.evaluator.attribute(value, &["type"])?;
-        let is_derivation = match kind {
-            Some(kind) => {
-                matches!(self.evaluator.data(kind)?, Data::String(kind) if kind == "derivation")
-            }
-            None => false,
-        };
-        if is_derivation {
+    pub(crate) fn value(
+        &mut self,
+        attribute: &Attribute,
+        purpose: Purpose,
+        outputs: OutputNames,
+    ) -> Result<Value> {
+        let (_, value) = self.find(attribute, purpose)?;
+        self.value_of(attribute, value, outputs)
+    }
+
+    fn value_of(
+        &mut self,
+        attribute: &Attribute,
+        value: Thunk<'e>,
+        outputs: OutputNames,
+    ) -> Result<Value> {
+        if self.kind(value)?.as_deref() == Some("derivation") {
             let derivation = self.evaluator.derivation_path(value)?;
             let outputs = match outputs {
                 OutputNames::Default => OutputNames::Named(self.default_outputs(value)?),
@@ -181,6 +297,20 @@ impl<'e> Evaluation<'e> {
             DerivingPath::Output { derivation, output } => {
                 Value::Outputs(derivation, OutputNames::Named([output].into()))
             }
+        })
+    }
+
+    /// The attribute `type` of a set.
+    pub(crate) fn kind(&mut self, value: Thunk<'e>) -> Result<Option<String>> {
+        self.string(value, &["type"])
+    }
+
+    /// The string at `path` in a set, or `None` if there is none.
+    pub(crate) fn string(&mut self, value: Thunk<'e>, path: &[&str]) -> Result<Option<String>> {
+        let Some(value) = self.evaluator.attribute(value, path)? else { return Ok(None) };
+        Ok(match self.evaluator.data(value)? {
+            Data::String(text) => Some(text),
+            _ => None,
         })
     }
 
@@ -208,24 +338,39 @@ impl<'e> Evaluation<'e> {
 
     /// The attribute, or what `function` returns for it.
     fn apply(&mut self, attribute: &Attribute, function: Option<&str>) -> Result<Thunk<'e>> {
-        let value = self.find(attribute)?;
+        let value = match (attribute, self.expression) {
+            (Attribute { flake: None, name }, Some([expression, _])) if name.is_empty() => {
+                expression
+            }
+            _ => self.find(attribute, Purpose::Package)?.1,
+        };
         let Some(function) = function else { return Ok(value) };
         let function = self.evaluator.expression(function, &self.directory)?;
         Ok(self.evaluator.call_later(function, value))
     }
 
-    /// The value of an attribute, or what `function` returns for it, as JSON.
-    pub(crate) fn json(&mut self, attribute: &Attribute, function: Option<&str>) -> Result<String> {
+    /// The value of an attribute, or what `function` returns for it, as text.
+    pub(crate) fn print(
+        &mut self,
+        attribute: &Attribute,
+        function: Option<&str>,
+        format: Format,
+    ) -> Result<String> {
         let value = self.apply(attribute, function)?;
-        Ok(self.evaluator.json(value)?)
+        Ok(match format {
+            Format::Nix => self.evaluator.show(value)?,
+            Format::Json => self.evaluator.json(value)?,
+            Format::Raw => self.evaluator.text(value)?.0,
+        })
     }
+}
 
-    /// The string that is the value of an attribute, or that `function` returns for it.
-    pub(crate) fn text(&mut self, attribute: &Attribute, function: Option<&str>) -> Result<String> {
-        let value = self.apply(attribute, function)?;
-        match self.evaluator.data(value)? {
-            Data::String(text) => Ok(text),
-            _ => bail!("the value is not a string"),
-        }
-    }
+/// How a value is printed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Format {
+    /// In the syntax of the language.
+    Nix,
+    Json,
+    /// A string as it is.
+    Raw,
 }

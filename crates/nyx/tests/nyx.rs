@@ -5,11 +5,13 @@
 #![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::UnixStream;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -19,7 +21,11 @@ use tempfile::TempDir;
 const CONFIGURATION: &str = "sandbox = false
 build-users-group =
 substituters =
+flake-registry =
 extra-experimental-features = nix-command flakes";
+
+/// The names of this program that Nix has, too.
+const NAMES: [&str; 5] = ["nix", "nix-store", "nix-env", "nix-collect-garbage", "nix-daemon"];
 
 /// A directory with the flake of these tests.
 struct Files(TempDir);
@@ -32,6 +38,15 @@ impl Files {
         for file in ["flake.nix", "input/file"] {
             fs::copy(flake.join(file), files.path("flake").join(file)).unwrap();
         }
+        fs::write(
+            files.path("expression.nix"),
+            "{ a, b ? { c = a; outPath = a; } }: { inherit b; }",
+        )
+        .unwrap();
+        fs::create_dir(files.path("bin")).unwrap();
+        for name in NAMES {
+            symlink(env!("CARGO_BIN_EXE_nyx"), files.path("bin").join(name)).unwrap();
+        }
         files
     }
 
@@ -43,7 +58,10 @@ impl Files {
     fn run(&self, program: &str, arguments: &[&str]) -> Output {
         let mut command = Command::new(program);
         command.args(arguments).current_dir(self.path("flake"));
-        command.env("XDG_CACHE_HOME", self.path("cache")).env("NIX_CONFIG", CONFIGURATION);
+        let is_nix = NAMES.contains(&program);
+        let configuration = if is_nix { CONFIGURATION } else { "substituters =" };
+        command.env("NIX_CONFIG", configuration).env("NIX_CONF_DIR", self.path("conf"));
+        command.env("XDG_CACHE_HOME", self.path("cache")).env("HOME", self.path("home"));
         // A call without `--store` does not use that of the system.
         command.env("NIX_REMOTE", "unix:///nonexistent").output().unwrap()
     }
@@ -53,6 +71,19 @@ impl Files {
         let output = self.run(env!("CARGO_BIN_EXE_nyx"), arguments);
         assert!(output.status.success(), "{arguments:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// The calls whose standard output or status differs from that of Nix.
+    fn differences(&self, store: &str, calls: &[(&str, &[&str])]) -> Vec<String> {
+        let difference = |(program, arguments): &(&str, &[&str])| {
+            let arguments = [&["--store", store], *arguments].concat();
+            let theirs = self.run(program, &arguments);
+            let ours = self.run(self.path("bin").join(program).to_str().unwrap(), &arguments);
+            let is_same = ours.status == theirs.status && ours.stdout == theirs.stdout;
+            let call = format!("{program} {}", arguments[2..].join(" "));
+            (!is_same).then(|| format!("{call}\nours: {ours:?}\ntheirs: {theirs:?}\n"))
+        };
+        calls.iter().filter_map(difference).collect()
     }
 
     /// Writes a program that runs the daemon of the installed Nix for a store in this directory.
@@ -70,7 +101,7 @@ impl Files {
 
     /// Starts the daemon for a store, and returns the URL of the store.
     fn start_daemon(&self, store: &str) -> (Process, String) {
-        let process = Process(Command::new(self.daemon(store)).spawn().unwrap());
+        let process = Process(Command::new("sh").arg(self.daemon(store)).spawn().unwrap());
         let socket = self.path(&format!("{store}-socket"));
         wait_for(|| UnixStream::connect(&socket).is_ok());
         (process, format!("unix://{}?root={}", socket.display(), self.path(store).display()))
@@ -144,18 +175,117 @@ fn output_is_that_of_nix() {
         &["path-info", "-Sh", ".#imported"],
         &["path-info", "--derivation", ".#selected"],
         &["build", "--no-link", ".#value"],
+        &["build", "--dry-run", "--json", ".#failing"],
+        &["eval", ".#value"],
+        &["eval", ".#packages", "--apply", "packages: { inherit packages; f = x: x; g = map; }"],
+        &["eval", "--impure", "--expr", "{ a = ./flake.nix; b = builtins.currentSystem; }"],
+        &["eval", "--expr", "{ a, b ? 1 }: a + b", "--arg", "a", "1", "--argstr", "c", "d"],
+        &["eval", "--file", "../expression.nix", "--argstr", "a", "x", "b.c"],
+        &["eval", "--raw", "--file", "../expression.nix", "--argstr", "a", "x", "b"],
+        &["develop", ".#shell", "--command", "sh", "-c", "echo \"$variable\" \"$function\"", "-c"],
+        &["run", ".#program", "--", "-a", "b"],
+        &["run", ".#app", "a"],
+        &["shell", ".#program", "-c", "program", "-c", "d"],
+        &["fmt", "--", "file"],
+        &["derivation", "show", ".#selected"],
+        &["derivation", "show", "--recursive", ".#shell"],
+        &["log", ".#default"],
+        &["log", ".#failing"],
+        &["flake", "check", "--no-build"],
+        &["flake", "check"],
+        &["flake", "show", "--json"],
+        &["flake", "archive", "--json", "--no-write-lock-file"],
+        &["flake", "metadata", "missing"],
+        &["path-info", "--all"],
+        &["store", "diff-closures", ".#default", ".#imported"],
+        &["store", "delete", ".#program"],
+        &["hash", "convert", "--hash-algo", "sha256", "--to", "base16", HASH],
+        &[
+            "hash",
+            "convert",
+            "--to",
+            "nix32",
+            "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+        ],
+        &["config", "show", "max-jobs"],
     ];
-    for command in commands {
-        let arguments = [&["--store", &url], *command].concat();
-        let ours = files.run(env!("CARGO_BIN_EXE_nyx"), &arguments);
-        let theirs = files.run("nix", &arguments);
-        assert_eq!(ours.status.code(), theirs.status.code(), "{command:?}: {ours:?} {theirs:?}");
-        let text = |output: Output| String::from_utf8(output.stdout).unwrap();
-        assert_eq!(text(ours), text(theirs), "{command:?}");
-    }
+    let calls: Vec<_> = commands.iter().map(|command| ("nix", *command)).collect();
+    let differences = files.differences(&url, &calls);
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
     let link = |name: &str| fs::read_link(files.path(name)).unwrap();
     assert_eq!(link("result"), link("link"));
     assert_eq!(link("result-dev"), link("link-1-dev"));
+}
+
+/// The calls that NixOS, nix-darwin and other machines make.
+#[test]
+#[ignore = "runs nix"]
+fn older_programs_are_those_of_nix() {
+    let files = Files::new();
+    let (_process, url) = files.start_daemon("store");
+    files.nyx(&["--store", &url, "build", ".#imported", "-o", "../result", ".#default^*"]);
+    let output =
+        |arguments: &[&str]| files.nyx(&[&["--store", &url], arguments].concat()).trim().to_owned();
+    let path = output(&["path-info", ".#imported"]);
+    let derivation = output(&["path-info", "--derivation", ".#imported"]);
+    let default = output(&["path-info", ".#default^dev"]);
+    let queries =
+        ["--references", "--requisites", "-R", "--referrers", "--deriver", "--hash", "--roots"];
+    let paths = [&*path, &default, &derivation];
+    let queries = queries.iter().flat_map(|query| paths.map(|path| ["--query", query, path]));
+    let queries: Vec<_> = queries.collect();
+    let queries = queries.iter().map(|query| ("nix-store", &query[..]));
+    let profile = files.path("profile");
+    let profile = profile.to_str().unwrap();
+    let calls = [
+        ("nix-store", &["-qR", "../result", &default][..]),
+        ("nix-store", &["-q", "--outputs", &derivation]),
+        ("nix-store", &["-r", &derivation]),
+        ("nix-store", &["--realise", &default, &path]),
+        ("nix-store", &["--check-validity", &path]),
+        ("nix-store", &["--check-validity", "/nix/store/00000000000000000000000000000000-missing"]),
+        ("nix-store", &["--export", &default, &path]),
+        ("nix-store", &["--gc", "--print-dead"]),
+        ("nix-env", &["--profile", profile, "--set", &path]),
+        ("nix-env", &["-p", profile, "--list-generations"]),
+        ("nix-env", &["--profile", profile, "--set", &path]),
+        ("nix-env", &["--profile", profile, "--set", &default]),
+        ("nix-env", &["-p", profile, "--list-generations"]),
+    ];
+    let differences = files.differences(&url, &queries.chain(calls).collect::<Vec<_>>());
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+/// A user's `nix-daemon --stdio` passes on what the daemon answers, also while the daemon waits for more.
+#[test]
+fn answers_arrive_at_once() {
+    let files = Files::new();
+    let socket = files.path("socket");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut relay = Command::new(files.path("bin/nix-daemon"));
+    relay.arg("--stdio").env("NIX_DAEMON_SOCKET_PATH", &socket).env_remove("NIX_REMOTE");
+    let mut relay = relay.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut output = relay.stdout.take().unwrap();
+    let mut input = relay.stdin.take().unwrap();
+    let _relay = Process(relay);
+    let (sender, answers) = mpsc::channel();
+    // The client is blocked in `read` when the answer arrives.
+    thread::spawn(move || {
+        let mut answer = [0; 6];
+        while output.read_exact(&mut answer).is_ok() {
+            sender.send(answer).unwrap();
+        }
+    });
+    let mut daemon = listener.accept().unwrap().0;
+    for _ in 0..3 {
+        input.write_all(b"asked").unwrap();
+        let mut question = [0; 5];
+        daemon.read_exact(&mut question).unwrap();
+        assert_eq!(&question, b"asked");
+        thread::sleep(Duration::from_millis(100));
+        daemon.write_all(b"answer").unwrap();
+        assert_eq!(&answers.recv_timeout(Duration::from_secs(5)).unwrap(), b"answer");
+    }
 }
 
 /// Builds on a machine that SSH leads to what is evaluated here.
@@ -194,6 +324,7 @@ fn builds_on_another_machine() {
     let nyx = |store: &str, arguments: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_nyx"));
         command.args(arguments).current_dir(files.path("flake"));
+        command.env("NIX_CONF_DIR", files.path("conf")).env("NIX_CONFIG", "substituters =");
         command.env("NIX_SSHOPTS", format!("-F '{}'", client.display()));
         command.env("XDG_CACHE_HOME", files.path("cache")).env("NIX_REMOTE", store);
         let output = command.output().unwrap();
@@ -213,6 +344,8 @@ fn builds_on_another_machine() {
     nyx(&here, &["copy", "--no-check-sigs", "--from", &there, path.trim()]);
     assert_eq!(info(&here), info(&there).replace("\"ultimate\":true", "\"ultimate\":false"));
 }
+
+const HASH: &str = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
 /// The derivation of the default package for this machine.
 #[cfg(target_arch = "aarch64")]

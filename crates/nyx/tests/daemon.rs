@@ -665,6 +665,24 @@ fn overflow() {
     root.check();
 }
 
+/// Its processes would pass their clients on to it, without an end.
+#[test]
+fn only_root_listens_for_the_store_of_the_system() {
+    let root = Root::new();
+    let socket = root.path("socket");
+    let mut listener = Command::new(env!("CARGO_BIN_EXE_nyx"));
+    listener.args(["daemon"]).env_remove("NIX_REMOTE").env("NIX_DAEMON_SOCKET_PATH", &socket);
+    let mut listener = Process(listener.stderr(Stdio::piped()).spawn().unwrap());
+    let end = Instant::now() + Duration::from_secs(10);
+    while listener.0.try_wait().unwrap().is_none() {
+        assert!(!socket.exists() && Instant::now() < end, "it listens");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut text = String::new();
+    listener.0.stderr.take().unwrap().read_to_string(&mut text).unwrap();
+    assert!(text.contains("belongs to root"), "{text}");
+}
+
 /// systemd passes the socket.
 #[test]
 #[ignore = "runs nix"]

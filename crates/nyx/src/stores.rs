@@ -2,66 +2,29 @@
 
 use std::collections::HashMap;
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anstream::eprintln;
 use anyhow::{Context as _, Result, bail, ensure};
-use build::{Builder, Options};
-use clap::Args;
-use daemon::Daemon;
+use daemon::{Daemon, open_store};
 use percent_encoding::percent_decode_str;
-use store::{BinaryCache, Build, Event, LocalStore, Log, PublicKey, Store, StorePath};
+use store::{Build, Event, GarbageOptions, Log, Manage, StorePath};
 
-/// The options that say which stores to use, and how to build in them.
-#[derive(Args, Debug)]
-pub(crate) struct StoreOptions {
-    /// The store: `daemon`, `unix://<socket>[?root=<directory>]`, `ssh-ng://<host>`, or the directory of a local store
-    #[arg(long, global = true, env = "NIX_REMOTE", default_value = "auto", value_name = "URL")]
-    store: String,
-    /// The store for the evaluation, which is on this machine. By default, it is that of `--store`
-    #[arg(long, global = true, value_name = "URL")]
-    eval_store: Option<String>,
-    /// Print the output of builders
-    #[arg(long, short = 'L', global = true)]
-    print_build_logs: bool,
-    /// The number of builders that run at a time in a local store
-    #[arg(long, short = 'j', global = true, default_value_t = 1, value_name = "NUMBER")]
-    max_jobs: usize,
-    /// The number of cores that a builder in a local store uses. 0 stands for all
-    #[arg(long, global = true, default_value_t = 0, value_name = "NUMBER")]
-    cores: usize,
-    /// The binary caches for a local store, separated by spaces
-    #[arg(long, global = true, default_value = "https://cache.nixos.org", value_name = "URLS")]
-    substituters: String,
-    /// The keys whose signatures a local store accepts, separated by spaces
-    #[arg(
-        long,
-        global = true,
-        default_value = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=",
-        value_name = "KEYS"
-    )]
-    trusted_public_keys: String,
-    /// Paths of this machine that builders in a local store see, separated by spaces, as in `/bin/sh=<path>`
-    #[arg(
-        long,
-        global = true,
-        default_value = "",
-        hide_default_value = true,
-        value_name = "PATHS"
-    )]
-    sandbox_paths: String,
-}
+use crate::mounts::make_writable;
+use crate::options::Options;
 
 /// A store, and what builds in it.
 #[derive(Clone, Debug)]
 pub(crate) struct Opened {
-    pub(crate) store: Arc<dyn Store>,
+    pub(crate) store: Arc<dyn Manage>,
     pub(crate) builder: Arc<dyn Build>,
+    /// What a collection of garbage keeps, unless a daemon has settings of its own.
+    pub(crate) garbage: GarbageOptions,
 }
 
-impl StoreOptions {
+impl Options {
     /// Opens the store for builds and that for the evaluation, which may be the same.
     pub(crate) fn open_both(&self) -> Result<(Opened, Opened)> {
         let store = self.open(&self.store)?;
@@ -72,13 +35,10 @@ impl StoreOptions {
         Ok((store, evaluation))
     }
 
-    /// The directory of the local store that the options name, which is that of the system by default.
+    /// The directory with the local store that the options name, which is that of the system by default. This process
+    /// can write to the store afterwards, as far as its user may.
     pub(crate) fn root(&self) -> Result<&Path> {
-        match normalize(&self.store) {
-            "daemon" | "local" => Ok(Path::new("/")),
-            url if url.contains("://") => bail!("'{url}' is not a local store"),
-            directory => Ok(Path::new(directory)),
-        }
+        local(&self.store)
     }
 
     /// What prints the events of a store.
@@ -87,46 +47,63 @@ impl StoreOptions {
     }
 
     pub(crate) fn open(&self, url: &str) -> Result<Opened> {
-        let log = self.log();
+        let (settings, given) = self.settings()?;
+        let garbage = GarbageOptions {
+            keep_derivations: settings.keep_derivations,
+            keep_outputs: settings.keep_outputs,
+            ..GarbageOptions::default()
+        };
         let daemon = match normalize(url) {
-            "daemon" => {
-                let socket = env::var_os("NIX_DAEMON_SOCKET_PATH");
-                Daemon::connect(socket.unwrap_or_else(|| daemon::SOCKET.into()), "/", log)
-            }
+            "daemon" => Daemon::connect(socket(), "/", self.log()),
             url if let Some(url) = url.strip_prefix("unix://") => {
                 let (socket, root) = url.split_once("?root=").unwrap_or((url, "/"));
-                Daemon::connect(socket, root, log)
+                Daemon::connect(socket, root, self.log())
             }
-            url if let Some(host) = url.strip_prefix("ssh-ng://") => Daemon::spawn(ssh(host)?, log),
-            url if url.contains("://") => bail!("the type of the store '{url}' is not supported"),
-            directory => return self.open_local(directory, log),
+            url if let Some(host) = url.strip_prefix("ssh-ng://") => {
+                Daemon::spawn(ssh(host)?, self.log())
+            }
+            url => {
+                let root = local(url)?;
+                let log = Arc::new(self.log());
+                let log = move |event: Event<'_>| log(event);
+                let (store, builder) = open_store(root, &settings, &sandbox()?, log)?;
+                return Ok(Opened { store, builder, garbage });
+            }
         };
         let daemon = Arc::new(daemon.with_context(|| format!("cannot open the store '{url}'"))?);
-        Ok(Opened { store: daemon.clone(), builder: daemon })
-    }
-
-    fn open_local(&self, directory: &str, log: Log) -> Result<Opened> {
-        let keys = self.trusted_public_keys.split_whitespace();
-        let keys = keys.map(str::parse).collect::<store::Result<Vec<PublicKey>>>()?;
-        let root = if directory == "local" { "/" } else { directory };
-        let store = Arc::new(LocalStore::open(root)?.with_keys(keys.clone()));
-        let mut options = Options::new(env::current_exe()?.with_file_name("nyx-sandbox"));
-        options.jobs = self.max_jobs;
-        if self.cores > 0 {
-            options.cores = self.cores;
-        }
-        let paths = self.sandbox_paths.split_whitespace();
-        let paths = paths.map(|path| path.split_once('=').unwrap_or((path, path)));
-        options.paths = paths.map(|(inside, outside)| (inside.into(), outside.into())).collect();
-        let caches = self.substituters.split_whitespace();
-        options.caches = caches.map(|url| BinaryCache::new(url, keys.clone())).collect();
-        let builder = Arc::new(Builder::new(store.clone(), options, log));
-        Ok(Opened { store, builder })
+        daemon.configure(&settings, &given)?;
+        Ok(Opened { store: daemon.clone(), builder: daemon, garbage })
     }
 }
 
+/// The program `nyx-sandbox`, which is installed beside this one.
+pub(crate) fn sandbox() -> Result<PathBuf> {
+    Ok(env::current_exe()?.with_file_name("nyx-sandbox"))
+}
+
+/// The directory with the local store that `url` names; see [`Options::root`].
+fn local(url: &str) -> Result<&Path> {
+    let root = match normalize(url) {
+        "daemon" | "local" => Path::new("/"),
+        url if url.contains("://") => bail!("the type of the store '{url}' is not supported"),
+        directory => Path::new(directory),
+    };
+    make_writable(root)?;
+    Ok(root)
+}
+
+/// The store that `url` stands for. That of the system is the daemon's, if there is one.
 fn normalize(url: &str) -> &str {
-    if matches!(url, "" | "auto") { "daemon" } else { url }
+    match url {
+        "" | "auto" if socket().exists() => "daemon",
+        "" | "auto" => "local",
+        url => url,
+    }
+}
+
+/// The socket of the daemon of this machine.
+pub(crate) fn socket() -> PathBuf {
+    env::var_os("NIX_DAEMON_SOCKET_PATH").map_or_else(|| daemon::SOCKET.into(), PathBuf::from)
 }
 
 /// The command that starts the daemon of another machine, which `[<user>@]<host>[:<port>][?<parameters>]` names.

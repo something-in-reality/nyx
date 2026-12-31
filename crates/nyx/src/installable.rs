@@ -8,24 +8,33 @@ use store::StorePath;
 
 use crate::stores::follow;
 
-/// A store path, or an attribute of a flake.
+/// A store path, or an attribute of a flake or of the expression in the options.
 #[derive(Debug)]
 pub(crate) enum Installable {
     Path(StorePath, OutputNames),
-    Flake(Attribute, OutputNames),
+    Attribute(Attribute, OutputNames),
 }
 
-/// An attribute of the outputs of a flake.
-#[derive(Debug)]
+/// An attribute.
+#[derive(Clone, Debug)]
 pub(crate) struct Attribute {
-    /// The flake.
-    pub(crate) reference: String,
+    /// The flake, or `None` for the expression in the options.
+    pub(crate) flake: Option<String>,
     /// The attribute, as it was given.
     pub(crate) name: String,
 }
 
+/// What an attribute of a flake is for, which says where it may be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Package,
+    Shell,
+    App,
+    Formatter,
+}
+
 /// The outputs of a derivation.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OutputNames {
     /// Those that the attribute `meta.outputsToInstall` has, for example.
     Default,
@@ -36,7 +45,9 @@ pub(crate) enum OutputNames {
 impl Installable {
     /// Parses `<flake>[#<attribute>][^<outputs>]` or `<store path>[^<outputs>]`. The path may be that of a symbolic
     /// link to a store path.
-    pub(crate) fn parse(text: &str) -> Result<Self> {
+    ///
+    /// If the options have an expression, the text is only an attribute of it, or empty for the expression itself.
+    pub(crate) fn parse(text: &str, has_expression: bool) -> Result<Self> {
         let (text, outputs) = OutputNames::split(text);
         if text.contains('/') && !text.contains('#') {
             let path = env::current_dir()?.join(text);
@@ -49,33 +60,57 @@ impl Installable {
                 return Ok(Self::Path(path, outputs));
             }
         }
-        let (reference, name) = text.split_once('#').unwrap_or((text, ""));
-        let reference = if reference.is_empty() { "." } else { reference }.to_owned();
-        Ok(Self::Flake(Attribute { reference, name: name.to_owned() }, outputs))
+        let (flake, name) = if has_expression {
+            (None, text)
+        } else {
+            let (flake, name) = text.split_once('#').unwrap_or((text, ""));
+            (Some(if flake.is_empty() { "." } else { flake }.to_owned()), name)
+        };
+        Ok(Self::Attribute(Attribute { flake, name: name.to_owned() }, outputs))
     }
 
-    /// The attribute of a flake, for a command that has no use for store paths.
-    pub(crate) fn attribute(text: &str) -> Result<Attribute> {
-        match Self::parse(text)? {
-            Self::Flake(attribute, OutputNames::Default) => Ok(attribute),
-            _ => bail!("'{text}' is not an attribute of a flake"),
+    /// The attribute, for a command that has no use for store paths.
+    pub(crate) fn attribute(text: &str, has_expression: bool) -> Result<Attribute> {
+        match Self::parse(text, has_expression)? {
+            Self::Attribute(attribute, OutputNames::Default) => Ok(attribute),
+            _ => bail!("'{text}' is not an attribute"),
         }
     }
 }
 
 impl Attribute {
     /// The names on the way to the attribute, one after the other in each place where it may be.
-    pub(crate) fn candidates(&self, system: &str) -> Result<Vec<Vec<String>>> {
+    pub(crate) fn candidates(&self, system: &str, purpose: Purpose) -> Result<Vec<Vec<String>>> {
+        if self.flake.is_none() {
+            return Ok(vec![parse_attribute(&self.name)?]);
+        }
         if let Some(name) = self.name.strip_prefix('.') {
             return Ok(vec![parse_attribute(name)?]);
         }
         let names = parse_attribute(&self.name)?;
         let below =
             |name: &str, rest: &[String]| [&[name.to_owned(), system.to_owned()], rest].concat();
+        let (before, legacy): (&[&str], &[&str]) = match purpose {
+            Purpose::Package => (&[], &[]),
+            Purpose::Shell => (&["devShells"], &["devShell"]),
+            Purpose::App => (&["apps"], &["defaultApp"]),
+            Purpose::Formatter => return Ok(vec![below("formatter", &names)]),
+        };
+        let places = |places: &[&str], rest: &[String]| {
+            places.iter().map(|place| below(place, rest)).collect::<Vec<_>>()
+        };
         Ok(if names.is_empty() {
-            vec![below("packages", &["default".to_owned()]), below("defaultPackage", &[])]
+            let default = ["default".to_owned()];
+            [
+                places(before, &default),
+                places(legacy, &[]),
+                places(&["packages"], &default),
+                places(&["defaultPackage"], &[]),
+            ]
+            .concat()
         } else {
-            vec![below("packages", &names), below("legacyPackages", &names), names]
+            [places(before, &names), places(&["packages", "legacyPackages"], &names), vec![names]]
+                .concat()
         })
     }
 }
@@ -125,21 +160,30 @@ mod tests {
 
     #[test]
     fn attributes_have_default_places() {
-        let candidates = |name: &str| {
-            let attribute = Attribute { reference: ".".to_owned(), name: name.to_owned() };
+        let candidates = |name: &str, purpose| {
+            let attribute = Attribute { flake: Some(".".to_owned()), name: name.to_owned() };
             attribute
-                .candidates("s")
+                .candidates("s", purpose)
                 .unwrap()
                 .iter()
                 .map(|names| names.join("/"))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(candidates(""), ["packages/s/default", "defaultPackage/s"]);
+        assert_eq!(candidates("", Purpose::Package), ["packages/s/default", "defaultPackage/s"]);
         assert_eq!(
-            candidates("a.\"b.c\""),
+            candidates("", Purpose::Shell),
+            ["devShells/s/default", "devShell/s", "packages/s/default", "defaultPackage/s"]
+        );
+        assert_eq!(
+            candidates("a.\"b.c\"", Purpose::Package),
             ["packages/s/a/b.c", "legacyPackages/s/a/b.c", "a/b.c"]
         );
-        assert_eq!(candidates(".a"), ["a"]);
+        assert_eq!(
+            candidates("a", Purpose::App),
+            ["apps/s/a", "packages/s/a", "legacyPackages/s/a", "a"]
+        );
+        assert_eq!(candidates("", Purpose::Formatter), ["formatter/s"]);
+        assert_eq!(candidates(".a", Purpose::App), ["a"]);
         for malformed in ["a..b", "a.", "\"a", "\"a\"b"] {
             assert!(parse_attribute(malformed).is_err(), "{malformed}");
         }

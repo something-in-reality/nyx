@@ -1,30 +1,74 @@
 //! The daemon: a process for each client.
 
-use std::io;
+use std::fs::File;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::Shutdown;
 use std::os::fd::{AsFd as _, OwnedFd};
-use std::{env, process, thread};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::{process, thread};
 
 use anyhow::{Context as _, Result};
-use daemon::{Server, Settings};
+use daemon::Server;
 use rustix::event::{PollFd, PollFlags, poll};
+use rustix::process::geteuid;
 
-use crate::mounts::make_writable;
-use crate::stores::StoreOptions;
+use crate::options::Options;
+use crate::stores::{sandbox, socket};
 
 /// Serves the store to the client at the standard input until it closes the connection. This process
 /// then ends, and with it the builders of the client.
-pub(crate) fn serve(stores: &StoreOptions) -> Result<()> {
-    let server = Server {
-        root: stores.root()?.to_owned(),
-        settings: Settings::load().context("cannot read the settings")?,
-        sandbox: env::current_exe()?.with_file_name("nyx-sandbox"),
-    };
-    make_writable(&server.root)?;
+///
+/// The store of the system belongs to root. For another user, this process passes everything on to the daemon.
+pub(crate) fn serve(options: &Options) -> Result<()> {
+    let root = options.root()?;
+    if belongs_to_another(root) {
+        return relay();
+    }
+    let (settings, _) = options.settings().context("cannot read the settings")?;
+    let server = Server { root: root.to_owned(), settings, sandbox: sandbox()? };
     let input = io::stdin().as_fd().try_clone_to_owned()?;
     let output = io::stdout().as_fd().try_clone_to_owned()?;
     let connection = input.try_clone()?;
     thread::spawn(move || end_with(&connection));
     Ok(server.serve(input, output)?)
+}
+
+/// Whether the store in `root` is that of the system, and this user is not root.
+pub(crate) fn belongs_to_another(root: &Path) -> bool {
+    root == Path::new("/") && !geteuid().is_root()
+}
+
+/// Connects the standard input and output to the daemon of this machine.
+fn relay() -> Result<()> {
+    let socket = socket();
+    let daemon = UnixStream::connect(&socket);
+    let daemon = daemon.with_context(|| format!("cannot connect to '{}'", socket.display()))?;
+    let input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let output = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    let writer = daemon.try_clone()?;
+    thread::spawn(move || {
+        // The daemon ends the connection once it has the end of the input, or an incomplete request.
+        let _ = pass_on(input, &writer);
+        let _ = writer.shutdown(Shutdown::Write);
+    });
+    Ok(pass_on(daemon, output)?)
+}
+
+/// Writes what `reader` has to `writer` until its end.
+///
+/// `io::copy` calls `splice`, which keeps a pipe locked while it waits for a socket, so that a client that is blocked
+/// in `read` does not get what is in the pipe already.
+fn pass_on(mut reader: impl Read, mut writer: impl Write) -> io::Result<()> {
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(length) => writer.write_all(&buffer[..length])?,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Ends this process when the other side closes the connection.
