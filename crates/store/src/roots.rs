@@ -144,10 +144,11 @@ impl Drop for Requests {
 /// They include paths that are not valid.
 pub(crate) fn find(state: &Path) -> Result<BTreeSet<(StorePath, PathBuf)>> {
     let mut roots = BTreeSet::new();
+    // A process makes a link before it ends, so one that has ended by now has made it.
+    find_temporary(&state.join("temproots"), &mut roots)?;
     for directory in ["gcroots", "profiles"] {
         find_links(&state.join(directory), &mut roots)?;
     }
-    find_temporary(&state.join("temproots"), &mut roots)?;
     find_in_processes(&mut roots)?;
     Ok(roots)
 }
@@ -318,6 +319,36 @@ pub(crate) fn remove_stale(state: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A process makes a link to what it uses and ends, while the roots are searched.
+    #[test]
+    fn a_path_is_found_while_a_link_takes_the_place_of_a_process() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path();
+        for name in ["gc-socket", "temproots", "profiles", "gcroots/auto"] {
+            fs::create_dir_all(state.join(name)).unwrap();
+        }
+        let path: StorePath = "/nix/store/00000000000000000000000000000000-a".parse().unwrap();
+        // They make the search for links take longer.
+        for number in 0..2000 {
+            symlink("/nonexistent", state.join(format!("gcroots/auto/{number}"))).unwrap();
+        }
+        let link = state.join("gcroots/link");
+        for _ in 0..200 {
+            let mut roots = TempRoots::new(state).unwrap();
+            roots.add(&path).unwrap();
+            thread::scope(|scope| {
+                let process = scope.spawn(|| {
+                    thread::sleep(Duration::from_micros(rand::random_range(0..3000)));
+                    replace_link(Path::new(&path.to_string()), &link).unwrap();
+                    drop(roots);
+                });
+                assert!(find(state).unwrap().iter().any(|(root, _)| *root == path));
+                process.join().unwrap();
+            });
+            fs::remove_file(&link).unwrap();
+        }
+    }
 
     /// A collection may end as soon as it has confirmed a path, and the next one reads the files.
     #[test]
