@@ -12,7 +12,6 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
 
 use common::{fill, some};
 use rand::SeedableRng as _;
@@ -33,7 +32,9 @@ fn check(store: &LocalStore) {
 
 #[test]
 fn garbage_is_what_no_root_needs() {
-    for seed in 0..12 {
+    // Each test has other seeds and contents: a collection finds the paths in the open files of all processes, and those
+    // of another test look like its own.
+    for seed in 1000..1012 {
         println!("seed {seed}");
         let mut random = StdRng::seed_from_u64(seed);
         let directory = tempfile::tempdir().unwrap();
@@ -77,7 +78,7 @@ fn garbage_is_what_no_root_needs() {
 
 #[test]
 fn paths_in_use_stay_during_collection() {
-    let seed = 1;
+    let seed = 2000;
     println!("seed {seed}");
     let directory = tempfile::tempdir().unwrap();
     let is_done = AtomicBool::new(false);
@@ -225,7 +226,7 @@ fn copies_have_their_closure_and_their_signatures() {
     let directory = tempfile::tempdir().unwrap();
     let [from, to] =
         ["from", "to"].map(|name| LocalStore::open(directory.path().join(name)).unwrap());
-    let mut random = StdRng::seed_from_u64(1);
+    let mut random = StdRng::seed_from_u64(3000);
     let paths = fill(&from, &mut random, 40);
     for path in &paths {
         let paths = BTreeSet::from([path.clone()]);
@@ -337,9 +338,9 @@ fn a_cache_that_fails() {
 fn certain_paths_are_deleted() {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalStore::open(directory.path()).unwrap();
-    let reference = store.add_text("reference", b"", BTreeSet::new()).unwrap();
-    let path = store.add_text("path", b"", [reference.clone()].into()).unwrap();
-    let kept = store.add_text("kept", b"", BTreeSet::new()).unwrap();
+    let reference = store.add_text("reference", b"deleted", BTreeSet::new()).unwrap();
+    let path = store.add_text("path", b"deleted", [reference.clone()].into()).unwrap();
+    let kept = store.add_text("kept", b"deleted", BTreeSet::new()).unwrap();
     store.add_root(&directory.path().join("root"), &kept).unwrap();
     let delete = |paths: &[&StorePath]| store.delete(&paths.iter().copied().cloned().collect());
     for refused in [&reference, &kept] {
@@ -349,16 +350,7 @@ fn certain_paths_are_deleted() {
     other.add_temp_root(&path).unwrap();
     assert!(matches!(delete(&[&path]), Err(Error::InUse(_))));
     drop(other);
-    // A process that another test starts has the file with the temporary roots open until it runs its program.
-    let mut garbage = delete(&[&reference, &path]);
-    for _ in 0..100 {
-        if garbage.is_ok() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
-        garbage = delete(&[&reference, &path]);
-    }
-    let garbage = garbage.unwrap();
+    let garbage = delete(&[&reference, &path]).unwrap();
     assert_eq!(garbage.paths, [path, reference]);
     assert_eq!(store.paths().unwrap(), [kept].into());
     check(&store);

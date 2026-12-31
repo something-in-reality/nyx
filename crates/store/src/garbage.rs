@@ -67,7 +67,7 @@ pub struct Garbage {
     pub paths: Vec<StorePath>,
     /// The number of bytes that are free now.
     pub freed: u64,
-    /// Why some files could not be removed. The next collection tries again.
+    /// Which files could not be removed, or not be read as roots, and why.
     pub failures: Vec<String>,
 }
 
@@ -141,7 +141,7 @@ impl LocalStore {
     ///
     /// If the roots or the database cannot be read.
     pub fn dead_paths(&self, options: GarbageOptions) -> Result<Vec<StorePath>> {
-        let live = self.live(options, |_| true)?;
+        let live = self.live(options, |_| true, &mut Vec::new())?;
         let mut paths = self.paths()?;
         paths.retain(|path| !live.contains(path));
         Ok(paths.into_iter().collect())
@@ -152,9 +152,10 @@ impl LocalStore {
         &self,
         options: GarbageOptions,
         is_counted: impl Fn(&Path) -> bool,
+        failures: &mut Vec<String>,
     ) -> Result<Live<'_>> {
         let mut live = Live { store: self, options, hash_parts: HashSet::new() };
-        for (root, file) in roots::find(self.state_dir())? {
+        for (root, file) in roots::find(self.state_dir(), failures)? {
             if is_counted(&file) {
                 live.keep(root)?;
             }
@@ -193,8 +194,9 @@ impl LocalStore {
         let mut requests = Requests::listen(self.state_dir())?;
         let options =
             GarbageOptions { keep_derivations: false, keep_outputs: false, max_freed: u64::MAX };
-        let mut live = self.live(options, |file| own.as_deref() != Some(file))?;
         let mut garbage = Garbage::default();
+        let is_counted = |file: &Path| own.as_deref() != Some(file);
+        let mut live = self.live(options, is_counted, &mut garbage.failures)?;
         let mut waiting: Vec<_> = paths.iter().cloned().collect();
         while let Some(path) = waiting.pop() {
             requests.serve(|path| live.keep(path))?;
@@ -316,8 +318,8 @@ impl LocalStore {
         let mut requests = Requests::listen(state)?;
         roots::remove_stale(state)?;
 
-        let mut live = self.live(options, |_| true)?;
         let mut garbage = Garbage::default();
+        let mut live = self.live(options, |_| true, &mut garbage.failures)?;
         // A path is removed after its referrers, so every valid path keeps its references.
         let mut paths: Vec<_> = self.paths()?.into_iter().collect();
         while let Some(path) = paths.pop() {
@@ -419,7 +421,7 @@ mod tests {
     fn a_path_that_becomes_valid_during_a_collection_keeps_what_it_needs() {
         let directory = tempfile::tempdir().unwrap();
         let process = LocalStore::open(directory.path()).unwrap();
-        let reference = process.add_text("reference", b"", BTreeSet::new()).unwrap();
+        let reference = process.add_text("reference", b"garbage", BTreeSet::new()).unwrap();
         let mut derivation = Derivation {
             name: "output".to_owned(),
             outputs: Outputs::InputAddressed(BTreeMap::new()),
@@ -440,17 +442,17 @@ mod tests {
         drop(process);
 
         let store = LocalStore::open(directory.path()).unwrap();
-        let mut live = store.live(GarbageOptions::default(), |_| true).unwrap();
+        let mut live = store.live(GarbageOptions::default(), |_| true, &mut Vec::new()).unwrap();
         live.keep(output.clone()).unwrap();
         let options =
             GarbageOptions { keep_derivations: false, keep_outputs: true, max_freed: u64::MAX };
-        let mut with_outputs = store.live(options, |_| true).unwrap();
+        let mut with_outputs = store.live(options, |_| true, &mut Vec::new()).unwrap();
         with_outputs.keep(derivation.clone()).unwrap();
         assert!(!live.need(&reference).unwrap() && !live.need(&derivation).unwrap());
         assert!(store.database().invalidate(&reference).unwrap());
 
         let process = LocalStore::open(directory.path()).unwrap();
-        process.add_text("reference", b"", BTreeSet::new()).unwrap();
+        process.add_text("reference", b"garbage", BTreeSet::new()).unwrap();
         let archive = nar::of_file(b"");
         let info = PathInfo {
             path: output.clone(),

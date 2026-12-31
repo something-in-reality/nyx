@@ -1,7 +1,7 @@
 //! What the garbage collector keeps: links, running processes and the paths that a process uses.
 
-use std::collections::{BTreeSet, HashSet};
-use std::fs::{self, File};
+use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::fs::{self, DirEntry, File};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -90,8 +90,12 @@ fn request(socket: &Path, path: &StorePath) -> io::Result<()> {
 pub(crate) struct Requests {
     path: PathBuf,
     listener: UnixListener,
-    clients: Vec<(UnixStream, Vec<u8>)>,
+    /// The oldest one is the first.
+    clients: VecDeque<(UnixStream, Vec<u8>)>,
 }
+
+/// The number of clients whose connections stay open. One that is dropped connects again if it has a request.
+const MAX_CLIENTS: usize = 256;
 
 impl Requests {
     /// The caller holds the lock of the garbage collector.
@@ -104,42 +108,41 @@ impl Requests {
         let listener = UnixListener::bind(&path).at(&path)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).at(&path)?;
         listener.set_nonblocking(true).at(&path)?;
-        Ok(Self { path, listener, clients: Vec::new() })
+        Ok(Self { path, listener, clients: VecDeque::new() })
     }
 
-    /// Calls `keep` for each requested path and then confirms it, without waiting for requests.
+    /// Calls `keep` for the next path that each client has requested, and then confirms it. This neither waits for
+    /// requests nor takes longer if a client has many.
     pub(crate) fn serve(&mut self, mut keep: impl FnMut(StorePath) -> Result<()>) -> Result<()> {
-        while let Ok((stream, _)) = self.listener.accept() {
+        for _ in 0..MAX_CLIENTS {
+            let Ok((stream, _)) = self.listener.accept() else { break };
+            if self.clients.len() == MAX_CLIENTS {
+                self.clients.pop_front();
+            }
             if stream.set_nonblocking(true).is_ok() {
-                self.clients.push((stream, Vec::new()));
+                self.clients.push_back((stream, Vec::new()));
             }
         }
         let mut failure = Ok(());
         // A client that ends, or sends more than a path without a line break, is dropped.
         self.clients.retain_mut(|(stream, received)| {
             let mut buffer = [0; 4096];
-            loop {
+            if !received.contains(&b'\n') {
                 match stream.read(&mut buffer) {
                     Ok(0) => return false,
                     Ok(length) => received.extend(&buffer[..length]),
                     Err(error) => return error.kind() == ErrorKind::WouldBlock,
                 }
-                while let Some(end) = received.find_byte(b'\n') {
-                    let line: Vec<u8> = received.drain(..=end).collect();
-                    if let Ok(path) = line.trim_ascii().to_str_lossy().parse()
-                        && let Err(error) = keep(path)
-                    {
-                        failure = Err(error);
-                        return false;
-                    }
-                    if stream.write_all(b"1").is_err() {
-                        return false;
-                    }
-                }
-                if received.len() > buffer.len() {
-                    return false;
-                }
             }
+            let Some(end) = received.find_byte(b'\n') else { return received.len() < buffer.len() };
+            let line: Vec<u8> = received.drain(..=end).collect();
+            if let Ok(path) = line.trim_ascii().to_str_lossy().parse()
+                && let Err(error) = keep(path)
+            {
+                failure = Err(error);
+                return false;
+            }
+            stream.write_all(b"1").is_ok()
         });
         failure
     }
@@ -153,47 +156,80 @@ impl Drop for Requests {
 
 /// The store paths that something outside the store uses, each with what uses it.
 ///
-/// They include paths that are not valid.
-pub(crate) fn find(state: &Path) -> Result<BTreeSet<(StorePath, PathBuf)>> {
+/// They include paths that are not valid. A link or a directory that cannot be read, which a user may have made so,
+/// leads to nothing, and `failures` gets the reason.
+pub(crate) fn find(
+    state: &Path,
+    failures: &mut Vec<String>,
+) -> Result<BTreeSet<(StorePath, PathBuf)>> {
     let mut roots = BTreeSet::new();
     // A process makes a link before it ends, so one that has ended by now has made it.
     find_temporary(&state.join("temproots"), &mut roots)?;
     for directory in ["gcroots", "profiles"] {
-        find_links(&state.join(directory), &mut roots)?;
+        find_links(&state.join(directory), &mut roots, failures);
     }
     find_in_processes(&mut roots)?;
     Ok(roots)
 }
 
 /// Finds the links in `directory` to store paths, directly or through one other link.
-fn find_links(directory: &Path, roots: &mut BTreeSet<(StorePath, PathBuf)>) -> Result<()> {
+fn find_links(
+    directory: &Path,
+    roots: &mut BTreeSet<(StorePath, PathBuf)>,
+    failures: &mut Vec<String>,
+) {
     let mut directories = vec![directory.to_owned()];
     while let Some(directory) = directories.pop() {
-        let entries = match fs::read_dir(&directory) {
-            Err(error) if is_missing(&error) => continue,
-            entries => entries.at(&directory)?,
-        };
-        for entry in entries {
-            let entry = entry.at(&directory)?;
-            let path = entry.path();
-            let kind = entry.file_type().at(&path)?;
-            if kind.is_dir() {
-                directories.push(path);
-            } else if kind.is_symlink() {
-                let Some(target) = read_link(&path)? else { continue };
-                if let Some(root) = in_store(&target) {
-                    roots.insert((root, path));
-                } else if let Some(indirect) = read_link(&target)?
-                    && let Some(root) = in_store(&indirect)
-                {
-                    roots.insert((root, target));
+        let mut find = || {
+            let entries = match fs::read_dir(&directory) {
+                Err(error) if is_missing(&error) => return Ok(()),
+                entries => entries.at(&directory)?,
+            };
+            for entry in entries {
+                let entry = entry.at(&directory)?;
+                let path = entry.path();
+                match find_link(&entry) {
+                    Ok(Found::Root(root, source)) => _ = roots.insert((root, source)),
+                    Ok(Found::Directory) => directories.push(path),
+                    Ok(Found::Nothing) => {}
+                    Err(error) => failures.push(unreadable(&error)),
                 }
-            } else if let Some(root) = in_store(&Path::new(STORE_DIR).join(entry.file_name())) {
-                roots.insert((root, path));
             }
+            Ok(())
+        };
+        if let Err(error) = find() {
+            failures.push(unreadable(&error));
         }
     }
-    Ok(())
+}
+
+fn unreadable(error: &Error) -> String {
+    format!("this keeps nothing, as it cannot be read: {error}")
+}
+
+/// What an entry of a directory with roots is.
+enum Found {
+    Root(StorePath, PathBuf),
+    Directory,
+    Nothing,
+}
+
+fn find_link(entry: &DirEntry) -> Result<Found> {
+    let path = entry.path();
+    let kind = entry.file_type().at(&path)?;
+    if kind.is_dir() {
+        return Ok(Found::Directory);
+    }
+    if !kind.is_symlink() {
+        let root = in_store(&Path::new(STORE_DIR).join(entry.file_name()));
+        return Ok(root.map_or(Found::Nothing, |root| Found::Root(root, path)));
+    }
+    let Some(target) = read_link(&path)? else { return Ok(Found::Nothing) };
+    if let Some(root) = in_store(&target) {
+        return Ok(Found::Root(root, path));
+    }
+    let root = read_link(&target)?.and_then(|target| in_store(&target));
+    Ok(root.map_or(Found::Nothing, |root| Found::Root(root, target)))
 }
 
 /// The absolute target of the link at `path`, or `None` if there is no link.
@@ -332,6 +368,7 @@ pub(crate) fn remove_stale(state: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GarbageOptions, LocalStore, Store as _};
 
     /// A process makes a link to what it uses and ends, while the roots are searched.
     #[test]
@@ -356,7 +393,9 @@ mod tests {
                     replace_link(Path::new(&path.to_string()), &link).unwrap();
                     drop(roots);
                 });
-                assert!(find(state).unwrap().iter().any(|(root, _)| *root == path));
+                assert!(
+                    find(state, &mut Vec::new()).unwrap().iter().any(|(root, _)| *root == path)
+                );
                 process.join().unwrap();
             });
             fs::remove_file(&link).unwrap();
@@ -396,5 +435,96 @@ mod tests {
             process.join().unwrap();
             assert_eq!(in_files, Some(true));
         });
+    }
+
+    /// A client that writes faster than the collector reads does not keep it from its work.
+    #[test]
+    fn the_collector_does_not_wait_for_a_busy_client() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::create_dir(directory.path().join("gc-socket")).unwrap();
+        let mut requests = Requests::listen(directory.path()).unwrap();
+        let mut client = UnixStream::connect(socket(directory.path())).unwrap();
+        let mut answers = client.try_clone().unwrap();
+        thread::spawn(move || while answers.read(&mut [0; 4096]).is_ok_and(|it| it > 0) {});
+        let lines = format!("{STORE_DIR}/00000000000000000000000000000000-a\n").repeat(1000);
+        thread::spawn(move || while client.write_all(lines.as_bytes()).is_ok() {});
+        thread::sleep(Duration::from_millis(100));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut kept = 0;
+            for _ in 0..100 {
+                requests
+                    .serve(|_| {
+                        kept += 1;
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            sender.send(kept).unwrap();
+        });
+        let kept = receiver.recv_timeout(Duration::from_secs(5)).expect("the collector goes on");
+        assert!(kept > 0);
+    }
+
+    /// Others connect, and stay without a request.
+    #[test]
+    fn a_request_is_answered_beside_many_idle_clients() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::create_dir(directory.path().join("gc-socket")).unwrap();
+        let mut requests = Requests::listen(directory.path()).unwrap();
+        let path = socket(directory.path());
+        let mut idle = Vec::new();
+        for _ in 0..600 {
+            if let Ok(client) = UnixStream::connect(&path) {
+                idle.push(client);
+            }
+            requests.serve(|_| Ok(())).unwrap();
+        }
+        assert!(requests.clients.len() < idle.len(), "{} clients", requests.clients.len());
+        let root = format!("{STORE_DIR}/00000000000000000000000000000000-a").parse().unwrap();
+        let asking = thread::spawn(move || request(&path, &root));
+        let mut kept = 0;
+        while !asking.is_finished() {
+            requests
+                .serve(|_| {
+                    kept += 1;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        asking.join().unwrap().unwrap();
+        assert_eq!(kept, 1);
+    }
+
+    /// Users make roots, and a collection does not depend on what they lead to.
+    #[test]
+    fn roots_that_cannot_be_read_do_not_end_a_collection() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let kept = store.add_text("kept", b"", BTreeSet::new()).unwrap();
+        let unused = store.add_text("unused", b"", BTreeSet::new()).unwrap();
+        store.add_root(&directory.path().join("root"), &kept).unwrap();
+        let place = |name: &str| directory.path().join(name);
+        symlink(place("b"), place("a")).unwrap();
+        symlink(place("a"), place("b")).unwrap();
+        fs::create_dir(place("closed")).unwrap();
+        fs::set_permissions(place("closed"), fs::Permissions::from_mode(0o000)).unwrap();
+        for link in ["a/x", "closed/x", "b"] {
+            store.add_indirect_root(&place(link)).unwrap();
+        }
+        let long = "x".repeat(300);
+        store.add_indirect_root(&place(&long)).unwrap();
+        let closed = store.state_dir().join("profiles/closed");
+        fs::create_dir(&closed).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        drop(store);
+        let store = LocalStore::open(directory.path()).unwrap();
+        let garbage = store.collect_garbage(GarbageOptions::default()).unwrap();
+        assert_eq!(garbage.paths, [unused]);
+        assert!(store.is_valid(&kept).unwrap());
+        assert!(garbage.failures.iter().any(|it| it.contains("closed/x")), "{garbage:?}");
+        for path in [place("closed"), closed] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
 }

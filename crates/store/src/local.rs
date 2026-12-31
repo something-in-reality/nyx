@@ -400,7 +400,7 @@ impl LocalStore {
     ///
     /// If the links, the files of the processes or the database cannot be read.
     pub fn roots(&self) -> Result<BTreeSet<(StorePath, PathBuf)>> {
-        let mut roots = roots::find(&self.state)?;
+        let mut roots = roots::find(&self.state, &mut Vec::new())?;
         let valid = self.paths()?;
         roots.retain(|(path, _)| valid.contains(path));
         Ok(roots)
