@@ -13,7 +13,7 @@ let
       fileset = lib.fileset.unions [
         (craneLib.fileset.commonCargoSources ../.)
         # The files that the sources include.
-        (lib.fileset.fileFilter (file: file.hasExt "nix" || file.hasExt "sql") ../crates)
+        (lib.fileset.fileFilter (file: lib.any file.hasExt [ "nix" "sh" "sql" ]) ../crates)
       ];
     };
     strictDeps = true;

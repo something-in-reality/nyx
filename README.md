@@ -1,8 +1,8 @@
 # nyx
 
-nyx is an implementation of Nix in Rust. It is a set of crates that a program can use in place of the command `nix`, and a small program `nyx` that shows how they fit together. The formats, the store paths and the behaviour of the language are those of Nix 2.35.
+nyx is an implementation of Nix in Rust. It is a set of crates that a program can use in place of the command `nix`, and a program that has the names, commands and options of Nix. The formats, the store paths and the behaviour of the language are those of Nix 2.35.
 
-It is young: use it beside Nix, and not in its place.
+It is young, and has what a few NixOS machines and their owner need. What it does not have is an error, and is listed below.
 
 ## Crates
 
@@ -13,7 +13,8 @@ It is young: use it beside Nix, and not in its place.
 | `flake` | Flake references, fetching sources, `flake.lock` |
 | `build` | Building derivations in a sandbox |
 | `daemon` | A store that a Nix daemon manages, on this machine or behind `ssh`; a daemon; the settings of `nix.conf` |
-| `nyx` | The program, with `build`, `eval`, `flake update`, `path-info`, `copy`, `config show` and `daemon` |
+| `shell` | The environment of a derivation, for the shell of a developer |
+| `nyx` | The program |
 
 The daemon protocol is from [Harmonia](https://github.com/nix-community/harmonia).
 
@@ -37,7 +38,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 ## The daemon
 
-On NixOS, the module `nixosModules.default` of the flake serves the store of the machine with nyx in place of the daemon of Nix. The programs of Nix stay, and use it as before. `nyx daemon` starts `nyx daemon --stdio` for each connection to the socket, so a client that ends takes its builders with it. What is built during an update, or during a switch from or to the daemon of Nix, goes on. `nix.daemon.enable = true` brings the daemon of Nix back.
+On NixOS, the module `nixosModules.default` of the flake serves the store of the machine with nyx in place of the daemon of Nix. The programs of Nix use it as before. `nyx daemon` starts `nyx daemon --stdio` for each connection to the socket, so a client that ends takes its builders with it. What is built during an update, or during a switch from or to the daemon of Nix, goes on. `nix.daemon.enable = true` brings the daemon of Nix back.
 
 The daemon uses the store, the database and the locks of Nix, so a machine can go back to the daemon of Nix at any time. It has the settings of `nix.conf` that `nyx config show` prints, and refuses others. `nixos-rebuild` and Locket check them before they switch.
 
@@ -51,15 +52,40 @@ As root, builders run as the users 30001 to 30032, which NixOS has for them. Bef
 
 It does not optimise, verify or repair a store, and does not build on other machines by itself. Channels need the builder `builtin:unpack-channel`, which it does not have.
 
+## The program
+
+The package `nix` of the flake has the program by the names of Nix, so that it can be `nix.package` in NixOS:
+
+```nix
+{
+  imports = [ nyx.nixosModules.default ];
+  nix.package = nyx.packages.x86_64-linux.nix;
+  # These are built with the C++ Nix, or for it.
+  documentation.nixos.enable = false;
+  system.tools.nixos-rebuild.enable = false;
+  system.tools.nixos-option.enable = false;
+}
+```
+
+| Name | Commands |
+| --- | --- |
+| `nix`, `nyx` | `build`, `eval`, `run`, `develop`, `print-dev-env`, `shell`, `fmt`, `path-info`, `copy`, `log`; `flake` with `update`, `lock`, `check`, `show`, `metadata`, `archive` and `prefetch`; `store` with `info`, `delete`, `gc` and `diff-closures`; `derivation show`, `hash convert`, `config show`, `daemon` |
+| `nix-store` | `--query`, `--realise`, `--delete`, `--gc`, `--export`, `--import`, `--load-db`, `--check-validity` |
+| `nix-env` | `--profile` with `--set` or `--list-generations` |
+| `nix-collect-garbage` | `--delete-older-than` |
+| `nix-daemon` | `--stdio` |
+
+A flake reference such as `nixpkgs` stands for what `/etc/nix/registry.json` says, which NixOS writes from `nix.registry`. There is no registry on the network.
+
 ## What does not work yet
 
 - The client needs the daemon of nyx, or that of Nix 2.20 or later, whose protocol is 1.37 or later. Lix has an older protocol.
 - The sandbox for macOS compiles, but has never run. The program `nyx` does not compile there yet, only the libraries.
 - The daemon ignores settings of a client that it does not have. `--timeout` and `--max-silent-time` are among them: a build runs until it ends or its client does.
 - Content-addressed and impure derivations are an error.
-- Flakes have no registry, submodules, LFS or Mercurial, and no access tokens for GitHub.
-- Only the daemon reads the settings in `nix.conf`. The program has a few options of its own.
-- There is no `nix develop`, `nix run`, `nix profile` or `nix repl`. The daemon serves those of Nix.
+- Flakes have no submodules, LFS or Mercurial.
+- There is no `nix profile`, `nix repl`, `nix search`, `nix-build`, `nix-shell` or `nix-instantiate`, and there are no channels.
+- `path-info --json` has no `registrationTime`, and `flake metadata` no fingerprint.
 
 The documentation of `eval` and `flake` lists the smaller differences.
 
@@ -71,7 +97,8 @@ These find no differences from Nix 2.35 on `aarch64-linux`:
 - the derivation paths of a NixOS system, some packages and 300 random attributes of nixpkgs;
 - the archives, database, derivations and exports of an installed system, and copies to and from binary caches;
 - the builds of 66 small derivations (which of them fail, and the logs and outputs of the others), and of 28 packages that are bit for bit those of the public cache;
-- the output of the program, and a build on another machine through `ssh`;
+- the output of about 70 calls of the program, and a build on another machine through `ssh`;
+- the variables, functions and options of 11 development shells;
 - the rows of the database and the output of the programs of Nix after the same operations through both daemons.
 
 The functional tests of Nix that can use the store of the system succeed with the daemon of nyx, except for the one of channels.

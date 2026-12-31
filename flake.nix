@@ -32,6 +32,9 @@
         default = pkgs.callPackage ./nix/package.nix {
           craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
         };
+        nix = pkgs.callPackage ./nix/nix.nix {
+          nyx = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
       });
       nixosModules.default = import ./nix/nixos.nix self;
       checks = each (
@@ -39,6 +42,7 @@
         lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           daemon = import ./nix/tests/daemon.nix { inherit self pkgs; };
           functional = import ./nix/tests/functional.nix { inherit self pkgs; };
+          system = import ./nix/tests/system.nix { inherit self pkgs; };
         }
       );
       devShells = each (pkgs: {
