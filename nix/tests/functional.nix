@@ -1,5 +1,6 @@
 # The functional tests of Nix, whose client uses the store that nyx serves. They run as root, as a trusted user and as
-# another user. Tests that need another store than `/nix/store` skip themselves.
+# another user, each in a machine of its own, as in Nix: they leave things such as the channels of root. Tests that need
+# another store than `/nix/store` skip themselves.
 { self, pkgs }:
 let
   inherit (pkgs) lib;
@@ -23,7 +24,8 @@ pkgs.testers.runNixOSTest {
   name = "nyx-functional";
   # An emulated machine takes half an hour for each user.
   globalTimeout = 4 * 60 * 60;
-  nodes.machine =
+  nodes = lib.genAttrs [ "root" "alice" "bob" ] (
+    _:
     { lib, pkgs, ... }:
     {
       imports = [ self.nixosModules.default ];
@@ -70,16 +72,17 @@ pkgs.testers.runNixOSTest {
           '';
         })
       ];
-    };
+    }
+  );
   testScript = ''
     excluded = ${builtins.toJSON (lib.attrNames excluded)}
     names = {it.split("/")[-1] for it in excluded}
     untrusted = ${builtins.toJSON (lib.attrNames excludedUntrusted)}
-    machine.wait_for_unit("multi-user.target")
-    for user in ["root", "alice", "bob"]:
+    wrong = {}
+    for user, machine in [("root", root), ("alice", alice), ("bob", bob)]:
         with subtest(f"as {user}"):
-            # The tests of another user leave it.
-            machine.succeed("rm -rf /tmp/nix-test", "systemctl stop nix-daemon.service")
+            machine.wait_for_unit("multi-user.target")
+            machine.fail("systemctl is-active nix-daemon.service")
             trusted = "TEST_TRUSTED_USER=1 " if user != "bob" else ""
             lines = machine.succeed(f"su - {user} -c '{trusted}run-suites'", timeout=5000).splitlines()
             results = [line.rsplit(" ", 1) for line in lines]
@@ -90,6 +93,9 @@ pkgs.testers.runNixOSTest {
             machine.succeed("systemctl is-active nix-daemon.service")
             allowed = names | (set(untrusted) if user == "bob" else set())
             others = [it for it in failures if it.split(" / ")[-1].split(":")[-1] not in allowed]
-            assert count("OK") > 50 and not others, others
+            if others or count("OK") <= 50:
+                wrong[user] = others
+            machine.shutdown()
+    assert not wrong, wrong
   '';
 }
