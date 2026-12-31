@@ -4,19 +4,38 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# The server, for programs that manage a store.
+server = ["dep:build", "dep:bytes", "dep:harmonia-daemon", "dep:harmonia-store-build-result", "dep:harmonia-store-content-address", "dep:harmonia-utils-signature", "dep:nix", "dep:rustix", "dep:tokio-util", "tokio/sync"]
+
 [dependencies]
 anstream = "1"
+build = { path = "../build", optional = true }
+bytes = { version = "1", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+harmonia-daemon = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa", optional = true }
 harmonia-protocol = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" }
+harmonia-store-build-result = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa", optional = true }
+harmonia-store-content-address = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa", optional = true }
 harmonia-store-derivation = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" }
 harmonia-store-remote = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" }
+harmonia-utils-signature = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa", optional = true }
+nix = { version = "0.31", features = ["user"], optional = true }
+rustix = { version = "1", features = ["net"], optional = true }
 store = { path = "../store" }
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "net", "rt"] }
+tokio-util = { version = "0.7", features = ["io"], optional = true }
 
 [dev-dependencies]
+cap = { version = "0.1", features = ["stats"] }
+proptest = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[[test]]
+name = "protocol"
+required-features = ["server"]
 
 [lints]
 workspace = true

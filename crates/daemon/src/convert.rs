@@ -9,6 +9,8 @@ use std::sync::Arc;
 use harmonia_protocol::NarHash;
 use harmonia_protocol::store_path as theirs;
 use harmonia_protocol::valid_path_info::{UnkeyedValidPathInfo, ValidPathInfo};
+#[cfg(feature = "server")]
+use harmonia_store_derivation::derived_path::OutputName;
 use harmonia_store_derivation::derived_path::{DerivedPath, OutputSpec, SingleDerivedPath};
 use store::{Algorithm, DerivingPath, Error, Hash, PathInfo, Result, StorePath};
 
@@ -25,6 +27,11 @@ pub(crate) fn path(path: &StorePath) -> Result<theirs::StorePath> {
 
 pub(crate) fn path_from(path: &theirs::StorePath) -> Result<StorePath> {
     StorePath::from_base_name(&path.to_base_path())
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn output_name(name: &str) -> Result<OutputName> {
+    text(name)
 }
 
 pub(crate) fn info(info: &PathInfo) -> Result<ValidPathInfo> {

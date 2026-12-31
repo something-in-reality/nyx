@@ -6,11 +6,14 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
 use clap::{ArgAction, Args, Parser, Subcommand};
+use daemon::Settings;
 use serde_json::{Value as Json, json};
 use store::{DerivingPath, PathInfo, STORE_DIR, Signatures, Store, StorePath, copy};
 
 use crate::evaluation::{EvaluationOptions, Value, evaluate};
 use crate::installable::{Installable, OutputNames};
+use crate::listen::listen;
+use crate::serve::serve;
 use crate::stores::{Opened, StoreOptions};
 
 /// Evaluates and builds flakes, and copies and describes store paths
@@ -37,6 +40,11 @@ enum Command {
     PathInfo(PathInfoCommand),
     /// Copy paths with their closures between stores
     Copy(CopyCommand),
+    /// Show the settings
+    #[command(subcommand)]
+    Config(ConfigCommand),
+    /// Serve a local store to the client at the standard input
+    Daemon(DaemonCommand),
 }
 
 #[derive(Debug, Args)]
@@ -139,6 +147,22 @@ struct CopyCommand {
     no_check_sigs: bool,
 }
 
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    /// Print the settings that the files and variables of Nix give, or fail if they are wrong
+    Show {
+        /// Print the value of this setting only
+        name: Option<String>,
+    },
+}
+
+#[derive(Debug, Args)]
+struct DaemonCommand {
+    /// Serve only the client at the standard input and output, which are a socket or pipes
+    #[arg(long)]
+    stdio: bool,
+}
+
 /// What a command is about.
 #[derive(Debug, Args)]
 struct Installables {
@@ -170,6 +194,9 @@ impl Arguments {
             }
             Command::PathInfo(command) => command.run(&self.stores),
             Command::Copy(command) => command.run(&self.stores),
+            Command::Config(ConfigCommand::Show { name }) => show_settings(name.as_deref()),
+            Command::Daemon(DaemonCommand { stdio: true }) => serve(&self.stores),
+            Command::Daemon(DaemonCommand { stdio: false }) => listen(self.stores.root()?),
         }
     }
 }
@@ -462,6 +489,16 @@ impl CopyCommand {
         copy(&*from.store, &*to.store, &paths, signatures, &stores.log())?;
         Ok(())
     }
+}
+
+fn show_settings(name: Option<&str>) -> Result<()> {
+    let settings = Settings::load()?;
+    let values = settings.values();
+    if let Some(name) = name {
+        let value = values.get(name).with_context(|| format!("could not find setting '{name}'"))?;
+        return print(value);
+    }
+    values.iter().try_for_each(|(name, value)| print(&format!("{name} = {value}")))
 }
 
 /// The sum of the sizes of a path and all that it refers to.

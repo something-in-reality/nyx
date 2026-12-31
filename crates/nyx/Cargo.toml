@@ -10,15 +10,19 @@ anstream = "1"
 anyhow = "1"
 build = { path = "../build" }
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
-daemon = { path = "../daemon" }
+daemon = { path = "../daemon", features = ["server"] }
 eval = { path = "../eval" }
 flake = { path = "../flake" }
+listenfd = "1"
 percent-encoding = "2"
+rustix = { version = "1", features = ["event"] }
 serde_json = "1"
 shlex = "2"
 store = { path = "../store" }
 
 [dev-dependencies]
+rand = "0.10"
+rusqlite = "0.44"
 tempfile = "3"
 
 [lints]

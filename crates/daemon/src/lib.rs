@@ -4,8 +4,19 @@
 //! protocol itself is from [Harmonia](https://github.com/nix-community/harmonia), whose client is
 //! asynchronous. [`Daemon`] is synchronous, and its methods may be called from an asynchronous
 //! runtime, of which they block one thread.
+//!
+//! With the feature `server`, `Server` is the other side of the protocol: it serves a
+//! [`LocalStore`](store::LocalStore) to one client. [`Settings`] are those of `nix.conf`, for programs
+//! and for the daemon.
 
 mod convert;
+#[cfg(feature = "server")]
+mod server;
+mod settings;
+
+#[cfg(feature = "server")]
+pub use server::Server;
+pub use settings::{Settings, SettingsError};
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;

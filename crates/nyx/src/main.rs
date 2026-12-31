@@ -5,6 +5,8 @@
 mod commands;
 mod evaluation;
 mod installable;
+mod listen;
+mod serve;
 mod stores;
 
 use std::process::ExitCode;

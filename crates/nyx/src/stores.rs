@@ -72,6 +72,15 @@ impl StoreOptions {
         Ok((store, evaluation))
     }
 
+    /// The directory of the local store that the options name, which is that of the system by default.
+    pub(crate) fn root(&self) -> Result<&Path> {
+        match normalize(&self.store) {
+            "daemon" | "local" => Ok(Path::new("/")),
+            url if url.contains("://") => bail!("'{url}' is not a local store"),
+            directory => Ok(Path::new(directory)),
+        }
+    }
+
     /// What prints the events of a store.
     pub(crate) fn log(&self) -> Log {
         log(self.print_build_logs)
