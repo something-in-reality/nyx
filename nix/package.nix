@@ -17,6 +17,9 @@ let
       ];
     };
     strictDeps = true;
+    # With its hash, the evaluation does not fetch it, and the store can have it already.
+    outputHashes."git+https://github.com/nix-community/harmonia?rev=e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa#e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" =
+      "sha256-VDbvPVVifzPe3ol1knzSQllu6msWIKcNyhM2DHAz+xk=";
     cargoExtraArgs = "--locked --package nyx --package build --bins";
     # The tests need user namespaces, or run in `cargo test`.
     doCheck = false;
