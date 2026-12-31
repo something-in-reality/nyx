@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs::{self, DirEntry, File};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,6 +12,7 @@ use std::time::Duration;
 use std::{process, thread};
 
 use bstr::ByteSlice as _;
+use rustix::process::geteuid;
 
 use crate::error::IoContext as _;
 use crate::lock::{self, LockFile};
@@ -156,8 +157,9 @@ impl Drop for Requests {
 
 /// The store paths that something outside the store uses, each with what uses it.
 ///
-/// They include paths that are not valid. A link or a directory that cannot be read, which a user may have made so,
-/// leads to nothing, and `failures` gets the reason.
+/// They include paths that are not valid. A place of a user that cannot be read, which the user may have made so, leads to
+/// nothing, and `failures` gets the reason. If that is so for a place of the system, the roots are not known, and this
+/// fails.
 pub(crate) fn find(
     state: &Path,
     failures: &mut Vec<String>,
@@ -165,46 +167,105 @@ pub(crate) fn find(
     let mut roots = BTreeSet::new();
     // A process makes a link before it ends, so one that has ended by now has made it.
     find_temporary(&state.join("temproots"), &mut roots)?;
-    for directory in ["gcroots", "profiles"] {
-        find_links(&state.join(directory), &mut roots, failures);
+    let state = State { directory: state, owner: geteuid().as_raw() };
+    for name in ["gcroots", "profiles"] {
+        find_links(&state, name, &mut roots, failures)?;
     }
     find_in_processes(&mut roots)?;
     Ok(roots)
 }
 
-/// Finds the links in `directory` to store paths, directly or through one other link.
-fn find_links(
-    directory: &Path,
-    roots: &mut BTreeSet<(StorePath, PathBuf)>,
-    failures: &mut Vec<String>,
-) {
-    let mut directories = vec![directory.to_owned()];
-    while let Some(directory) = directories.pop() {
-        let mut find = || {
-            let entries = match fs::read_dir(&directory) {
-                Err(error) if is_missing(&error) => return Ok(()),
-                entries => entries.at(&directory)?,
-            };
-            for entry in entries {
-                let entry = entry.at(&directory)?;
-                let path = entry.path();
-                match find_link(&entry) {
-                    Ok(Found::Root(root, source)) => _ = roots.insert((root, source)),
-                    Ok(Found::Directory) => directories.push(path),
-                    Ok(Found::Nothing) => {}
-                    Err(error) => failures.push(unreadable(&error)),
+/// The state directory, and the user of the store.
+#[derive(Clone, Copy)]
+struct State<'a> {
+    directory: &'a Path,
+    owner: u32,
+}
+
+impl State<'_> {
+    /// Whether `path`, which cannot be read, may be so because of another user than that of the store: it is outside of
+    /// the state directory, in a directory of that user, or in a file system that the user has mounted.
+    fn is_of_user(self, path: &Path) -> bool {
+        let Ok(inner) = path.strip_prefix(self.directory) else { return true };
+        let mut place = self.directory.to_owned();
+        for name in inner {
+            place.push(name);
+            match place.symlink_metadata() {
+                Ok(metadata) if metadata.uid() == self.owner => {}
+                Ok(_) => return true,
+                // Root cannot read a file system of a user either.
+                Err(_) => {
+                    let mounts = fs::read("/proc/self/mountinfo").unwrap_or_default();
+                    return is_mount_of_user(&mounts, &place);
                 }
             }
-            Ok(())
-        };
-        if let Err(error) = find() {
-            failures.push(unreadable(&error));
         }
+        false
     }
 }
 
-fn unreadable(error: &Error) -> String {
-    format!("this keeps nothing, as it cannot be read: {error}")
+/// Whether `mounts`, in the format of `/proc/self/mountinfo`, has a file system at `path` whose program a user runs.
+fn is_mount_of_user(mounts: &[u8], path: &Path) -> bool {
+    // White space and backslashes are octal numbers there.
+    let path = path.as_os_str().as_bytes();
+    let path = path
+        .replace("\\", "\\134")
+        .replace(" ", "\\040")
+        .replace("\t", "\\011")
+        .replace("\n", "\\012");
+    mounts.lines().any(|line| {
+        let Some((place, source)) = line.split_once_str(" - ") else { return false };
+        let options = source.rsplit_once_str(" ").map_or(&b""[..], |(_, options)| options);
+        let is_user = |option: &[u8]| option.starts_with(b"user_id=") && option != b"user_id=0";
+        source.starts_with(b"fuse")
+            && options.split_str(",").any(is_user)
+            && place.split_str(" ").nth(4) == Some(&*path)
+    })
+}
+
+/// Finds the links below the directory `name` of the state to store paths, directly or through one other link.
+fn find_links(
+    state: &State<'_>,
+    name: &str,
+    roots: &mut BTreeSet<(StorePath, PathBuf)>,
+    failures: &mut Vec<String>,
+) -> Result<()> {
+    let mut report = |error, path: &Path| {
+        if state.is_of_user(path) {
+            failures.push(format!("this keeps nothing, as it cannot be read: {error}"));
+            Ok(())
+        } else {
+            Err(error)
+        }
+    };
+    let mut directories = vec![state.directory.join(name)];
+    while let Some(directory) = directories.pop() {
+        let entries = match fs::read_dir(&directory) {
+            Err(error) if is_missing(&error) => continue,
+            Err(source) => {
+                report(Error::Io { path: directory.clone(), source }, &directory)?;
+                continue;
+            }
+            Ok(entries) => entries,
+        };
+        for entry in entries {
+            let entry = match entry.at(&directory) {
+                Ok(entry) => entry,
+                Err(error) => {
+                    report(error, &directory)?;
+                    // The next call may fail in the same way without an end.
+                    break;
+                }
+            };
+            match find_link(&entry) {
+                Ok(Found::Root(root, source)) => _ = roots.insert((root, source)),
+                Ok(Found::Directory) => directories.push(entry.path()),
+                Ok(Found::Nothing) => {}
+                Err((error, path)) => report(error, &path)?,
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What an entry of a directory with roots is.
@@ -214,9 +275,10 @@ enum Found {
     Nothing,
 }
 
-fn find_link(entry: &DirEntry) -> Result<Found> {
+/// An error has the path that cannot be read.
+fn find_link(entry: &DirEntry) -> Result<Found, (Error, PathBuf)> {
     let path = entry.path();
-    let kind = entry.file_type().at(&path)?;
+    let kind = entry.file_type().at(&path).map_err(|error| (error, path.clone()))?;
     if kind.is_dir() {
         return Ok(Found::Directory);
     }
@@ -224,11 +286,12 @@ fn find_link(entry: &DirEntry) -> Result<Found> {
         let root = in_store(&Path::new(STORE_DIR).join(entry.file_name()));
         return Ok(root.map_or(Found::Nothing, |root| Found::Root(root, path)));
     }
-    let Some(target) = read_link(&path)? else { return Ok(Found::Nothing) };
+    let read = |path: &Path| read_link(path).map_err(|error| (error, path.to_owned()));
+    let Some(target) = read(&path)? else { return Ok(Found::Nothing) };
     if let Some(root) = in_store(&target) {
         return Ok(Found::Root(root, path));
     }
-    let root = read_link(&target)?.and_then(|target| in_store(&target));
+    let root = read(&target)?.and_then(|target| in_store(&target));
     Ok(root.map_or(Found::Nothing, |root| Found::Root(root, target)))
 }
 
@@ -284,20 +347,38 @@ fn find_in_processes(roots: &mut BTreeSet<(StorePath, PathBuf)>) -> Result<()> {
         if !process.file_name().is_some_and(|name| name.as_bytes()[0].is_ascii_digit()) {
             continue;
         }
-        // A process that ends meanwhile uses nothing.
         for name in ["maps", "environ"] {
             let path = process.join(name);
-            find_in_text(&fs::read(&path).unwrap_or_default(), &path, roots);
+            let text = of_process(fs::read(&path), &path)?;
+            find_in_text(&text.unwrap_or_default(), &path, roots);
         }
-        let open_files = fs::read_dir(process.join("fd")).into_iter().flatten().flatten();
-        let links = open_files.map(|entry| entry.path());
-        for path in links.chain(["exe", "cwd", "root"].map(|name| process.join(name))) {
-            if let Ok(target) = fs::read_link(&path) {
+        let mut links = Vec::from(["exe", "cwd", "root"].map(|name| process.join(name)));
+        let files = process.join("fd");
+        for file in of_process(fs::read_dir(&files), &files)?.into_iter().flatten() {
+            links.extend(of_process(file, &files)?.map(|file| file.path()));
+        }
+        for path in links {
+            if let Some(target) = of_process(fs::read_link(&path), &path)? {
                 find_in_text(target.as_os_str().as_bytes(), &path, roots);
             }
         }
     }
     Ok(())
+}
+
+/// What was read about a process, or `None` if it has ended, or is one of another user that this one cannot read. Another
+/// error, such as too many open files, says nothing about what the process uses.
+#[cfg(target_os = "linux")]
+fn of_process<T>(result: io::Result<T>, path: &Path) -> Result<Option<T>> {
+    use rustix::io::Errno;
+
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => match Errno::from_io_error(&error) {
+            Some(Errno::NOENT | Errno::SRCH | Errno::ACCESS | Errno::PERM) => Ok(None),
+            _ => Err(error).at(path),
+        },
+    }
 }
 
 /// Finds the paths that running processes execute or have open.
@@ -369,6 +450,7 @@ pub(crate) fn remove_stale(state: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::{GarbageOptions, LocalStore, Store as _};
+    use rustix::io::Errno;
 
     /// A process makes a link to what it uses and ends, while the roots are searched.
     #[test]
@@ -496,9 +578,22 @@ mod tests {
         assert_eq!(kept, 1);
     }
 
+    /// Creates the directories of a state.
+    fn state() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["temproots", "profiles", "gcroots/auto"] {
+            fs::create_dir_all(directory.path().join(name)).unwrap();
+        }
+        directory
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
     /// Users make roots, and a collection does not depend on what they lead to.
     #[test]
-    fn roots_that_cannot_be_read_do_not_end_a_collection() {
+    fn a_place_of_a_user_that_cannot_be_read_is_reported() {
         let directory = tempfile::tempdir().unwrap();
         let store = LocalStore::open(directory.path()).unwrap();
         let kept = store.add_text("kept", b"", BTreeSet::new()).unwrap();
@@ -508,23 +603,102 @@ mod tests {
         symlink(place("b"), place("a")).unwrap();
         symlink(place("a"), place("b")).unwrap();
         fs::create_dir(place("closed")).unwrap();
-        fs::set_permissions(place("closed"), fs::Permissions::from_mode(0o000)).unwrap();
-        for link in ["a/x", "closed/x", "b"] {
+        set_mode(&place("closed"), 0o000);
+        for link in ["a/x", "closed/x", "b", &"x".repeat(300)] {
             store.add_indirect_root(&place(link)).unwrap();
         }
-        let long = "x".repeat(300);
-        store.add_indirect_root(&place(&long)).unwrap();
-        let closed = store.state_dir().join("profiles/closed");
-        fs::create_dir(&closed).unwrap();
-        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
         drop(store);
         let store = LocalStore::open(directory.path()).unwrap();
         let garbage = store.collect_garbage(GarbageOptions::default()).unwrap();
         assert_eq!(garbage.paths, [unused]);
         assert!(store.is_valid(&kept).unwrap());
         assert!(garbage.failures.iter().any(|it| it.contains("closed/x")), "{garbage:?}");
-        for path in [place("closed"), closed] {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        set_mode(&place("closed"), 0o700);
+    }
+
+    /// An error of the disk, or a lack of memory, does not make the roots of the system garbage.
+    #[test]
+    fn a_place_of_the_system_that_cannot_be_read_ends_the_collection() {
+        for (name, mode) in [
+            ("gcroots", 0o000),
+            ("profiles", 0o000),
+            ("gcroots/auto", 0o000),
+            ("profiles/system-profiles", 0o000),
+            // The names can be read, but not what the links lead to.
+            ("profiles/system-profiles", 0o600),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = LocalStore::open(directory.path()).unwrap();
+            let path = store.add_text("system", b"", BTreeSet::new()).unwrap();
+            let profiles = store.state_dir().join("profiles/system-profiles");
+            fs::create_dir(&profiles).unwrap();
+            symlink(path.to_string(), profiles.join("a-1-link")).unwrap();
+            let closed = store.state_dir().join(name);
+            drop(store);
+            let store = LocalStore::open(directory.path()).unwrap();
+            set_mode(&closed, mode);
+            let collected = store.collect_garbage(GarbageOptions::default());
+            let deleted = store.delete(&[path.clone()].into());
+            set_mode(&closed, 0o700);
+            assert!(collected.is_err() && deleted.is_err(), "{name}: {collected:?}, {deleted:?}");
+            assert!(store.is_valid(&path).unwrap() && store.real_path(&path).exists());
+        }
+    }
+
+    /// A link that leads to another one of the system is one of the system.
+    #[test]
+    fn a_link_to_a_profile_that_cannot_be_read_ends_the_search() {
+        let directory = state();
+        let state = directory.path();
+        let closed = state.join("profiles/closed");
+        fs::create_dir(&closed).unwrap();
+        symlink(closed.join("system"), state.join("gcroots/auto/a")).unwrap();
+        set_mode(&closed, 0o600);
+        let found = find(state, &mut Vec::new());
+        set_mode(&closed, 0o700);
+        assert!(found.is_err(), "{found:?}");
+    }
+
+    /// What is below a directory of another user than the one of the store may fail.
+    #[test]
+    fn a_directory_of_a_user_that_cannot_be_read_is_reported() {
+        let directory = state();
+        let state = directory.path();
+        let closed = state.join("profiles/per-user");
+        fs::create_dir(&closed).unwrap();
+        set_mode(&closed, 0o000);
+        let own = state.metadata().unwrap().uid();
+        let find = |owner| {
+            let (mut roots, mut failures) = (BTreeSet::new(), Vec::new());
+            let state = State { directory: state, owner };
+            find_links(&state, "profiles", &mut roots, &mut failures).map(|()| failures)
+        };
+        let (own, other) = (find(own), find(own + 1));
+        set_mode(&closed, 0o700);
+        assert!(own.is_err());
+        assert_eq!(other.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn file_systems_of_users_are_known() {
+        let mounts = "36 25 0:32 / /nix rw,relatime shared:1 - ext4 /dev/vda2 rw\n\
+                      90 36 0:51 / /nix/var/nix/a\\040b rw,nosuid shared:2 - fuse.sshfs x rw,user_id=1000,group_id=100\n\
+                      91 36 0:52 / /nix/var/nix/root rw - fuse.x y rw,user_id=0,group_id=0\n";
+        let is_of_user = |path: &str| is_mount_of_user(mounts.as_bytes(), path.as_ref());
+        assert!(is_of_user("/nix/var/nix/a b"));
+        assert!(!is_of_user("/nix/var/nix/root"));
+        assert!(!is_of_user("/nix"));
+        assert!(!is_of_user("/nix/var"));
+    }
+
+    #[test]
+    fn a_process_that_has_ended_is_no_error() {
+        let result = |error: Errno| of_process::<()>(Err(error.into()), Path::new("/proc/1/maps"));
+        for error in [Errno::NOENT, Errno::SRCH, Errno::ACCESS, Errno::PERM] {
+            assert!(matches!(result(error), Ok(None)), "{error}");
+        }
+        for error in [Errno::MFILE, Errno::NFILE, Errno::NOMEM, Errno::IO] {
+            assert!(result(error).is_err(), "{error}");
         }
     }
 }

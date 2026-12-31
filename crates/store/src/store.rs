@@ -89,18 +89,23 @@ pub trait Store: fmt::Debug + Send + Sync {
     ///
     /// # Errors
     ///
-    /// If `path` is not a derivation, cannot be read, or has other contents than its path says, which is
-    /// [`Error::Damaged`].
+    /// If `path` is not a derivation, cannot be read, is one that this crate does not support, or has other contents than
+    /// its path says, which is [`Error::Damaged`].
     fn derivation(&self, path: &StorePath) -> Result<Derivation> {
         let name = path.derivation_name().ok_or_else(|| Error::Path(path.to_string()))?;
         let mut archive = Vec::new();
         self.archive(path, &mut archive)?;
-        let derivation = nar::contents(&archive).and_then(|text| Derivation::parse(name, text));
-        match derivation {
-            // The path follows from the contents.
-            Ok(derivation) if derivation.path()? == *path => Ok(derivation),
-            _ => Err(Error::Damaged(path.clone())),
-        }
+        // An archive of something else than a regular file has no contents that the path could follow from.
+        let Ok(contents) = nar::contents(&archive) else {
+            return Err(Error::Damaged(path.clone()));
+        };
+        let derivation = match Derivation::parse(name, contents) {
+            Ok(derivation) if derivation.path()? == *path => return Ok(derivation),
+            derivation => derivation,
+        };
+        let info = self.info(path)?.ok_or_else(|| Error::NotValid(path.clone()))?;
+        let expected = PathInfo::of_text(path.name(), contents, info.references)?;
+        if expected.path == *path { derivation } else { Err(Error::Damaged(path.clone())) }
     }
 
     /// Adds a regular file that is not executable, and returns its path.
@@ -333,3 +338,57 @@ impl fmt::Display for Event<'_> {
 
 /// Receives the events, from several threads.
 pub type Log = Box<dyn Fn(Event<'_>) + Send + Sync>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store with one object, a regular file.
+    #[derive(Debug)]
+    struct One {
+        info: PathInfo,
+        contents: Vec<u8>,
+    }
+
+    impl Store for One {
+        fn directory(&self) -> Option<&Path> {
+            None
+        }
+
+        fn valid(&self, paths: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+            Ok(paths.iter().filter(|path| **path == self.info.path).cloned().collect())
+        }
+
+        fn info(&self, path: &StorePath) -> Result<Option<PathInfo>> {
+            Ok((*path == self.info.path).then(|| self.info.clone()))
+        }
+
+        fn archive(&self, _: &StorePath, writer: &mut (dyn Write + Send)) -> Result<()> {
+            writer.write_all(&nar::of_file(&self.contents)).map_err(Error::Stream)
+        }
+
+        fn add_all(&self, _: &[PathInfo], _: Signatures, _: &mut WriteArchive<'_>) -> Result<()> {
+            unreachable!()
+        }
+
+        fn add_root(&self, _: &Path, _: &StorePath) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    /// Nix can have added it, and its file is as it should be.
+    #[test]
+    fn a_derivation_that_is_not_supported_is_not_damaged() {
+        let input: StorePath = "/nix/store/00000000000000000000000000000000-input".parse().unwrap();
+        let contents = format!(
+            r#"Derive([("out","","r:sha256","")],[],["{input}"],"x86_64-linux","/bin/sh",[],[("out","")])"#
+        );
+        let info = PathInfo::of_text("floating.drv", contents.as_bytes(), [input].into()).unwrap();
+        let path = info.path.clone();
+        let mut store = One { info, contents: contents.into() };
+        let error = store.derivation(&path).unwrap_err();
+        assert!(matches!(error, Error::Derivation { .. }), "{error}");
+        store.contents.clear();
+        assert!(matches!(store.derivation(&path), Err(Error::Damaged(_))));
+    }
+}

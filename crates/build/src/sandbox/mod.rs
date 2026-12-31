@@ -205,12 +205,17 @@ pub(crate) fn end_processes(helper: &Path, user: u32) -> Result<()> {
     let mut command = Command::new(helper);
     command.arg(END).env_clear().stdin(Stdio::null()).stdout(Stdio::null());
     let status = command.uid(user).gid(user).status().at(helper)?;
-    // On some systems, it ends itself, too.
-    if status.success() || status.signal() == Some(Signal::KILL.as_raw()) {
+    if has_ended_processes(status) {
         Ok(())
     } else {
         Err(Error::Sandbox(format!("cannot end the processes of the user {user}")))
     }
+}
+
+/// Whether the helper has done its work.
+fn has_ended_processes(status: ExitStatus) -> bool {
+    // On macOS, it ends itself, too.
+    status.success() || cfg!(target_os = "macos") && status.signal() == Some(Signal::KILL.as_raw())
 }
 
 /// Opens a terminal that passes on its output as it is, and returns its two sides.
@@ -369,4 +374,19 @@ fn close_files() -> Result<()> {
         let _ = nix::unistd::close(file);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The processes of the user may still run if somebody has killed the helper.
+    #[test]
+    fn a_helper_that_is_killed_has_failed() {
+        let status = |script| Command::new("sh").args(["-c", script]).status().unwrap();
+        assert!(has_ended_processes(status("exit 0")));
+        assert!(!has_ended_processes(status("exit 1")));
+        assert!(!has_ended_processes(status("kill -15 $$")));
+        assert_eq!(has_ended_processes(status("kill -9 $$")), cfg!(target_os = "macos"));
+    }
 }

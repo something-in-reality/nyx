@@ -1,6 +1,6 @@
 //! Accepting the clients of the daemon.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, Permissions};
 use std::io::ErrorKind;
@@ -17,7 +17,7 @@ use std::{env, io, thread};
 use anstream::eprintln;
 use anyhow::{Context as _, Result, bail};
 use listenfd::ListenFd;
-use rustix::process::{WaitOptions, wait};
+use rustix::process::{WaitId, WaitIdOptions, WaitOptions, wait, waitid};
 
 /// Starts this program for each client, with the connection as its input and output, and returns only if it cannot
 /// listen. A user other than root has at most `max_connections` at a time.
@@ -45,8 +45,7 @@ pub(crate) fn listen(root: &Path, max_connections: usize) -> Result<()> {
         if user != 0 && clients.count(user) >= max_connections {
             continue;
         }
-        let process = persist(|| start(&program, &arguments, &client));
-        clients.add(process, user);
+        persist(|| clients.add(user, || start(&program, &arguments, &client)));
         if user != 0 && clients.count(user) == max_connections {
             eprintln!(
                 "warning: the user {user} has {max_connections} connections, and gets no more"
@@ -56,48 +55,38 @@ pub(crate) fn listen(root: &Path, max_connections: usize) -> Result<()> {
     }
 }
 
-/// The processes that serve clients.
+/// The user of each client by the process that serves it.
 #[derive(Debug, Default)]
-struct Clients(Mutex<State>);
-
-#[derive(Debug, Default)]
-struct State {
-    /// The user of each client by the process that serves it.
-    users: HashMap<u32, u32>,
-    /// Processes that have ended before they were added.
-    ended: HashSet<u32>,
-}
+struct Clients(Mutex<HashMap<u32, u32>>);
 
 impl Clients {
-    fn state(&self) -> MutexGuard<'_, State> {
+    fn users(&self) -> MutexGuard<'_, HashMap<u32, u32>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn count(&self, user: u32) -> usize {
-        self.state().users.values().filter(|other| **other == user).count()
+        self.users().values().filter(|other| **other == user).count()
     }
 
-    fn add(&self, process: u32, user: u32) {
-        let mut state = self.state();
-        if !state.ended.remove(&process) {
-            state.users.insert(process, user);
-        }
+    /// Adds the process that `start` starts.
+    fn add(&self, user: u32, start: impl FnOnce() -> io::Result<u32>) -> io::Result<()> {
+        let mut users = self.users();
+        users.insert(start()?, user);
+        Ok(())
     }
 
     /// Waits for the processes that end.
     fn reap(&self) {
         loop {
-            match wait(WaitOptions::empty()) {
-                Ok(Some((process, _))) => {
-                    let process = process.as_raw_nonzero().get().unsigned_abs();
-                    let mut state = self.state();
-                    if state.users.remove(&process).is_none() {
-                        state.ended.insert(process);
-                    }
-                }
-                Ok(None) => {}
+            // This leaves the process, so that no other one gets its number before it is removed here.
+            if waitid(WaitId::All, WaitIdOptions::EXITED | WaitIdOptions::NOWAIT).is_err() {
                 // There is no process to wait for, until the next one starts.
-                Err(_) => thread::park(),
+                thread::park();
+                continue;
+            }
+            let mut users = self.users();
+            while let Ok(Some((process, _))) = wait(WaitOptions::NOHANG) {
+                users.remove(&process.as_raw_nonzero().get().unsigned_abs());
             }
         }
     }

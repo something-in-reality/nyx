@@ -157,9 +157,11 @@ pub fn remove(path: &Path) -> Result<u64> {
             let Some(directory) = open_or_remove(&inner, &mut freed)? else { continue };
             for (name, _) in directory.entries {
                 let object = Object { directory: directory.file.as_fd(), name: &name, path };
-                if open_or_remove(&object, &mut freed)?.is_none() {
+                if !remove_file(&object, &mut freed)? {
                     continue;
                 }
+                // Only its owner may move it, and only with this permission.
+                object.set_mode(Mode::S_IRWXU)?;
                 let mut has_moved = false;
                 while !has_moved {
                     count += 1;
@@ -174,28 +176,39 @@ pub fn remove(path: &Path) -> Result<u64> {
     Ok(freed)
 }
 
-/// Removes an object that is not a directory. Opens a directory, which then nobody else can change, and returns it with
-/// its entries.
-fn open_or_remove(object: &Object<'_>, freed: &mut u64) -> Result<Option<Contents>> {
+/// Removes an object that is not a directory. Returns whether it is one.
+fn remove_file(object: &Object<'_>, freed: &mut u64) -> Result<bool> {
     let stat = match object.stat() {
         Err(crate::Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
-            return Ok(None);
+            return Ok(false);
         }
         stat => stat?,
     };
-    let is_directory = kind(&stat) == Kind::Directory;
-    if is_directory || stat.st_nlink == 1 {
-        *freed += u64::try_from(stat.st_blocks).unwrap_or_default() * 512;
+    if kind(&stat) == Kind::Directory {
+        return Ok(true);
     }
-    if !is_directory {
-        object.remove(false)?;
+    if stat.st_nlink == 1 {
+        *freed += size(&stat);
+    }
+    object.remove(false)?;
+    Ok(false)
+}
+
+/// Removes an object that is not a directory. Opens a directory, which then nobody else can change, and returns it with
+/// its entries.
+fn open_or_remove(object: &Object<'_>, freed: &mut u64) -> Result<Option<Contents>> {
+    if !remove_file(object, freed)? {
         return Ok(None);
     }
-    if mode(&stat) != Mode::S_IRWXU {
-        // Only the owner of a directory with this permission may remove its entries.
-        object.set_mode(Mode::S_IRWXU)?;
-    }
+    // Only the owner of a directory with this permission may remove its entries.
+    object.set_mode(Mode::S_IRWXU)?;
+    *freed += size(&object.stat()?);
     object.open_directory().map(Some)
+}
+
+/// The space that an object takes on the disk.
+fn size(stat: &Stat) -> u64 {
+    u64::try_from(stat.st_blocks).unwrap_or_default() * 512
 }
 
 /// A directory in the store that the garbage collector leaves while this value exists. It is removed with it.
@@ -255,5 +268,33 @@ mod tests {
             let expected = if mode == 0o444 { 0o444 } else { 0o555 };
             assert_eq!(path.metadata().unwrap().mode() & 0o7777, expected);
         }
+    }
+
+    #[test]
+    fn what_is_freed_is_counted_once() {
+        let directory = tempfile::tempdir_in(".").unwrap();
+        let tree = directory.path().join("tree");
+        let mut path = tree.clone();
+        let mut size = 0;
+        for name in ["a", "b", "c", "d"] {
+            fs::create_dir(&path).unwrap();
+            // Not all file systems have small files in the directory.
+            fs::write(path.join("file"), vec![1; 10_000]).unwrap();
+            path.push(name);
+        }
+        fs::hard_link(tree.join("file"), directory.path().join("other")).unwrap();
+        File::open(&tree).unwrap().sync_all().unwrap();
+        rustix::fs::sync();
+        let mut paths = vec![tree.clone()];
+        while let Some(path) = paths.pop() {
+            let metadata = path.symlink_metadata().unwrap();
+            if metadata.is_dir() {
+                paths.extend(fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+            }
+            if metadata.is_dir() || metadata.nlink() == 1 {
+                size += metadata.blocks() * 512;
+            }
+        }
+        assert_eq!(remove(&tree).unwrap(), size);
     }
 }
