@@ -707,6 +707,44 @@ fn older_programs_change_the_store() {
     assert!(is_there(first));
 }
 
+/// A source that changes is remembered for a time, but a lock file gets what is there now.
+#[test]
+fn a_lock_file_gets_the_present_source() {
+    let files = Files::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let place = format!("file+http://{}/a", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for (number, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            BufReader::new(&stream).lines().map_while(Result::ok).find(String::is_empty);
+            let head = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close";
+            write!(stream, "{head}\r\n\r\n{number}").unwrap();
+        }
+    });
+    fs::create_dir(files.path("top")).unwrap();
+    let text = format!(
+        "{{ inputs.a = {{ url = \"{place}\"; flake = false; }}; outputs = {{ self, a }}: {{ n = builtins.readFile a; }}; }}"
+    );
+    fs::write(files.path("top/flake.nix"), text).unwrap();
+    let lock = files.path("top/flake.lock");
+    let store = files.path("store");
+    let nyx = |arguments: &[&str]| {
+        files.nyx(
+            &[&["--store", store.to_str().unwrap(), "--tarball-ttl", "1000"], arguments].concat(),
+        )
+    };
+    let read = || nyx(&["eval", "--raw", "--no-write-lock-file", "../top#n"]);
+    assert_eq!((read(), read()), ("0".to_owned(), "0".to_owned()));
+    nyx(&["flake", "lock", "../top"]);
+    assert_eq!(read(), "1");
+    nyx(&["flake", "lock", "../top", "--override-input", "a", &place]);
+    assert_eq!(read(), "2");
+    nyx(&["flake", "update", "--flake", "../top"]);
+    assert_eq!(read(), "3");
+    fs::remove_file(lock).unwrap();
+    assert_eq!(read(), "3");
+}
+
 /// The store that gets paths looks into its own binary caches first.
 #[test]
 #[ignore = "runs nix"]

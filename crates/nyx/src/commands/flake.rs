@@ -95,7 +95,8 @@ pub(super) struct OneFlake {
 impl Flake {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
         let mut configuration = options.configuration()?;
-        if let Self::Update { .. } = self {
+        // What a lock file gets is new.
+        if let Self::Update { .. } | Self::Lock(_) = self {
             configuration.settings.tarball_ttl = Duration::ZERO;
         }
         let (opened, evaluated) = options.open_both()?;

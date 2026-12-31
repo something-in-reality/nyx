@@ -1,8 +1,8 @@
 //! The locks with which processes agree on changes of a store, as Nix takes them.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::io::{self, Write as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::OFlags;
@@ -40,8 +40,17 @@ impl LockFile {
         loop {
             let file = open(&path)?;
             file.lock().at(&path)?;
-            if file.metadata().at(&path)?.len() == 0 {
+            let locked = file.metadata().at(&path)?;
+            if locked.len() == 0 {
                 return Ok(Self { path, file });
+            }
+            // It was removed, unless it is still there: then nobody would ever remove it.
+            let is_there = path
+                .symlink_metadata()
+                .is_ok_and(|it| (it.dev(), it.ino()) == (locked.dev(), locked.ino()));
+            if is_there {
+                let error = io::Error::other("a lock file has no contents; remove it");
+                return Err(error).at(&path);
             }
         }
     }

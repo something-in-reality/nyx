@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, BufReader};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{env, fs};
@@ -354,7 +355,7 @@ impl NixCollectGarbage {
             let system = store.map(|store| store.join("var/nix/profiles"));
             for directory in [system, state.map(|state| state.join("nix/profiles"))] {
                 if let Some(directory) = directory.filter(|directory| directory.is_dir()) {
-                    delete_generations(&directory, time);
+                    delete_generations(&directory, time, rustix::process::geteuid().as_raw());
                 }
             }
         }
@@ -363,15 +364,20 @@ impl NixCollectGarbage {
     }
 }
 
-/// Deletes the generations that were not current at `time` or later, of each profile below `directory` that this user
-/// may change. A user may have made one that cannot be read, which does not keep the others.
-fn delete_generations(directory: &Path, time: SystemTime) {
-    if rustix::fs::access(directory, rustix::fs::Access::WRITE_OK).is_err() {
-        return;
-    }
+/// Deletes the generations that were not current at `time` or later, of each profile below `directory`. The directories
+/// of other users than `user` stay as they are: root could wait there for a lock, or change something else in place of a
+/// profile.
+fn delete_generations(directory: &Path, time: SystemTime, user: u32) {
     let report = |path: &Path, error: &dyn std::fmt::Display| {
-        eprintln!("warning: the generations of '{}' stay: {error}", path.display());
+        eprintln!("warning: the generations in '{}' stay: {error}", path.display());
     };
+    match directory.symlink_metadata() {
+        Ok(metadata) if metadata.uid() == user => {}
+        Ok(_) if user == 0 => return report(directory, &"it belongs to another user"),
+        // That of the system does not concern this user.
+        Ok(_) => return,
+        Err(error) => return report(directory, &error),
+    }
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) => return report(directory, &error),
@@ -394,7 +400,7 @@ fn delete_generations(directory: &Path, time: SystemTime) {
                 None => {}
             }
         } else if path.is_dir() {
-            delete_generations(&path, time);
+            delete_generations(&path, time, user);
         }
     }
 }
@@ -402,5 +408,32 @@ fn delete_generations(directory: &Path, time: SystemTime) {
 impl NixDaemon {
     pub(crate) fn run(&self) -> Result<()> {
         serve(&self.options)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use store::Store as _;
+
+    use super::*;
+
+    #[test]
+    fn profiles_of_other_users_stay() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let profiles = directory.path().join("profiles");
+        for name in ["1", "2"] {
+            let path = store.add_text(name, b"", BTreeSet::new()).unwrap();
+            store::set_profile(&store, &profiles.join("a"), &path).unwrap();
+        }
+        let user = profiles.metadata().unwrap().uid();
+        let left = |user| {
+            let later = SystemTime::now() + Duration::from_secs(1);
+            delete_generations(&profiles, later, user);
+            store::generations(&profiles.join("a")).unwrap().len()
+        };
+        assert_eq!((left(user + 1), left(user)), (2, 1));
     }
 }

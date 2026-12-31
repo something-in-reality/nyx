@@ -172,4 +172,17 @@ mod tests {
         set_profile(&store, &directory.path().join("profile"), &path).unwrap_err();
         assert!(!other.exists());
     }
+
+    /// Only a file that is removed has contents, and this one would never be.
+    #[test]
+    fn a_lock_file_with_contents_is_an_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let path = store.add_text("a", b"", BTreeSet::new()).unwrap();
+        fs::write(directory.path().join("profile.lock"), "d").unwrap();
+        let profile = directory.path().join("profile");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(set_profile(&store, &profile, &path).is_err()));
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)), Ok(true));
+    }
 }

@@ -626,13 +626,11 @@ fn limits_of_the_daemon_and_the_client() {
     root.check();
 }
 
-/// A daemon may be on another machine, and gets what is about builds only.
-#[test]
-fn access_tokens_stay_here() {
-    let root = Root::new();
+/// What a client of nyx sends to a daemon with these options.
+fn sent(root: &Root, options: &[&str]) -> Vec<u8> {
     drop(root.store());
     let sent = root.path("sent");
-    fs::create_dir(root.path("bin")).unwrap();
+    fs::create_dir_all(root.path("bin")).unwrap();
     let ssh = format!(
         "#!/bin/sh\ncat | tee {} | {} --store {} daemon --stdio | cat\n",
         sent.display(),
@@ -643,12 +641,42 @@ fn access_tokens_stay_here() {
     fs::set_permissions(root.path("bin/ssh"), fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", root.path("bin").display(), std::env::var("PATH").unwrap());
     let mut client = Command::new(env!("CARGO_BIN_EXE_nyx"));
-    client.args(["--store", "ssh-ng://there", "--option", "access-tokens", "github.com=secret-1"]);
-    client.args(["--option", "cores", "3", "path-info", "--all"]).env("PATH", path);
-    client.env("NIX_CONFIG", "access-tokens = github.com=secret-2");
+    client.args(["--store", "ssh-ng://there"]).args(options).args(["path-info", "--all"]);
+    client.env("NIX_CONFIG", "access-tokens = github.com=secret-2").env("PATH", path);
     let output = client.env("NIX_CONF_DIR", root.path("settings")).output().unwrap();
     assert!(output.status.success(), "{}", errors(&output));
-    let sent = fs::read(sent).unwrap();
+    fs::read(sent).unwrap()
+}
+
+/// The protocol has one value for each name.
+#[test]
+fn a_setting_that_is_given_twice_is_sent_with_all_of_it() {
+    let root = Root::new();
+    let options =
+        ["--option", "extra-substituters", "http://a", "--option", "substituters", "http://b"];
+    let more = [
+        "--option",
+        "extra-substituters",
+        "http://c http://d",
+        "--option",
+        "extra-substituters",
+        "http://e",
+    ];
+    let sent = sent(&root, &[options, more].concat());
+    let count =
+        |text: &str| sent.windows(text.len()).filter(|part| *part == text.as_bytes()).count();
+    assert_eq!((count("substituters"), count("extra-")), (1, 0));
+    // The one that is not extra clears those before it.
+    assert_eq!(count("http://b http://c http://d http://e"), 1);
+    assert_eq!(count("http://a"), 0);
+}
+
+/// A daemon may be on another machine, and gets what is about builds only.
+#[test]
+fn access_tokens_stay_here() {
+    let root = Root::new();
+    let token = ["--option", "access-tokens", "github.com=secret-1"];
+    let sent = sent(&root, &[&token[..], &["--option", "cores", "3"]].concat());
     let is_sent = |text: &[u8]| sent.windows(text.len()).any(|part| part == text);
     assert!(is_sent(b"cores") && !is_sent(b"secret") && !is_sent(b"access-tokens"));
 }

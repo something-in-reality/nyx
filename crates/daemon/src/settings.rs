@@ -237,7 +237,7 @@ impl Settings {
 
     /// Whether the setting `name` is for the daemon that builds for a client.
     pub(crate) fn is_of_daemon(name: &str) -> bool {
-        OF_DAEMONS.contains(&name.strip_prefix("extra-").unwrap_or(name))
+        OF_DAEMONS.contains(&name)
     }
 
     /// Sets the setting `name`, or adds to it if the name starts with `extra-`.
