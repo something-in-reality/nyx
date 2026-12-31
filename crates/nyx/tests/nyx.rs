@@ -44,7 +44,8 @@ impl Files {
         let mut command = Command::new(program);
         command.args(arguments).current_dir(self.path("flake"));
         command.env("XDG_CACHE_HOME", self.path("cache")).env("NIX_CONFIG", CONFIGURATION);
-        command.env_remove("NIX_REMOTE").output().unwrap()
+        // A call without `--store` does not use that of the system.
+        command.env("NIX_REMOTE", "unix:///nonexistent").output().unwrap()
     }
 
     /// The output of this program, which succeeds.

@@ -161,6 +161,9 @@ struct DaemonCommand {
     /// Serve only the client at the standard input and output, which are a socket or pipes
     #[arg(long)]
     stdio: bool,
+    /// The number of connections that a user other than root has at a time, without `--stdio`
+    #[arg(long, default_value_t = 1000, value_name = "NUMBER")]
+    max_connections: usize,
 }
 
 /// What a command is about.
@@ -195,8 +198,10 @@ impl Arguments {
             Command::PathInfo(command) => command.run(&self.stores),
             Command::Copy(command) => command.run(&self.stores),
             Command::Config(ConfigCommand::Show { name }) => show_settings(name.as_deref()),
-            Command::Daemon(DaemonCommand { stdio: true }) => serve(&self.stores),
-            Command::Daemon(DaemonCommand { stdio: false }) => listen(self.stores.root()?),
+            Command::Daemon(DaemonCommand { stdio: true, .. }) => serve(&self.stores),
+            Command::Daemon(DaemonCommand { max_connections, .. }) => {
+                listen(self.stores.root()?, *max_connections)
+            }
         }
     }
 }

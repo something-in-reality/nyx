@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 # The server, for programs that manage a store.
-server = ["dep:build", "dep:bytes", "dep:harmonia-daemon", "dep:harmonia-store-build-result", "dep:harmonia-store-content-address", "dep:harmonia-utils-signature", "dep:nix", "dep:rustix", "dep:tokio-util", "tokio/sync"]
+server = ["dep:build", "dep:bytes", "dep:harmonia-daemon", "dep:harmonia-store-build-result", "dep:harmonia-store-content-address", "dep:harmonia-utils-signature", "dep:nix", "dep:rustix", "dep:tokio-util", "tokio/macros", "tokio/sync", "tokio/time"]
 
 [dependencies]
 anstream = "1"

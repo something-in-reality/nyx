@@ -16,9 +16,9 @@ use std::num::NonZeroI64;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use build::{Builder, Outcome};
 use futures_util::{FutureExt as _, Stream, stream};
@@ -33,6 +33,7 @@ use harmonia_protocol::daemon::{
 };
 use harmonia_protocol::log::Verbosity;
 use harmonia_protocol::store_path::{self as theirs, StorePathHash, StorePathSet};
+use harmonia_protocol::types::DaemonErrorKind;
 use harmonia_protocol::valid_path_info::{UnkeyedValidPathInfo, ValidPathInfo};
 use harmonia_store_build_result::{
     BuildResult, BuildResultFailure, BuildResultInner, BuildResultSuccess, FailureStatus,
@@ -51,8 +52,10 @@ use store::{
 };
 use tokio::io::AsyncBufRead;
 use tokio::net::unix::pipe;
-use tokio::runtime;
+use tokio::sync::oneshot;
 use tokio::task::spawn_blocking;
+use tokio::time::sleep;
+use tokio::{runtime, select};
 
 use crate::convert;
 use crate::settings::Settings;
@@ -96,7 +99,7 @@ impl Server {
         output: OwnedFd,
         is_trusted: impl FnOnce(BorrowedFd<'_>) -> std::io::Result<bool>,
     ) -> Result<()> {
-        let runtime = runtime::Builder::new_current_thread().enable_io().build();
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
         runtime.map_err(Error::Stream)?.block_on(async {
             for connection in [&input, &output] {
                 ioctl_fionbio(connection, true).map_err(|error| Error::Stream(error.into()))?;
@@ -105,25 +108,55 @@ impl Server {
             // These also read and write sockets.
             let reader = pipe::Receiver::from_owned_fd_unchecked(input).map_err(Error::Stream)?;
             let writer = pipe::Sender::from_owned_fd_unchecked(output).map_err(Error::Stream)?;
-            let client = Client { server: self, is_trusted };
-            let result = server::Builder::new().serve_connection(reader, writer, client).await;
-            result.map_err(|error| Error::Other(Box::new(error)))
+            let (greeted, greeting) = oneshot::channel();
+            let client = Client { server: self, is_trusted, greeted };
+            let builder = server::Builder::new();
+            let mut serving = pin!(builder.serve_connection(reader, writer, client));
+            let result = select! {
+                result = &mut serving => result,
+                _ = greeting => serving.await,
+                () = sleep(GREETING) => return Err(refused("the client did not greet the daemon in time")),
+            };
+            match result {
+                // The client has closed the connection.
+                Err(error) if matches!(error.kind(), DaemonErrorKind::IO(_)) => Ok(()),
+                result => result.map_err(|error| Error::Other(Box::new(error))),
+            }
         })
     }
 }
+
+/// The variables of the daemon that every client may let a builder see, in lower or upper case. Others may be secret.
+const PUBLIC_VARIABLES: [&str; 7] = [
+    "all_proxy",
+    "ftp_proxy",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "socks_server",
+    "nix_ssl_cert_file",
+];
+
+/// The time that a client has for the first messages of the protocol.
+const GREETING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 
 /// A client whose identity is known.
 #[derive(Debug)]
 struct Client {
     server: Server,
     is_trusted: bool,
+    /// Learns that the client has the right protocol.
+    greeted: oneshot::Sender<()>,
 }
 
 impl HandshakeDaemonStore for Client {
     type Store = Session;
 
     fn handshake(self) -> impl ResultLog<Output = DaemonResult<Session>> + Send {
-        let session = spawn_blocking(move || Session::open(self));
+        let Self { server, is_trusted, greeted } = self;
+        // The other side is gone only if the connection is, too.
+        let _ = greeted.send(());
+        let session = spawn_blocking(move || Session::open(server, is_trusted));
         async { session.await.map_err(answer)?.map_err(answer) }.empty_logs()
     }
 }
@@ -187,6 +220,10 @@ impl Tools {
             options.features.clone_from(features);
         }
         options.paths.clone_from(&settings.sandbox_paths);
+        options.environment.retain(|name, _| {
+            let name = name.to_str().map(str::to_ascii_lowercase);
+            name.is_some_and(|name| PUBLIC_VARIABLES.contains(&&*name))
+        });
         let builder = Arc::new(Builder::new(store.clone(), options, log()));
         Ok(Self { settings, store, builder })
     }
@@ -342,7 +379,7 @@ fn result_of(outcome: &Outcome, outputs: Outputs) -> Option<BuildResult> {
 }
 
 impl Session {
-    fn open(Client { server, is_trusted }: Client) -> Result<Self> {
+    fn open(server: Server, is_trusted: bool) -> Result<Self> {
         let events = Arc::default();
         let tools = Tools::new(&server, server.settings.clone(), &events)?;
         Ok(Self(Arc::new(Inner { server, is_trusted, tools: Mutex::new(tools), events })))
@@ -889,6 +926,7 @@ impl DaemonStore for Session {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::thread;
@@ -931,6 +969,27 @@ mod tests {
     fn signature(key_name: &str) -> Signature {
         let sig = format!("{}==", "A".repeat(86)).parse().unwrap();
         Signature { key_name: key_name.to_owned(), sig }
+    }
+
+    /// A client that sends nothing, or not all of the greeting.
+    #[test]
+    fn a_silent_client_does_not_stay() {
+        for greeting in [&b""[..], b"cxin\0\0\0\0"] {
+            let directory = tempfile::tempdir().unwrap();
+            let (mut ours, theirs) = UnixStream::pair().unwrap();
+            ours.write_all(greeting).unwrap();
+            let server = Server {
+                root: directory.path().to_owned(),
+                settings: Settings::default(),
+                sandbox: PathBuf::new(),
+            };
+            let (sender, ended) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let input = OwnedFd::from(theirs.try_clone().unwrap());
+                sender.send(server.serve_client(input, theirs.into(), |_| Ok(false))).unwrap();
+            });
+            assert!(ended.recv_timeout(Duration::from_secs(5)).expect("it ends").is_err());
+        }
     }
 
     /// The daemon could find the path valid when it looks for the signature, and not when it adds it.

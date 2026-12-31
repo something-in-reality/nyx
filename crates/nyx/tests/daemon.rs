@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,11 @@ in
     "echo fixed > $out";
   large = build "large" { } "i=0; while [ $i -lt 40000 ]; do echo $i $out; i=$((i+1)); done > $out";
   failing = build "failing" { } "echo reason; exit 3";
+  variables = build "variables" {
+    outputHash = builtins.hashString "sha256" "fixed\n";
+    outputHashAlgo = "sha256";
+    impureEnvVars = [ "SECRET" "http_proxy" ];
+  } "echo secret-$SECRET proxy-$http_proxy; echo fixed > $out";
   brief = build "brief" { } "echo started; read -t 3 x <&2; echo > $out";
   slow = build "slow" { } "echo started; read -t 60 x <&2; echo > $out";
 }
@@ -133,6 +139,7 @@ impl Root {
         arguments.extend(program.iter().map(ToString::to_string));
         let mut command = Command::new(&arguments[0]);
         command.args(&arguments[1..]).env(name, value).env("NIX_DAEMON_SOCKET_PATH", socket);
+        command.env("SECRET", "seen").env("http_proxy", "there");
         let log = socket.with_extension("log");
         let output = fs::File::create(&log).unwrap();
         command.env_remove("NIX_CONFIG").stdout(Stdio::null()).stderr(output);
@@ -207,8 +214,12 @@ fn processes(text: &str) -> Vec<u32> {
     found
 }
 
+/// Runs a program that succeeds. It has no store unless `command` names one, so that no test uses that of the system.
 fn run(command: &mut Command) -> Output {
-    let output = command.env_remove("NIX_REMOTE").output().unwrap();
+    if !command.get_envs().any(|(name, _)| name == "NIX_REMOTE") {
+        command.env("NIX_REMOTE", "unix:///nonexistent");
+    }
+    let output = command.output().unwrap();
     assert!(output.status.success(), "{command:?}: {}", errors(&output));
     output
 }
@@ -519,6 +530,52 @@ fn listener() {
         assert!(!state.contains(") Z "), "{state}");
     }
     root.check();
+}
+
+/// The daemon does not give its variables to those who build, apart from what a download needs.
+#[test]
+#[ignore = "runs nix"]
+fn variables_of_the_daemon() {
+    let root = Root::new();
+    let daemon = root.serve(Kind::Nyx, None);
+    let arguments = ["build", "-L", "--no-link", "-f", ".", "variables"];
+    let output = run(&mut root.client(&daemon, "nix", &arguments));
+    assert!(errors(&output).contains("secret- proxy-there"), "{}", errors(&output));
+}
+
+/// A user cannot use up the processes of the machine.
+#[test]
+#[ignore = "runs nix"]
+fn connections_of_a_user() {
+    let root = Root::new();
+    let daemon = root.serve(Kind::Nyx, None);
+    let socket = daemon.log.with_extension("");
+    drop(daemon);
+    let mut listener = Command::new(env!("CARGO_BIN_EXE_nyx"));
+    listener.arg("--store").arg(root.path("store")).args(["daemon", "--max-connections", "5"]);
+    listener.env("NIX_DAEMON_SOCKET_PATH", &socket).env("NIX_CONF_DIR", root.path("settings"));
+    let _listener = Process(listener.stderr(Stdio::null()).spawn().unwrap());
+    let is_served = || {
+        // It either answers, or closes the connection.
+        let mut client = UnixStream::connect(&socket).ok()?;
+        client
+            .write_all(&[0x6e69_7863_u64.to_le_bytes(), 0x125_u64.to_le_bytes()].concat())
+            .ok()?;
+        client.read_exact(&mut [0; 16]).ok().map(|()| client)
+    };
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut clients = Vec::new();
+    while clients.len() < 5 {
+        assert!(Instant::now() < end);
+        clients.extend(is_served());
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!((0..20).all(|_| is_served().is_none()), "a user has more connections");
+    clients.pop();
+    while clients.len() < 5 {
+        assert!(Instant::now() < end, "a connection that has ended still counts");
+        clients.extend(is_served());
+    }
 }
 
 /// systemd passes the socket.

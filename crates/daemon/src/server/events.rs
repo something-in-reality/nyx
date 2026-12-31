@@ -17,6 +17,9 @@ const WAITING: usize = 64;
 #[derive(Debug, Default)]
 pub(super) struct Events(Mutex<State>);
 
+/// The length of the longest line of a builder. A longer one arrives as several.
+const MAX_LINE: usize = 1 << 16;
+
 #[derive(Debug, Default)]
 struct State {
     client: Option<mpsc::Sender<LogMessage>>,
@@ -101,6 +104,10 @@ impl Events {
                         .extend(rest[..end].split(|&byte| byte == b'\n').map(|it| line(*id, it)));
                     rest.drain(..=end);
                 }
+                while rest.len() >= MAX_LINE {
+                    messages.push(line(*id, &rest[..MAX_LINE]));
+                    rest.drain(..MAX_LINE);
+                }
             }
             Event::Done(path) => {
                 let Some((id, rest)) = running.remove(path) else { return };
@@ -121,5 +128,41 @@ impl Events {
             // The client may be gone, and then this process ends soon.
             let _ = client.blocking_send(message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A builder may write without ever ending a line.
+    #[test]
+    fn a_long_line_arrives_in_parts() {
+        let events = Arc::new(Events::default());
+        let (operation, mut messages) = events.begin();
+        let reading = std::thread::spawn(move || {
+            let mut longest = 0;
+            let mut sum = 0;
+            while let Some(message) = messages.blocking_recv() {
+                if let LogMessage::Result(result) = message
+                    && let Some(Field::String(line)) = result.fields.first()
+                {
+                    longest = longest.max(line.len());
+                    sum += line.len();
+                }
+            }
+            (longest, sum)
+        });
+        let path = "/nix/store/00000000000000000000000000000000-a.drv".parse().unwrap();
+        events.report(Event::Building(&path));
+        for _ in 0..1000 {
+            events.report(Event::Output(&path, &[b'x'; 1 << 12]));
+            assert!(events.state().running[&path].1.capacity() <= 4 * MAX_LINE);
+        }
+        events.report(Event::Done(&path));
+        drop(operation);
+        let (longest, sum) = reading.join().unwrap();
+        assert_eq!(sum, 1000 << 12);
+        assert!(longest <= MAX_LINE);
     }
 }
