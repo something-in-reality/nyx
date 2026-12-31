@@ -1,7 +1,7 @@
 //! The environment variables and the files that a builder gets.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::Path;
@@ -15,8 +15,8 @@ use store::{
     StorePath,
 };
 
-use crate::Result;
 use crate::attributes::{Attributes, JSON};
+use crate::{Options, Result};
 
 /// The environment variables and the files that a builder gets.
 #[derive(Debug)]
@@ -34,7 +34,7 @@ impl Environment {
         derivation: &Derivation,
         attributes: &Attributes<'_>,
         inputs: &BTreeSet<StorePath>,
-        cores: usize,
+        options: &Options,
         top: &Path,
     ) -> Result<Self> {
         let mut environment = Self {
@@ -42,7 +42,7 @@ impl Environment {
                 ("PATH", "/path-not-set"),
                 ("HOME", "/homeless-shelter"),
                 ("NIX_STORE", STORE_DIR),
-                ("NIX_BUILD_CORES", &cores.to_string()),
+                ("NIX_BUILD_CORES", &options.cores.to_string()),
             ]
             .map(|(name, value)| (name.into(), value.into()))
             .into(),
@@ -57,7 +57,8 @@ impl Environment {
         if let Outputs::Fixed(_) = derivation.outputs {
             variables.insert("NIX_OUTPUT_CHECKED".into(), "1".into());
             for name in attributes.list("impureEnvVars")?.unwrap_or_default() {
-                let value = env::var_os(&name).unwrap_or_default();
+                let value = options.environment.get(OsStr::new(&name)).cloned();
+                let value = value.unwrap_or_default();
                 variables.insert(name.into(), value.into_vec().into());
             }
         }

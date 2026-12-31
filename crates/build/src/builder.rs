@@ -1,11 +1,12 @@
 //! What has to be built, in which order, and building one derivation.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::SystemTime;
-use std::{fmt, thread};
+use std::{env, fmt, thread};
 
 use rustix::process::geteuid;
 use store::{
@@ -43,6 +44,9 @@ pub struct Options {
     /// Files and directories of this machine that builders may use, by their path in the sandbox.
     /// If one is a valid store path, or in it, builders also see its closure.
     pub paths: BTreeMap<PathBuf, PathBuf>,
+    /// The variables that the attribute `impureEnvVars` of a derivation with a fixed output can name. Whoever may build
+    /// can read them.
+    pub environment: BTreeMap<OsString, OsString>,
     /// The ids of the users and groups of builders if this process is root. Each builder has its
     /// own. Otherwise, builders run as the user of this process.
     ///
@@ -51,10 +55,11 @@ pub struct Options {
 }
 
 impl Options {
-    /// The options with the defaults of Nix: one builder at a time, which uses all cores.
+    /// The options with the defaults of Nix: one builder at a time, which uses all cores, and the environment of this
+    /// process.
     #[must_use]
     pub fn new(sandbox: impl Into<PathBuf>) -> Self {
-        let systems: &[&str] = match (std::env::consts::ARCH, std::env::consts::OS) {
+        let systems: &[&str] = match (env::consts::ARCH, env::consts::OS) {
             ("x86_64", "linux") => &["x86_64-linux", "i686-linux"],
             ("aarch64", "linux") => &["aarch64-linux"],
             ("x86_64", "macos") => &["x86_64-darwin"],
@@ -75,6 +80,7 @@ impl Options {
             systems: systems.iter().map(ToString::to_string).collect(),
             features: features.into_iter().map(ToOwned::to_owned).collect(),
             paths: BTreeMap::new(),
+            environment: env::vars_os().collect(),
             users: 30001..30033,
         }
     }
@@ -528,7 +534,7 @@ impl Builder {
         self.check_support(path, derivation, &attributes)?;
         let inputs = self.inputs(derivation)?;
         let user = if geteuid().is_root() {
-            Some(User::acquire(&self.store, self.options.users.clone())?)
+            Some(User::acquire(&self.store, self.options.users.clone(), &self.options.sandbox)?)
         } else {
             None
         };
@@ -546,13 +552,12 @@ impl Builder {
             matches!(derivation.outputs, Outputs::Fixed(_)),
             derivation.platform.starts_with(b"i686-") || derivation.platform.starts_with(b"armv"),
         )?;
-        let cores = self.options.cores;
         let environment = Environment::new(
             &self.store,
             derivation,
             &attributes,
             &inputs,
-            cores,
+            &self.options,
             sandbox.build_directory(),
         )?;
         for (name, contents) in &environment.files {

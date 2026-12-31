@@ -14,7 +14,7 @@ use store::{
 };
 use tempfile::TempDir;
 
-const SANDBOX: &str = "nyx-sandbox";
+pub(crate) const SANDBOX: &str = "nyx-sandbox";
 
 /// A directory that contains a store and the program for the sandbox. It is removed with this value.
 #[derive(Debug)]
@@ -128,7 +128,8 @@ pub(crate) fn silent_builder(store: &Arc<LocalStore>, options: Options) -> Build
 
 /// A command that builds derivations in the store at `root` one after the other, as `root` of a user
 /// namespace if `is_root`. Its output has the logs, and a line that starts with [`RESULT`] for each
-/// derivation. It uses the binary cache only if `TEST_CACHE` is set.
+/// derivation. It uses the binary cache only if `TEST_CACHE` is set. `TEST_TOOLS` has more files for the sandbox, as
+/// `<path there>=<path>`.
 pub(crate) fn build_command(root: &Path, paths: &[StorePath], is_root: bool) -> Command {
     let this = std::env::current_exe().unwrap();
     let mut command = if is_root {
@@ -165,6 +166,10 @@ fn build() {
     let store = Arc::new(LocalStore::open(&root).unwrap());
     let mut options = options();
     options.sandbox = Path::new(&root).join(SANDBOX);
+    for pair in std::env::var("TEST_TOOLS").unwrap_or_default().split_whitespace() {
+        let (target, source) = pair.split_once('=').unwrap();
+        options.paths.insert(target.into(), source.into());
+    }
     if std::env::var_os("TEST_CACHE").is_some() {
         options.caches.push(cache());
     }

@@ -24,13 +24,15 @@ use std::os::unix::fs::fchown;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
-use std::process::{Child, Command, ExitCode, ExitStatus};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use bstr::BString;
+use nix::sys::signal::kill;
+use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{Mode, OFlags};
-use rustix::io::{FdFlags, fcntl_setfd};
-use rustix::process::{Resource, Rlimit, getrlimit, setrlimit, setsid, umask};
+use rustix::io::{Errno, FdFlags, fcntl_setfd};
+use rustix::process::{Resource, Rlimit, Signal, geteuid, getrlimit, setrlimit, setsid, umask};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::stdio::{dup2_stderr, dup2_stdin, dup2_stdout};
 use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
@@ -48,6 +50,9 @@ pub(crate) use platform::Sandbox;
 
 /// The argument with which the supervisor executes itself in the sandbox.
 const INSIDE: &str = "inside";
+
+/// The argument with which the program ends all processes of its user.
+const END: &str = "end";
 
 /// A program with its arguments and its environment.
 #[derive(Debug, Serialize, Deserialize)]
@@ -149,8 +154,10 @@ impl Sandbox {
         let mut copy = || -> Result<()> {
             socket.write_all(&request).at("socket")?;
             let mut buffer = [0; 1 << 14];
-            // Reading the terminal fails once nobody has it open.
-            while let Ok(length @ 1..) = output.read(&mut buffer) {
+            // Reading the terminal fails once nobody has it open. The supervisor closes the socket only if it is killed.
+            while wait_for(&output, socket)?
+                && let Ok(length @ 1..) = output.read(&mut buffer)
+            {
                 log(&buffer[..length])?;
             }
             Ok(())
@@ -160,6 +167,9 @@ impl Sandbox {
         let answered =
             socket.shutdown(Shutdown::Write).and_then(|()| socket.read_to_end(&mut answer));
         supervisor.wait().at(helper)?;
+        if let Some(user) = self.user() {
+            end_processes(helper, user)?;
+        }
         copied?;
         answered.at("socket")?;
         match serde_json::from_slice(&answer) {
@@ -167,6 +177,39 @@ impl Sandbox {
             Ok(Answer::Failed(reason)) => Err(self.error(reason)),
             Err(_) => Err(self.error("the supervisor was killed".to_owned())),
         }
+    }
+}
+
+/// Waits until `output` can be read or has ended. Returns whether the other side of `socket` is still open.
+fn wait_for(output: &File, socket: &UnixStream) -> Result<bool> {
+    loop {
+        let mut files = [
+            PollFd::new(output, PollFlags::IN),
+            // Without requested events, this is for the end only.
+            PollFd::new(socket, PollFlags::empty()),
+        ];
+        match poll(&mut files, None) {
+            Err(Errno::INTR) => {}
+            result => {
+                result.map_err(io::Error::from).at("terminal")?;
+                return Ok(files[1].revents().is_empty());
+            }
+        }
+    }
+}
+
+/// Ends all processes of `user`, who is one for builders. The caller has the lock of the user.
+///
+/// A process can end all processes of a user at once only if it is one of them, so `helper` does it.
+pub(crate) fn end_processes(helper: &Path, user: u32) -> Result<()> {
+    let mut command = Command::new(helper);
+    command.arg(END).env_clear().stdin(Stdio::null()).stdout(Stdio::null());
+    let status = command.uid(user).gid(user).status().at(helper)?;
+    // On some systems, it ends itself, too.
+    if status.success() || status.signal() == Some(Signal::KILL.as_raw()) {
+        Ok(())
+    } else {
+        Err(Error::Sandbox(format!("cannot end the processes of the user {user}")))
     }
 }
 
@@ -192,10 +235,11 @@ fn open_terminal(user: Option<u32>) -> Result<(File, File)> {
 ///
 /// It is for this crate only, and reads what to do from its standard input.
 pub fn sandbox_main() -> ExitCode {
-    let result = if env::args_os().nth(1).is_some_and(|argument| argument == INSIDE) {
-        run_inside()
-    } else {
-        supervise()
+    let argument = env::args_os().nth(1);
+    let result = match argument.as_deref().map(OsStr::as_bytes) {
+        Some(it) if it == INSIDE.as_bytes() => run_inside(),
+        Some(it) if it == END.as_bytes() => end_own_processes(),
+        _ => supervise(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -203,6 +247,18 @@ pub fn sandbox_main() -> ExitCode {
             eprintln!("error: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Ends all processes of the user of this one, apart from this one.
+fn end_own_processes() -> Result<()> {
+    if geteuid().is_root() {
+        return Err(Error::Sandbox("the processes of root are not those of a builder".to_owned()));
+    }
+    match kill(nix::unistd::Pid::from_raw(-1), nix::sys::signal::Signal::SIGKILL) {
+        // There is no other process.
+        Err(nix::errno::Errno::ESRCH) => Ok(()),
+        result => result.map_err(io::Error::from).at("processes"),
     }
 }
 

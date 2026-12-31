@@ -3,6 +3,7 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::ops::Range;
 use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use store::LocalStore;
 
 use crate::Result;
 use crate::error::IoContext as _;
+use crate::sandbox::end_processes;
 
 /// A user that no other build has, in this process or another one, while this value exists.
 #[derive(Debug)]
@@ -19,8 +21,9 @@ pub(crate) struct User {
 }
 
 impl User {
-    /// Waits for one of `ids`. Nix locks the same files.
-    pub(crate) fn acquire(store: &LocalStore, ids: Range<u32>) -> Result<Self> {
+    /// Waits for one of `ids`. Nix locks the same files. What still runs as the user, from a build whose process was
+    /// killed, ends; `helper` is the program for sandboxes.
+    pub(crate) fn acquire(store: &LocalStore, ids: Range<u32>, helper: &Path) -> Result<Self> {
         let directory = store.state_dir().join("userpool");
         fs::create_dir_all(&directory).at(&directory)?;
         loop {
@@ -34,7 +37,10 @@ impl User {
                     .open(&path)
                     .at(&path)?;
                 match file.try_lock() {
-                    Ok(()) => return Ok(Self { id, _lock: file }),
+                    Ok(()) => {
+                        end_processes(helper, id)?;
+                        return Ok(Self { id, _lock: file });
+                    }
                     Err(TryLockError::WouldBlock) => {}
                     Err(TryLockError::Error(error)) => return Err(error).at(&path),
                 }

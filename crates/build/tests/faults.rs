@@ -337,3 +337,60 @@ fn missing_builder() {
     assert!(error.contains("> error: missing: No such file or directory"), "{error}");
     check(root.path());
 }
+
+/// Nothing of a build runs on as its user, which the next build gets, even if the supervisor alone is killed and the
+/// builder has seen to it that it does not end then.
+#[test]
+#[ignore = "runs builders and needs subordinate ids"]
+fn builder_that_outlives_its_supervisor() {
+    let root = Root::new();
+    let store = LocalStore::open(root.path()).unwrap();
+    // The loader runs the program with libraries that are elsewhere in the sandbox.
+    let program = "/run/current-system/sw/bin/setpriv";
+    let libraries = Command::new("ldd").arg(program).output().unwrap().stdout;
+    let libraries = String::from_utf8(libraries).unwrap();
+    let mut tools = format!("/tools/setpriv={program}");
+    for path in libraries.split_whitespace().filter(|word| word.starts_with("/nix/store")) {
+        let name = Path::new(path).file_name().unwrap().to_str().unwrap();
+        let place = if name.starts_with("ld-linux") { "loader" } else { name };
+        tools.extend([" /tools/", place, "=", path]);
+    }
+    let marker = format!("hostile-{}", rand::random::<u32>());
+    let script = format!(
+        "exec /tools/loader --library-path /tools /tools/setpriv --pdeathsig clear \
+         /bin/sh -c 'while :; do :; done' {marker}"
+    );
+    let path = add_script(&store, &script, BTreeSet::new());
+    let mut command = build_command(root.path(), &[path], true);
+    let building = command.env("TEST_TOOLS", tools).spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    let find = || {
+        let mut found = processes(&marker);
+        // The script itself has the marker in its arguments, too.
+        found.retain(|id| {
+            let path = format!("/proc/{}/comm", id.as_raw_nonzero());
+            fs::read_to_string(path).is_ok_and(|name| name.trim() == "sh")
+        });
+        found
+    };
+    while find().is_empty() {
+        assert!(Instant::now() < end, "the builder does not start");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let sandbox = root.path().join(common::SANDBOX);
+    for id in processes(sandbox.to_str().unwrap()) {
+        let path = format!("/proc/{}/cmdline", id.as_raw_nonzero());
+        let arguments = fs::read(path).unwrap();
+        if arguments.split(|byte| *byte == 0).filter(|it| !it.is_empty()).count() == 1 {
+            kill_process(id, Signal::KILL).unwrap();
+        }
+    }
+    let output = building.wait_with_output().unwrap();
+    let output = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.contains("the supervisor was killed"), "{output}");
+    let left = find();
+    for id in &left {
+        let _ = kill_process(*id, Signal::KILL);
+    }
+    assert!(left.is_empty(), "the builder runs on");
+}
