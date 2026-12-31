@@ -12,13 +12,12 @@ use std::io::{self, Write as _};
 use ::store::{DerivingPath, Signatures, Store, StorePath, copy};
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
-use daemon::Settings;
 use serde_json::{Value as Json, json};
 
 use crate::evaluation::{Evaluation, EvaluationOptions, Value, evaluate};
 use crate::installable::{Installable, OutputNames, Purpose};
 use crate::listen::listen;
-use crate::options::Options;
+use crate::options::{Configuration, Options};
 use crate::serve::{belongs_to_another, serve};
 use crate::stores::Opened;
 
@@ -90,7 +89,7 @@ struct Daemon {
     #[arg(long)]
     stdio: bool,
     /// The number of connections that a user other than root has at a time, without `--stdio`
-    #[arg(long, default_value_t = 1000, value_name = "NUMBER")]
+    #[arg(long, default_value_t = 1000, value_name = "NUMBER", conflicts_with = "stdio")]
     max_connections: usize,
 }
 
@@ -113,9 +112,9 @@ impl Arguments {
             Command::Store(command) => command.run(options),
             Command::Hash(command) => command.run(),
             Command::Config(Config::Show { name }) => show_settings(options, name.as_deref()),
-            Command::Daemon(Daemon { stdio: true, .. }) => serve(options),
+            Command::Daemon(Daemon { stdio: true, .. }) => serve(&options.common),
             Command::Daemon(Daemon { max_connections, .. }) => {
-                let root = options.root()?;
+                let root = options.common.root()?;
                 ensure!(!belongs_to_another(root), "the store of the system belongs to root");
                 listen(root, *max_connections)
             }
@@ -124,7 +123,7 @@ impl Arguments {
 }
 
 fn show_settings(options: &Options, name: Option<&str>) -> Result<()> {
-    let values = options.settings()?.0.values();
+    let values = options.configuration()?.settings.values();
     if let Some(name) = name {
         let value = values.get(name).with_context(|| format!("could not find setting '{name}'"))?;
         return print(value);
@@ -176,7 +175,7 @@ impl Installables {
     /// The store paths of the installables. Derivations are in the store of the evaluation or in `store`.
     fn resolve(
         &self,
-        settings: &Settings,
+        configuration: &Configuration,
         evaluation: &Opened,
         store: &dyn Store,
     ) -> Result<Vec<Target>> {
@@ -186,7 +185,7 @@ impl Installables {
             &texts,
             &self.evaluation,
             Purpose::Package,
-            settings,
+            configuration,
             evaluation,
             store,
             nothing,
@@ -200,7 +199,7 @@ fn resolve_all<T: Default>(
     texts: &[&str],
     options: &EvaluationOptions,
     purpose: Purpose,
-    settings: &Settings,
+    configuration: &Configuration,
     evaluation: &Opened,
     store: &dyn Store,
     also: impl FnOnce(&mut Evaluation<'_>) -> Result<T>,
@@ -223,7 +222,7 @@ fn resolve_all<T: Default>(
     }
     let (mut values, mut result) = (Vec::new(), T::default());
     if !attributes.is_empty() {
-        (values, result) = evaluate(evaluation, settings, options, |evaluation| {
+        (values, result) = evaluate(evaluation, configuration, options, |evaluation| {
             let value = |(attribute, names)| evaluation.value(&attribute, purpose, names);
             let values = attributes.into_iter().map(value).collect::<Result<_>>()?;
             Ok((values, also(evaluation)?))

@@ -43,6 +43,7 @@
         derivation {
           inherit system;
           name = "shell";
+          outputs = [ "out" ];
           builder = "/run/current-system/sw/bin/bash";
           variable = "it's a \n variable: café €";
           shellHook = "export function=$variable$name";

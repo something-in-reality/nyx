@@ -13,19 +13,20 @@ use daemon::Server;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::process::geteuid;
 
-use crate::options::Options;
+use crate::options::StoreOptions;
 use crate::stores::{sandbox, socket};
 
 /// Serves the store to the client at the standard input until it closes the connection. This process
 /// then ends, and with it the builders of the client.
 ///
 /// The store of the system belongs to root. For another user, this process passes everything on to the daemon.
-pub(crate) fn serve(options: &Options) -> Result<()> {
+pub(crate) fn serve(options: &StoreOptions) -> Result<()> {
     let root = options.root()?;
     if belongs_to_another(root) {
         return relay();
     }
-    let (settings, _) = options.settings().context("cannot read the settings")?;
+    let configuration = options.configuration().context("cannot read the settings")?;
+    let settings = configuration.settings;
     let server = Server { root: root.to_owned(), settings, sandbox: sandbox()? };
     let input = io::stdin().as_fd().try_clone_to_owned()?;
     let output = io::stdout().as_fd().try_clone_to_owned()?;

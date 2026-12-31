@@ -14,13 +14,12 @@ use ::shell::Environment;
 use ::store::{DerivingPath, Signatures, StorePath, copy};
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
-use daemon::Settings;
 
 use super::build::set_profile;
 use super::{Installables, OneInstallable, Target, build, or_default, resolve_all};
 use crate::evaluation::{Evaluation, EvaluationOptions, Value, evaluate};
 use crate::installable::{Attribute, Installable, OutputNames, Purpose};
-use crate::options::Options;
+use crate::options::{Configuration, Options};
 use crate::stores::Opened;
 
 #[derive(Debug, Args)]
@@ -79,7 +78,7 @@ fn environment(
     installable: &OneInstallable,
     profile: Option<&Path>,
     options: &Options,
-    settings: &Settings,
+    configuration: &Configuration,
     also: impl FnOnce(&mut Evaluation<'_>) -> Result<Option<Target>>,
 ) -> Result<(Opened, Environment, StorePath, Option<Target>)> {
     let (opened, evaluation) = options.open_both()?;
@@ -89,7 +88,7 @@ fn environment(
         &texts,
         attributes,
         Purpose::Shell,
-        settings,
+        configuration,
         &evaluation,
         &*opened.store,
         also,
@@ -125,17 +124,17 @@ fn outputs() -> Result<PathBuf> {
 
 impl PrintDevEnv {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let (settings, _) = options.settings()?;
+        let configuration = options.configuration()?;
         let profile = self.profile.as_deref();
         let (_, environment, ..) =
-            environment(&self.installable, profile, options, &settings, |_| Ok(None))?;
+            environment(&self.installable, profile, options, &configuration, |_| Ok(None))?;
         Ok(io::stdout().write_all(environment.to_bash(&outputs()?).as_bytes())?)
     }
 }
 
 impl Develop {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let (settings, _) = options.settings()?;
+        let configuration = options.configuration()?;
         let profile = self.profile.as_deref();
         let flake = match &self.installable.installable {
             Some(text) => text.split('#').next().unwrap_or_default().to_owned(),
@@ -146,7 +145,7 @@ impl Develop {
             &self.installable,
             profile,
             options,
-            &settings,
+            &configuration,
             // The bash of a build cannot edit a line.
             |evaluation| Ok(evaluation.bash(has_flake.then_some(&*flake))),
         )?;
@@ -187,9 +186,9 @@ impl Develop {
 
 impl Shell {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let (settings, _) = options.settings()?;
+        let configuration = options.configuration()?;
         let (opened, evaluation) = options.open_both()?;
-        let targets = self.installables.resolve(&settings, &evaluation, &*opened.store)?;
+        let targets = self.installables.resolve(&configuration, &evaluation, &*opened.store)?;
         build(&targets, &evaluation, &opened)?;
         let paths = targets.iter().flat_map(Target::paths);
         let mut next: VecDeque<_> = paths.map(|(_, path)| path.clone()).collect();
@@ -240,7 +239,7 @@ fn program(
     purpose: Purpose,
     options: &Options,
 ) -> Result<String> {
-    let (settings, _) = options.settings()?;
+    let configuration = options.configuration()?;
     let (opened, evaluation) = options.open_both()?;
     let text =
         or_default(&installable.map(str::to_owned).into_iter().collect::<Vec<_>>(), attributes)[0]
@@ -250,9 +249,10 @@ fn program(
     else {
         bail!("'{text}' does not stand for a program")
     };
-    let Program { path, needs } = evaluate(&evaluation, &settings, attributes, |evaluation| {
-        evaluation.program(&attribute, purpose)
-    })?;
+    let Program { path, needs } =
+        evaluate(&evaluation, &configuration, attributes, |evaluation| {
+            evaluation.program(&attribute, purpose)
+        })?;
     let derivations = needs.iter().map(|path| match path {
         DerivingPath::Output { derivation: path, .. } | DerivingPath::Constant(path) => {
             path.clone()

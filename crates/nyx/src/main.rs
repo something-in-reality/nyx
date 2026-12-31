@@ -32,7 +32,10 @@ fn main() -> ExitCode {
         Err(error) if is_closed(&error) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {}", message(&error));
-            ExitCode::FAILURE
+            let is_nix_store = env::args_os()
+                .next()
+                .is_some_and(|it| it.as_encoded_bytes().ends_with(b"nix-store"));
+            ExitCode::from(if is_nix_store { old::status(&error) } else { 1 })
         }
     }
 }
@@ -72,4 +75,64 @@ fn message(error: &anyhow::Error) -> String {
             format!("{message}: {cause}")
         }
     })
+}
+
+#[cfg(test)]
+#[path = "../tests/options/table.rs"]
+mod table;
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    /// The options of a command and of those below it, each after the names that lead to it.
+    fn options(path: &str, command: &clap::Command, is_first: bool) -> Vec<String> {
+        let arguments = command.get_arguments().filter(|it| is_first || !it.is_global_set());
+        let names = arguments.filter_map(|argument| argument.get_long());
+        let mut all: Vec<_> = names.map(|name| format!("{path} --{name}")).collect();
+        for command in command.get_subcommands() {
+            all.append(&mut options(&format!("{path} {}", command.get_name()), command, false));
+        }
+        all
+    }
+
+    /// An option that the program accepts is one that does something, or there is a reason.
+    #[test]
+    fn every_option_is_in_the_table() {
+        let programs = [
+            commands::Arguments::command().name("nix"),
+            old::NixStore::command(),
+            old::NixEnv::command(),
+            old::NixCollectGarbage::command(),
+            old::NixDaemon::command(),
+        ];
+        let options: BTreeSet<_> =
+            programs.iter().flat_map(|it| options(it.get_name(), it, true)).collect();
+        let table = table::all().into_iter().map(|row| format!("{} {}", row.command, row.option));
+        let table: Vec<_> = table.collect();
+        let names: BTreeSet<_> = table.iter().cloned().collect();
+        let missing: Vec<_> = options.difference(&names).collect();
+        let others: Vec<_> = names.difference(&options).collect();
+        assert!(missing.is_empty() && others.is_empty(), "{missing:#?} {others:#?}");
+        assert_eq!(names.len(), table.len(), "an option is there twice");
+    }
+
+    /// A test that the table names is one of these files.
+    #[test]
+    fn tests_in_the_table_exist() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files = ["tests/nyx.rs", "tests/daemon.rs", "../flake/tests/flakes.rs"];
+        let text =
+            files.map(|file| std::fs::read_to_string(directory.join(file)).unwrap()).concat();
+        for table::Row { command, option, shown, call } in table::all() {
+            let is_right = match shown {
+                table::Shown::In(name) => text.contains(&format!("fn {name}()")),
+                table::Shown::Not(reason) => !reason.is_empty(),
+                table::Shown::By(_, added) => !call.is_empty() && added.starts_with(option),
+            };
+            assert!(is_right, "{command} {option}: {shown:?}");
+        }
+    }
 }

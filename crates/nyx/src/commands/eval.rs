@@ -28,7 +28,7 @@ pub(super) struct Eval {
 impl Eval {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
         let OneInstallable { installable, evaluation } = &self.installable;
-        let (settings, _) = options.settings()?;
+        let configuration = options.configuration()?;
         let (_, opened) = options.open_both()?;
         let text = or_default(installable.as_slice(), evaluation)[0];
         let attribute = Installable::attribute(text, evaluation.has_expression())?;
@@ -37,7 +37,7 @@ impl Eval {
             (_, true) => Format::Raw,
             _ => Format::Nix,
         };
-        let text = evaluate(&opened, &settings, evaluation, |evaluation| {
+        let text = evaluate(&opened, &configuration, evaluation, |evaluation| {
             evaluation.print(&attribute, self.apply.as_deref(), format)
         })?;
         if self.raw {

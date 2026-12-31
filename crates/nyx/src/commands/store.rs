@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::path::PathBuf;
 
 use ::store::{
     Algorithm, DerivingPath, Encoding, GarbageOptions, STORE_DIR, Signatures, Store, StorePath,
@@ -15,6 +16,7 @@ use serde_json::{Map, Value as Json, json};
 
 use super::{Installables, Target, build, print};
 use crate::options::Options;
+use crate::stores::store_path;
 
 #[derive(Debug, Args)]
 #[expect(clippy::struct_excessive_bools, reason = "each one is an option")]
@@ -22,7 +24,7 @@ pub(super) struct PathInfo {
     #[command(flatten)]
     installables: Installables,
     /// Print all valid paths
-    #[arg(long)]
+    #[arg(long, conflicts_with = "installables")]
     all: bool,
     /// Print the closures of the paths
     #[arg(long, short)]
@@ -49,7 +51,12 @@ pub(super) struct PathInfo {
     #[arg(long)]
     json: bool,
     /// The version of the JSON format
-    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2), value_name = "VERSION")]
+    #[arg(
+        long,
+        value_parser = clap::value_parser!(u8).range(1..=2),
+        value_name = "VERSION",
+        requires = "json"
+    )]
     json_format: Option<u8>,
 }
 
@@ -96,8 +103,9 @@ pub(super) struct Log {
 pub(super) enum StoreCommand {
     /// Delete paths that nothing needs
     Delete {
-        #[command(flatten)]
-        installables: Installables,
+        /// Store paths, or links to them
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
     },
     /// Delete all paths that nothing needs
     Gc {
@@ -129,14 +137,14 @@ pub(super) enum Hash {
 
 impl PathInfo {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let (settings, _) = options.settings()?;
+        let configuration = options.configuration()?;
         let (opened, evaluation) = options.open_both()?;
         let store = &*opened.store;
         let mut paths = BTreeSet::new();
         if self.all {
             paths = opened.store.paths()?;
         } else {
-            let targets = self.installables.resolve(&settings, &evaluation, store)?;
+            let targets = self.installables.resolve(&configuration, &evaluation, store)?;
             for target in &targets {
                 if self.derivation {
                     paths.insert(target.derivation(store)?);
@@ -240,14 +248,14 @@ impl PathInfo {
 
 impl Copy {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let (settings, _) = options.settings()?;
+        let configuration = options.configuration()?;
         let (opened, evaluation) = options.open_both()?;
         let open = |url: &Option<String>| match url {
-            Some(url) => options.open(url),
+            Some(url) => options.common.open(url),
             None => Ok(opened.clone()),
         };
         let (from, to) = (open(&self.from)?, open(&self.to)?);
-        let targets = self.installables.resolve(&settings, &evaluation, &*from.store)?;
+        let targets = self.installables.resolve(&configuration, &evaluation, &*from.store)?;
         let paths = if self.derivation {
             let derivations = targets.iter().map(|target| target.derivation(&*from.store));
             let derivations = derivations.collect::<Result<_>>()?;
@@ -265,7 +273,7 @@ impl Copy {
             to.builder.realise(&copies.into_iter().map(DerivingPath::Constant).collect())?;
         }
         let signatures = if self.no_check_sigs { Signatures::Ignored } else { Signatures::Checked };
-        copy(&*from.store, &*to.store, &paths, signatures, &options.log())?;
+        copy(&*from.store, &*to.store, &paths, signatures, &options.common.log())?;
         Ok(())
     }
 }
@@ -273,9 +281,9 @@ impl Copy {
 impl Derivation {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
         let Self::Show { installables, recursive } = self;
-        let (settings, _) = options.settings()?;
+        let configuration = options.configuration()?;
         let (opened, evaluation) = options.open_both()?;
-        let targets = installables.resolve(&settings, &evaluation, &*opened.store)?;
+        let targets = installables.resolve(&configuration, &evaluation, &*opened.store)?;
         let mut next = Vec::new();
         for target in &targets {
             next.push(target.derivation(&*opened.store)?);
@@ -345,9 +353,9 @@ fn show(derivation: &::store::Derivation) -> Result<Json> {
 
 impl Log {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let (settings, _) = options.settings()?;
+        let configuration = options.configuration()?;
         let (opened, evaluation) = options.open_both()?;
-        let targets = self.installables.resolve(&settings, &evaluation, &*opened.store)?;
+        let targets = self.installables.resolve(&configuration, &evaluation, &*opened.store)?;
         for target in &targets {
             let path = target.derivation(&*opened.store)?;
             let log = ::build::open_log(&*opened.store, &path);
@@ -360,17 +368,18 @@ impl Log {
 
 impl StoreCommand {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let (settings, _) = options.settings()?;
+        let configuration = options.configuration()?;
         let (opened, evaluation) = options.open_both()?;
         let garbage = match self {
             Self::Info => {
-                eprintln!("Store URL: {}", options.store);
+                eprintln!("Store URL: {}", options.common.store);
                 return Ok(());
             }
             Self::DiffClosures { before, after } => {
                 let closure = |text: &String| {
                     let installables = Installables::of(text);
-                    let targets = installables.resolve(&settings, &evaluation, &*opened.store)?;
+                    let targets =
+                        installables.resolve(&configuration, &evaluation, &*opened.store)?;
                     let paths = targets.iter().flat_map(Target::paths);
                     let paths = paths.map(|(_, path)| path.clone()).collect();
                     Ok(Closure::new(opened.store.closure(&paths)?))
@@ -382,11 +391,9 @@ impl StoreCommand {
                 let max_freed = max.unwrap_or(u64::MAX);
                 opened.store.collect_garbage(GarbageOptions { max_freed, ..opened.garbage })?
             }
-            Self::Delete { installables } => {
-                let targets = installables.resolve(&settings, &evaluation, &*opened.store)?;
-                let paths = targets.iter().flat_map(Target::paths);
-                opened.store.delete(&paths.map(|(_, path)| path.clone()).collect())?
-            }
+            Self::Delete { paths } => opened
+                .store
+                .delete(&paths.iter().map(|it| store_path(it)).collect::<Result<_>>()?)?,
         };
         print_garbage(&garbage)
     }

@@ -14,22 +14,24 @@ use jiff::tz::TimeZone;
 use store::{DerivingPath, Encoding, GarbageOptions, LocalStore, Relation, StorePath};
 
 use crate::commands::{print, print_failures, print_garbage};
-use crate::options::Options;
+use crate::options::StoreOptions;
 use crate::serve::serve;
-use crate::stores::{Opened, follow};
+use crate::stores::{Opened, store_path};
 
 /// Reads and changes the store
 #[derive(Debug, Parser)]
 #[command(name = "nix-store")]
 pub(crate) struct NixStore {
     #[command(flatten)]
-    options: Options,
+    options: StoreOptions,
     #[command(flatten)]
     operation: Operation,
     #[command(flatten)]
     query: Query,
     #[command(flatten)]
     print: Print,
+    /// What the operation is about, unless it is the whole store or the standard input
+    #[arg(conflicts_with_all = ["gc", "import", "load_db"])]
     paths: Vec<PathBuf>,
 }
 
@@ -109,7 +111,7 @@ struct Print {
 #[command(name = "nix-env")]
 pub(crate) struct NixEnv {
     #[command(flatten)]
-    options: Options,
+    options: StoreOptions,
     #[arg(long, short, value_name = "PATH")]
     profile: PathBuf,
     #[command(flatten)]
@@ -132,7 +134,7 @@ struct ProfileOperation {
 #[command(name = "nix-collect-garbage")]
 pub(crate) struct NixCollectGarbage {
     #[command(flatten)]
-    options: Options,
+    options: StoreOptions,
     /// Delete the generations that were not current in the last days, such as `30d`
     #[arg(long, value_name = "DAYS", value_parser = days)]
     delete_older_than: Option<Duration>,
@@ -143,21 +145,16 @@ pub(crate) struct NixCollectGarbage {
 #[command(name = "nix-daemon")]
 pub(crate) struct NixDaemon {
     #[command(flatten)]
-    options: Options,
+    options: StoreOptions,
     #[arg(long, required = true)]
     stdio: bool,
 }
 
 fn days(text: &str) -> Result<Duration> {
     let days = text.strip_suffix('d').and_then(|days| days.parse::<u32>().ok());
+    let days = days.filter(|days| *days > 0);
     let days = days.with_context(|| format!("'{text}' is not a number of days, such as 30d"))?;
     Ok(Duration::from_hours(u64::from(days) * 24))
-}
-
-/// The store path that a path or link leads to.
-fn store_path(path: &Path) -> Result<StorePath> {
-    let path = std::path::absolute(path)?;
-    follow(&path).with_context(|| format!("path '{}' is not in the Nix store", path.display()))
 }
 
 fn print_paths(paths: impl IntoIterator<Item = StorePath>) -> Result<()> {
@@ -205,6 +202,22 @@ impl NixStore {
                 None => Ok(()),
             }
         }
+    }
+}
+
+/// The status with which `nix-store` ends because of an error. It says why a build in a local store has failed.
+pub(crate) fn status(error: &anyhow::Error) -> u8 {
+    let Some(store::Error::Other(error)) = error.downcast_ref() else { return 1 };
+    let mut error = error.downcast_ref::<build::Error>();
+    while let Some(build::Error::Shared(inner)) = error {
+        error = Some(&**inner);
+    }
+    match error {
+        Some(build::Error::Builder { .. } | build::Error::Dependencies { .. }) => 100,
+        Some(build::Error::TimedOut { .. }) => 101,
+        Some(build::Error::HashMismatch { .. }) => 102,
+        Some(build::Error::NotReproducible(_)) => 104,
+        _ => 1,
     }
 }
 
@@ -306,18 +319,21 @@ impl Print {
 
 impl NixEnv {
     pub(crate) fn run(&self) -> Result<()> {
+        let profile = std::path::absolute(&self.profile)?;
         if let Some(path) = &self.operation.set {
             let opened = self.options.open(&self.options.store)?;
-            let path = store_path(path)?;
-            let paths = outputs(&opened, &path)?;
+            let mut path = store_path(path)?;
             if path.derivation_name().is_some() {
-                let output = DerivingPath::Output { derivation: path, output: "out".to_owned() };
-                opened.builder.realise(&[output].into())?;
+                let derivation = opened.store.derivation(&path)?;
+                let output = derivation.output_paths()?.remove("out");
+                let output = output.with_context(|| format!("'{path}' has no output 'out'"))?;
+                let wanted = DerivingPath::Output { derivation: path, output: "out".to_owned() };
+                opened.builder.realise(&[wanted].into())?;
+                path = output;
             }
-            let profile = std::path::absolute(&self.profile)?;
-            return Ok(store::set_profile(&*opened.store, &profile, &paths[0])?);
+            return Ok(store::set_profile(&*opened.store, &profile, &path)?);
         }
-        for generation in store::generations(&self.profile)? {
+        for generation in store::generations(&profile)? {
             let time = Timestamp::try_from(generation.time)?.to_zoned(TimeZone::system());
             let current = if generation.is_current { "(current)" } else { "" };
             let time = time.strftime("%Y-%m-%d %H:%M:%S");
@@ -333,12 +349,12 @@ impl NixCollectGarbage {
         if let Some(age) = self.delete_older_than {
             let time = SystemTime::now().checked_sub(age).context("this is too long ago")?;
             let state = env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-            let state = state.or_else(|| Some(env::home_dir()?.join(".local/state")));
+            let state = state.or_else(|| Some(eval::home_directory()?.join(".local/state")));
             let store = opened.store.directory().and_then(Path::parent);
             let system = store.map(|store| store.join("var/nix/profiles"));
             for directory in [system, state.map(|state| state.join("nix/profiles"))] {
                 if let Some(directory) = directory.filter(|directory| directory.is_dir()) {
-                    delete_generations(&directory, time)?;
+                    delete_generations(&directory, time);
                 }
             }
         }
@@ -348,25 +364,39 @@ impl NixCollectGarbage {
 }
 
 /// Deletes the generations that were not current at `time` or later, of each profile below `directory` that this user
-/// may change.
-fn delete_generations(directory: &Path, time: SystemTime) -> Result<()> {
+/// may change. A user may have made one that cannot be read, which does not keep the others.
+fn delete_generations(directory: &Path, time: SystemTime) {
     if rustix::fs::access(directory, rustix::fs::Access::WRITE_OK).is_err() {
-        return Ok(());
+        return;
     }
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
+    let report = |path: &Path, error: &dyn std::fmt::Display| {
+        eprintln!("warning: the generations of '{}' stay: {error}", path.display());
+    };
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) => return report(directory, &error),
+    };
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(error) => return report(directory, &error),
+        };
         if path.is_symlink() {
-            let is_profile = fs::read_link(&path)?.to_string_lossy().ends_with("-link");
-            if is_profile {
-                for generation in store::delete_generations(&path, time)? {
-                    eprintln!("removing profile version {}", generation.number);
+            let is_profile =
+                fs::read_link(&path).is_ok_and(|it| it.to_string_lossy().ends_with("-link"));
+            match is_profile.then(|| store::delete_generations(&path, time)) {
+                Some(Ok(deleted)) => {
+                    for generation in deleted {
+                        eprintln!("removing profile version {}", generation.number);
+                    }
                 }
+                Some(Err(error)) => report(&path, &error),
+                None => {}
             }
         } else if path.is_dir() {
-            delete_generations(&path, time)?;
+            delete_generations(&path, time);
         }
     }
-    Ok(())
 }
 
 impl NixDaemon {

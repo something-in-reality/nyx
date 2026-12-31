@@ -13,7 +13,7 @@ use percent_encoding::percent_decode_str;
 use store::{Build, Event, GarbageOptions, Log, Manage, StorePath};
 
 use crate::mounts::make_writable;
-use crate::options::Options;
+use crate::options::{Configuration, Options, StoreOptions};
 
 /// A store, and what builds in it.
 #[derive(Clone, Debug)]
@@ -27,14 +27,18 @@ pub(crate) struct Opened {
 impl Options {
     /// Opens the store for builds and that for the evaluation, which may be the same.
     pub(crate) fn open_both(&self) -> Result<(Opened, Opened)> {
-        let store = self.open(&self.store)?;
+        let store = self.common.open(&self.common.store)?;
         let evaluation = match &self.eval_store {
-            Some(url) if normalize(url) != normalize(&self.store) => self.open(url)?,
+            Some(url) if normalize(url) != normalize(&self.common.store) => {
+                self.common.open(url)?
+            }
             _ => store.clone(),
         };
         Ok((store, evaluation))
     }
+}
 
+impl StoreOptions {
     /// The directory with the local store that the options name, which is that of the system by default. This process
     /// can write to the store afterwards, as far as its user may.
     pub(crate) fn root(&self) -> Result<&Path> {
@@ -43,11 +47,11 @@ impl Options {
 
     /// What prints the events of a store.
     pub(crate) fn log(&self) -> Log {
-        log(self.print_build_logs)
+        log(self.prints_build_logs())
     }
 
     pub(crate) fn open(&self, url: &str) -> Result<Opened> {
-        let (settings, given) = self.settings()?;
+        let Configuration { settings, given, .. } = self.configuration()?;
         let garbage = GarbageOptions {
             keep_derivations: settings.keep_derivations,
             keep_outputs: settings.keep_outputs,
@@ -56,8 +60,8 @@ impl Options {
         let daemon = match normalize(url) {
             "daemon" => Daemon::connect(socket(), "/", self.log()),
             url if let Some(url) = url.strip_prefix("unix://") => {
-                let (socket, root) = url.split_once("?root=").unwrap_or((url, "/"));
-                Daemon::connect(socket, root, self.log())
+                let (socket, root) = with_root(url)?;
+                Daemon::connect(socket, root.unwrap_or("/"), self.log())
             }
             url if let Some(host) = url.strip_prefix("ssh-ng://") => {
                 Daemon::spawn(ssh(host)?, self.log())
@@ -81,15 +85,31 @@ pub(crate) fn sandbox() -> Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name("nyx-sandbox"))
 }
 
-/// The directory with the local store that `url` names; see [`Options::root`].
+/// The directory with the local store that `url` names; see [`StoreOptions::root`].
 fn local(url: &str) -> Result<&Path> {
     let root = match normalize(url) {
-        "daemon" | "local" => Path::new("/"),
+        "daemon" => "/",
         url if url.contains("://") => bail!("the type of the store '{url}' is not supported"),
-        directory => Path::new(directory),
+        // Another word is more likely a mistake than a directory.
+        url if url.contains('/') && !url.contains('?') => url,
+        url => match with_root(url)? {
+            ("local", root) => root.unwrap_or("/"),
+            _ => bail!("'{url}' is not a store; the directory of one is written with a '/'"),
+        },
     };
+    let root = Path::new(root);
     make_writable(root)?;
     Ok(root)
+}
+
+/// Splits `<store>[?root=<directory>]`.
+fn with_root(url: &str) -> Result<(&str, Option<&str>)> {
+    let Some((store, parameters)) = url.split_once('?') else { return Ok((url, None)) };
+    let root = parameters.strip_prefix("root=").filter(|root| !root.contains('&'));
+    let root = root.with_context(|| {
+        format!("the parameters '{parameters}' of a store are not supported, only 'root'")
+    })?;
+    Ok((store, Some(root)))
 }
 
 /// The store that `url` stands for. That of the system is the daemon's, if there is one.
@@ -160,6 +180,12 @@ fn log(prints_output: bool) -> Log {
     })
 }
 
+/// The store path that a path or link leads to.
+pub(crate) fn store_path(path: &Path) -> Result<StorePath> {
+    let path = std::path::absolute(path)?;
+    follow(&path).with_context(|| format!("path '{}' is not in the Nix store", path.display()))
+}
+
 /// The store path that `path` is in, after the symbolic links that lead there from outside.
 pub(crate) fn follow(path: &Path) -> Option<StorePath> {
     let mut path = path.to_owned();
@@ -169,5 +195,27 @@ pub(crate) fn follow(path: &Path) -> Option<StorePath> {
         }
         let target = path.read_link().ok()?;
         path = path.parent()?.join(target);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mistake is no directory for a new store.
+    #[test]
+    fn a_store_has_a_known_form() {
+        let directory = |url| local(url).map(|it| it.to_str().unwrap().to_owned());
+        assert_eq!(directory("/a/b").unwrap(), "/a/b");
+        assert_eq!(directory("./a").unwrap(), "./a");
+        assert_eq!(directory("local?root=/a").unwrap(), "/a");
+        assert_eq!(directory("local").unwrap(), "/");
+        for url in
+            ["deamon", "a", "local?state=/a", "/a?root=/b", "https://a", "local?root=/a&state=/b"]
+        {
+            assert!(directory(url).is_err(), "{url}");
+        }
+        assert_eq!(with_root("/socket?root=/a").unwrap(), ("/socket", Some("/a")));
+        assert!(with_root("/socket?store=/a").is_err());
     }
 }

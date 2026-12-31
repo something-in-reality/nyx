@@ -20,9 +20,9 @@ pub(super) struct Build {
     /// Do not create links to the outputs
     #[arg(long)]
     no_link: bool,
-    /// The path of the link to the first output
-    #[arg(long, short, default_value = "result", value_name = "PATH")]
-    out_link: PathBuf,
+    /// The path of the link to the first output, which is `result` by default
+    #[arg(long, short, value_name = "PATH", conflicts_with = "no_link")]
+    out_link: Option<PathBuf>,
     /// Print the paths of the outputs
     #[arg(long)]
     print_out_paths: bool,
@@ -39,19 +39,26 @@ pub(super) struct Build {
 
 impl Build {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let (settings, _) = options.settings()?;
+        let configuration = options.configuration()?;
         let (opened, evaluation) = options.open_both()?;
-        let targets = self.installables.resolve(&settings, &evaluation, &*opened.store)?;
+        let targets = self.installables.resolve(&configuration, &evaluation, &*opened.store)?;
         if self.dry_run {
             let missing = prepare(&targets, &evaluation, &opened)?;
             print_missing(&opened.builder.missing(&missing)?);
         } else {
             build(&targets, &evaluation, &opened)?;
         }
+        if let Some(link) = &self.out_link
+            && opened.store.directory().is_none()
+        {
+            bail!("'{}' cannot be a link to a store on another machine", link.display());
+        }
+        let first = self.out_link.clone().unwrap_or_else(|| "result".into());
+        // Without the build, there is nothing that a link or a profile could lead to.
         if !self.no_link && !self.dry_run && opened.store.directory().is_some() {
             for (index, target) in targets.iter().enumerate() {
                 for (name, path) in target.paths() {
-                    let mut link = self.out_link.clone().into_os_string();
+                    let mut link = first.clone().into_os_string();
                     if index > 0 {
                         link.push(format!("-{index}"));
                     }
@@ -62,7 +69,7 @@ impl Build {
                 }
             }
         }
-        if let Some(profile) = &self.profile {
+        if let Some(profile) = self.profile.as_ref().filter(|_| !self.dry_run) {
             set_profile(&opened, profile, &targets)?;
         }
         if self.json {

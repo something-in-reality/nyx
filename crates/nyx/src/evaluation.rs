@@ -14,26 +14,34 @@ use flake::{Flakes, LockOptions, LockedFlake, Reference, Registry};
 use store::{DerivingPath, Manage, StorePath};
 
 use crate::installable::{Attribute, OutputNames, Purpose};
+use crate::options::Configuration;
 use crate::stores::Opened;
 
 /// The options of an evaluation.
-#[derive(Args, Debug, Default)]
+#[derive(Args, Clone, Debug, Default)]
 pub(crate) struct EvaluationOptions {
+    #[command(flatten)]
+    flake: FlakeOptions,
+    /// Use the attributes of this expression in place of those of a flake
+    #[arg(long, value_name = "EXPRESSION", conflicts_with = "file", group = "expression")]
+    expr: Option<String>,
+    /// Use the attributes of the expression in this file, with the option `--impure`
+    #[arg(long, short, value_name = "FILE", group = "expression")]
+    file: Option<PathBuf>,
+    /// Pass an expression to a function in the place of a set of attributes
+    #[arg(long, num_args = 2, value_names = ["NAME", "EXPRESSION"], requires = "expression")]
+    arg: Vec<String>,
+    /// Pass a string to a function in the place of a set of attributes
+    #[arg(long, num_args = 2, value_names = ["NAME", "STRING"], requires = "expression")]
+    argstr: Vec<String>,
+}
+
+/// The options of the evaluation of a flake.
+#[derive(Args, Clone, Debug, Default)]
+pub(crate) struct FlakeOptions {
     /// Let the evaluation read files, the environment and the time
     #[arg(long)]
     impure: bool,
-    /// Use the attributes of this expression in place of those of a flake
-    #[arg(long, value_name = "EXPRESSION", conflicts_with = "file")]
-    expr: Option<String>,
-    /// Use the attributes of the expression in this file, with the option `--impure`
-    #[arg(long, short, value_name = "FILE")]
-    file: Option<PathBuf>,
-    /// Pass an expression to a function in the place of a set of attributes
-    #[arg(long, num_args = 2, value_names = ["NAME", "EXPRESSION"])]
-    arg: Vec<String>,
-    /// Pass a string to a function in the place of a set of attributes
-    #[arg(long, num_args = 2, value_names = ["NAME", "STRING"])]
-    argstr: Vec<String>,
     /// Lock an input to another flake, without writing the lock file
     #[arg(long, num_args = 2, value_names = ["INPUT", "FLAKE"])]
     override_input: Vec<String>,
@@ -103,18 +111,21 @@ fn search_path(registry: &Registry) -> Vec<(String, String)> {
 /// Evaluates something with `evaluate`, and adds the store objects that the evaluation makes to the store.
 pub(crate) fn evaluate<T>(
     opened: &Opened,
-    settings: &daemon::Settings,
+    configuration: &Configuration,
     options: &EvaluationOptions,
     evaluate: impl FnOnce(&mut Evaluation<'_>) -> Result<T>,
 ) -> Result<T> {
     let cache = flake::cache_directory().context("there is no home directory")?;
     let flakes = Flakes::new(opened.store.clone(), cache);
     let registry = registry()?;
-    let is_pure = !options.impure && options.file.is_none();
+    let is_pure = !options.flake.impure && options.file.is_none();
     let search_path = if is_pure { Vec::new() } else { search_path(&registry) };
     let flakes = flakes.context("use `--eval-store auto`")?.with_registry(registry);
     let flakes = flakes.with_builder(opened.builder.clone());
-    let flakes = Rc::new(flakes.with_tokens(settings.access_tokens.clone()));
+    let settings = &configuration.settings;
+    let flakes = flakes.with_tokens(settings.access_tokens.clone());
+    let flakes = flakes.with_max_age(settings.tarball_ttl);
+    let flakes = Rc::new(if configuration.is_offline { flakes.offline() } else { flakes });
     let system = system();
     let evaluator_settings = Settings {
         system: system.clone(),
@@ -125,7 +136,7 @@ pub(crate) fn evaluate<T>(
         sources: Some(flakes.clone()),
     };
     let directory = env::current_dir()?;
-    let overrides = options.override_input.as_chunks().0.iter().map(|[input, flake]| {
+    let overrides = options.flake.override_input.as_chunks().0.iter().map(|[input, flake]| {
         let input = input.split('/').map(str::to_owned).collect();
         Ok((input, Reference::resolve(flake, &directory)?))
     });
@@ -139,7 +150,7 @@ pub(crate) fn evaluate<T>(
         store: opened.store.clone(),
         overrides: overrides.collect::<Result<_>>()?,
         directory,
-        writes_lock: !options.no_write_lock_file && options.override_input.is_empty(),
+        writes_lock: !options.flake.no_write_lock_file,
         warns_dirty: settings.warn_dirty,
     };
     let result = evaluation.prepare(options).and_then(|()| evaluate(&mut evaluation));
@@ -154,6 +165,12 @@ impl EvaluationOptions {
     /// Whether attributes are those of an expression and not of a flake.
     pub(crate) const fn has_expression(&self) -> bool {
         self.expr.is_some() || self.file.is_some()
+    }
+}
+
+impl From<&FlakeOptions> for EvaluationOptions {
+    fn from(flake: &FlakeOptions) -> Self {
+        Self { flake: flake.clone(), ..Self::default() }
     }
 }
 
@@ -172,7 +189,7 @@ impl<'e> Evaluation<'e> {
 
     /// Evaluates what the options have beside the attributes.
     fn prepare(&mut self, options: &EvaluationOptions) -> Result<()> {
-        if let Some(flake) = &options.inputs_from {
+        if let Some(flake) = &options.flake.inputs_from {
             let flake = self.flake(flake)?;
             self.flakes.add_inputs(&flake.lock);
         }
@@ -197,17 +214,32 @@ impl<'e> Evaluation<'e> {
         if let Some(flake) = self.locked.get(reference) {
             return Ok(flake.clone());
         }
-        let options = LockOptions { overrides: self.overrides.clone(), ..LockOptions::default() };
-        let flake = Rc::new(self.lock(reference, &options)?);
+        // The inputs in place of others are for this evaluation only.
+        let writes_lock = self.writes_lock && self.overrides.is_empty();
+        let flake = Rc::new(self.lock(reference, &self.lock_options(), writes_lock)?);
         self.locked.insert(reference.to_owned(), flake.clone());
         Ok(flake)
     }
 
-    /// Locks a flake, and writes its lock file if it has changed.
-    fn lock(&mut self, reference: &str, options: &LockOptions) -> Result<LockedFlake<'e>> {
+    fn lock_options(&self) -> LockOptions {
+        LockOptions { overrides: self.overrides.clone(), ..LockOptions::default() }
+    }
+
+    /// Locks the inputs of a flake that its lock file does not have, or for which there are others.
+    pub(crate) fn complete(&mut self, reference: &str) -> Result<()> {
+        self.lock(reference, &self.lock_options(), self.writes_lock).map(drop)
+    }
+
+    /// Locks a flake, and writes its lock file if it has changed and `writes_lock` says so.
+    fn lock(
+        &mut self,
+        reference: &str,
+        options: &LockOptions,
+        writes_lock: bool,
+    ) -> Result<LockedFlake<'e>> {
         let reference = Reference::resolve(reference, &self.directory)?;
         let evaluator = &mut self.evaluator;
-        let flake = if self.writes_lock {
+        let flake = if writes_lock {
             let log = |change: &str| eprintln!("warning: {change}");
             self.flakes.lock(evaluator, &reference, options, &log)?
         } else {
@@ -236,7 +268,7 @@ impl<'e> Evaluation<'e> {
             updates: updates.collect::<BTreeSet<_>>(),
             ..LockOptions::default()
         };
-        self.lock(reference, &options).map(drop)
+        self.lock(reference, &options, self.writes_lock).map(drop)
     }
 
     /// The value of an attribute, with the names that lead to it.

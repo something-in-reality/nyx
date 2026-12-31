@@ -75,6 +75,8 @@ The package `nix` of the flake has the program by the names of Nix, so that it c
 | `nix-collect-garbage` | `--delete-older-than` |
 | `nix-daemon` | `--stdio` |
 
+An option or an argument that has no effect here is an error, except for those that only say how much Nix prints. So `--log-format internal-json` is one, and `nix store delete` takes store paths only.
+
 A flake reference such as `nixpkgs` stands for what `/etc/nix/registry.json` says, which NixOS writes from `nix.registry`. There is no registry on the network.
 
 ## What does not work yet
@@ -96,7 +98,7 @@ These find no differences from Nix 2.35 on `aarch64-linux`:
 - the derivation paths of a NixOS system, some packages and 300 random attributes of nixpkgs;
 - the archives, database, derivations and exports of an installed system, and copies to and from binary caches;
 - the builds of 66 small derivations (which of them fail, and the logs and outputs of the others), and of 28 packages that are bit for bit those of the public cache;
-- the output of about 70 calls of the program, and a build on another machine through `ssh`;
+- the output of about 75 calls of the program, of which six fail as with Nix, and a build on another machine through `ssh`;
 - the variables, functions and options of 11 development shells;
 - the rows of the database and the output of the programs of Nix after the same operations through both daemons.
 

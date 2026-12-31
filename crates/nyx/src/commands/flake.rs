@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ::flake::{LockedFlake, Reference, SourceTree};
 use ::store::{Encoding, StorePath};
@@ -15,7 +16,7 @@ use jiff::tz::TimeZone;
 use serde_json::{Map, Value as Json, json};
 
 use super::{Target, build, print};
-use crate::evaluation::{Evaluation, EvaluationOptions, evaluate};
+use crate::evaluation::{Evaluation, EvaluationOptions, FlakeOptions, evaluate};
 use crate::options::Options;
 
 #[derive(Debug, Subcommand)]
@@ -88,25 +89,26 @@ pub(super) struct OneFlake {
     #[arg(default_value = ".")]
     flake: String,
     #[command(flatten)]
-    evaluation: EvaluationOptions,
+    options: FlakeOptions,
 }
 
 impl Flake {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let (settings, _) = options.settings()?;
+        let mut configuration = options.configuration()?;
+        if let Self::Update { .. } = self {
+            configuration.settings.tarball_ttl = Duration::ZERO;
+        }
         let (opened, evaluated) = options.open_both()?;
         let with = |flake: &OneFlake, run: &mut dyn FnMut(&mut Evaluation<'_>) -> Result<()>| {
-            evaluate(&evaluated, &settings, &flake.evaluation, run)
+            evaluate(&evaluated, &configuration, &(&flake.options).into(), run)
         };
         match self {
             Self::Update { inputs, flake } => {
-                evaluate(&evaluated, &settings, &EvaluationOptions::default(), |evaluation| {
+                evaluate(&evaluated, &configuration, &EvaluationOptions::default(), |evaluation| {
                     evaluation.update(flake, inputs)
                 })
             }
-            Self::Lock(flake) => {
-                with(flake, &mut |evaluation| evaluation.flake(&flake.flake).map(drop))
-            }
+            Self::Lock(flake) => with(flake, &mut |evaluation| evaluation.complete(&flake.flake)),
             Self::Metadata { flake, json } => with(flake, &mut |evaluation| {
                 let locked = evaluation.flake(&flake.flake)?;
                 let description = evaluation.description(&locked)?;
@@ -125,9 +127,10 @@ impl Flake {
             Self::Prefetch { reference, json, out_link } => {
                 let options = EvaluationOptions::default();
                 let original = Reference::resolve(reference, &env::current_dir()?)?;
-                let (path, locked) = evaluate(&evaluated, &settings, &options, |evaluation| {
-                    Ok(evaluation.flakes.fetch(&original)?)
-                })?;
+                let (path, locked) =
+                    evaluate(&evaluated, &configuration, &options, |evaluation| {
+                        Ok(evaluation.flakes.fetch(&original)?)
+                    })?;
                 if let Some(link) = out_link {
                     evaluated.store.add_root(link, &path)?;
                 }
