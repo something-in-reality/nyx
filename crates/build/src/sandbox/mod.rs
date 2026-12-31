@@ -70,7 +70,7 @@ struct Request {
 enum Answer {
     /// The status that `wait` returned for the program.
     Ended(i32),
-    /// The program did not start, for this reason.
+    /// The sandbox cannot be set up, for this reason.
     Failed(String),
 }
 
@@ -250,33 +250,25 @@ fn start(request: &[u8]) -> Result<(Child, platform::Confinement)> {
     Err(Error::Sandbox(failure))
 }
 
-/// Confines this process and executes the builder.
+/// Confines this process and executes the builder. If there is no such program, this process is a builder that fails.
 fn run_inside() -> Result<()> {
     let mut supervisor = take_stdin()?;
-    let result = confine(&supervisor).and_then(|Request { program, confinement }| {
-        if let Some(name) = program.path.strip_prefix(b"builtin:") {
-            return Ok((name.to_vec(), program.environment));
-        }
-        // A path without a slash is a file in the current directory, and not one in `PATH`.
-        let path = Path::new(".").join(OsStr::from_bytes(&program.path));
-        let to_os = |text: &BString| OsStr::from_bytes(text).to_owned();
-        let error = platform::command(&confinement, &path)
-            .args(program.arguments.iter().map(to_os))
-            .env_clear()
-            .envs(program.environment.iter().map(|(name, value)| (to_os(name), to_os(value))))
-            .exec();
-        Err(error).at(OsStr::from_bytes(&program.path))
-    });
-    match result {
-        Ok((builtin, environment)) => {
-            drop(supervisor);
-            builtins::run(&builtin, &environment.into_iter().collect())
-        }
-        Err(error) => {
-            let _ = write!(supervisor, "{error}");
-            Err(error)
-        }
+    let Request { program, confinement } = confine(&supervisor).inspect_err(|error| {
+        let _ = write!(supervisor, "{error}");
+    })?;
+    if let Some(name) = program.path.strip_prefix(b"builtin:") {
+        drop(supervisor);
+        return builtins::run(name, &program.environment.into_iter().collect());
     }
+    // A path without a slash is a file in the current directory, and not one in `PATH`.
+    let path = Path::new(".").join(OsStr::from_bytes(&program.path));
+    let to_os = |text: &BString| OsStr::from_bytes(text).to_owned();
+    let error = platform::command(&confinement, &path)
+        .args(program.arguments.iter().map(to_os))
+        .env_clear()
+        .envs(program.environment.iter().map(|(name, value)| (to_os(name), to_os(value))))
+        .exec();
+    Err(error).at(OsStr::from_bytes(&program.path))
 }
 
 /// Confines this process as the supervisor says, and returns what it has received.

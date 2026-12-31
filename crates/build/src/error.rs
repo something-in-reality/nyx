@@ -41,7 +41,7 @@ pub enum Error {
     /// The options do not allow any builds.
     #[error("Cannot build '{0}'.\nReason: local builds are disabled, as max-jobs is 0.")]
     Disabled(StorePath),
-    /// The sandbox cannot be set up, or the program cannot be executed in it.
+    /// The sandbox cannot be set up.
     #[error("cannot start the builder of {derivation}: {reason}")]
     Start {
         /// The derivation.

@@ -323,3 +323,17 @@ fn failures() {
         check(root.path());
     }
 }
+
+/// A builder that does not exist is one that fails, as in Nix.
+#[test]
+#[ignore = "runs builders"]
+fn missing_builder() {
+    let root = Root::new();
+    let store = Arc::new(LocalStore::open(root.path()).unwrap());
+    let derivation = add_derivation(&store, "missing", &[], &[], BTreeSet::new());
+    let builder = silent_builder(&store, options());
+    let error = builder.realise(&outputs_of(&store, &derivation)).unwrap_err().to_string();
+    assert!(error.contains("builder failed with exit code 1"), "{error}");
+    assert!(error.contains("> error: missing: No such file or directory"), "{error}");
+    check(root.path());
+}
