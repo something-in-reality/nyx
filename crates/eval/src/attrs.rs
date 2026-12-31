@@ -25,6 +25,11 @@ pub(crate) struct Attribute<'e> {
 }
 
 impl<'e> Attrs<'e> {
+    /// What tells this set from others while both exist.
+    pub(crate) fn address(self) -> usize {
+        self.0.as_slice().as_ptr().addr()
+    }
+
     /// A set of the attributes that `attribute` returns for `0..length`, in the order of their symbols.
     pub(crate) fn from_fn(
         arena: &'e Bump,

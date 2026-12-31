@@ -26,7 +26,7 @@
 //! | `builtins` | The builtin functions, by subject |
 //! | `value`, `attrs`, `context` | Values, attribute sets and string contexts |
 //! | `files` | The files that an evaluation reads, and the store objects that it makes |
-//! | `data` | Values for the callers of the evaluator |
+//! | `data`, `show` | Values for the callers of the evaluator, and as text |
 //! | `symbol`, `source`, `error` | Interned names, positions and errors |
 //! | `thin`, `stack` | Thin pointers into the arena, and the growth of the native stack |
 //!
@@ -107,6 +107,7 @@ mod error;
 mod eval;
 mod files;
 mod path;
+mod show;
 mod source;
 mod stack;
 mod symbol;
@@ -126,6 +127,9 @@ use std::{fmt::Write, path::Path, rc::Rc, sync::Arc};
 use store::{Build, DerivingPath, Store, StorePath};
 use symbol::sym;
 use value::Value;
+
+/// The version of Nix whose language this is, which `builtins.nixVersion` returns.
+pub const NIX_VERSION: &str = "2.35.6";
 
 /// What an evaluation knows of the machine.
 #[derive(Clone, Debug, Default)]
@@ -200,6 +204,30 @@ impl<'e> Evaluator<'e> {
             let mut json = Builder::default();
             self.write_json(&mut json, value, Pos::NONE)?;
             Ok(String::from_utf8_lossy(&json.text).into_owned())
+        })
+    }
+
+    /// The text of a string, a path, or a set such as a derivation that stands for one, and what it refers to. A path is
+    /// copied to the store by [`Self::write`].
+    ///
+    /// # Errors
+    ///
+    /// If the evaluation fails, or the value is something else.
+    pub fn text(&mut self, thunk: Thunk<'e>) -> Result<(String, Vec<DerivingPath>), Error> {
+        stack::with_large_stack(|| {
+            let value = self.force(thunk.0)?;
+            let text = self.coerce(value, eval::INTERPOLATE, Pos::NONE)?;
+            let elements = self.contexts.elements(*text.header()).map(|element| match element {
+                Element::Path(path) | Element::Closure(path) => {
+                    DerivingPath::Constant(path.clone())
+                }
+                Element::Output(derivation, output) => DerivingPath::Output {
+                    derivation: derivation.clone(),
+                    output: output.to_string(),
+                },
+            });
+            let elements = elements.collect();
+            Ok((String::from_utf8_lossy(&text).into_owned(), elements))
         })
     }
 

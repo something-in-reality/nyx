@@ -161,7 +161,7 @@ impl<'e> Writer<'e> {
 }
 
 /// The format `%g` of C: six significant digits without trailing zeros.
-fn general(float: f64) -> String {
+pub(crate) fn general(float: f64) -> String {
     let scientific = format!("{float:.5e}");
     let Some((digits, exponent)) = scientific.split_once('e') else { return scientific };
     let exponent: i32 = exponent.parse().unwrap_or_default();

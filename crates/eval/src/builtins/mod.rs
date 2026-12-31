@@ -12,6 +12,8 @@ mod regex;
 mod strings;
 mod xml;
 
+pub(crate) use xml::general;
+
 pub(crate) use numbers::arithmetic;
 pub(crate) use strings::Regexes;
 
@@ -92,7 +94,7 @@ pub(crate) fn define(evaluator: &mut Evaluator<'_>) {
         ("false", Value::Bool(false)),
         ("langVersion", Value::Int(6)),
         ("nixPath", evaluator.search_path()),
-        ("nixVersion", evaluator.str(b"2.35.6")),
+        ("nixVersion", evaluator.str(crate::NIX_VERSION.as_bytes())),
         ("null", Value::Null),
         ("storeDir", evaluator.str(store::STORE_DIR.as_bytes())),
         ("true", Value::Bool(true)),
