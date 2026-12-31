@@ -100,6 +100,29 @@ pub fn set_profile(store: &dyn Store, profile: &Path, path: &StorePath) -> Resul
     replace_link(Path::new(&generation(number)), profile)
 }
 
+/// Lets `profile` lead to its generation `number`, or without a number to the last one before the current.
+///
+/// # Errors
+///
+/// If there is no such generation, or the directory of the profile cannot be read or written.
+pub fn switch_generation(profile: &Path, number: Option<u64>) -> Result<()> {
+    let (directory, name) = split(profile)?;
+    let _lock = LockFile::acquire(directory.join(format!("{name}.lock")))?;
+    let generations = generations(profile)?;
+    let place = match number {
+        Some(number) => generations.iter().position(|generation| generation.number == number),
+        None => generations.iter().position(|it| it.is_current).and_then(|it| it.checked_sub(1)),
+    };
+    let Some(place) = place else {
+        let missing = number.map_or_else(
+            || "generation before the current one".to_owned(),
+            |number| format!("generation {number}"),
+        );
+        return Err(Error::Generation { profile: profile.to_owned(), missing });
+    };
+    replace_link(Path::new(&format!("{name}-{}-link", generations[place].number)), profile)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -169,8 +192,20 @@ mod tests {
         let path = store.add_text("a", b"", BTreeSet::new()).unwrap();
         let other = directory.path().join("other");
         std::os::unix::fs::symlink(&other, directory.path().join("profile.lock")).unwrap();
-        set_profile(&store, &directory.path().join("profile"), &path).unwrap_err();
+        let profile = directory.path().join("profile");
+        set_profile(&store, &profile, &path).unwrap_err();
         assert!(!other.exists());
+        // Each function that changes a profile takes the lock.
+        fs::remove_file(directory.path().join("profile.lock")).unwrap();
+        for contents in [b"1", b"2"] {
+            let path = store.add_text("a", contents, BTreeSet::new()).unwrap();
+            set_profile(&store, &profile, &path).unwrap();
+        }
+        std::os::unix::fs::symlink(&other, directory.path().join("profile.lock")).unwrap();
+        switch_generation(&profile, Some(1)).unwrap_err();
+        delete_generations(&profile, SystemTime::now()).unwrap_err();
+        assert!(!other.exists());
+        assert_eq!(fs::read_link(&profile).unwrap(), Path::new("profile-2-link"));
     }
 
     /// Only a file that is removed has contents, and this one would never be.

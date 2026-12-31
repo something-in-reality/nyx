@@ -349,6 +349,45 @@ fn older_programs_are_those_of_nix() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
+/// Each program has a profile of its own, and both lead to the same generation after each call.
+#[test]
+#[ignore = "runs nix"]
+fn profiles_are_switched_as_by_nix() {
+    let files = Files::with_store();
+    let path = |installable| {
+        files.nyx(&["--store", "daemon", "build", "--no-link", "--print-out-paths", installable])
+    };
+    let [first, second] = [".#imported", ".#default"].map(|it| path(it).trim().to_owned());
+    // The arguments, whether they succeed, and the current generation after it.
+    let calls: [(&[&str], bool, u64); 13] = [
+        (&["--set", &first], true, 1),
+        (&["--rollback"], false, 1),
+        (&["--set", &second], true, 2),
+        (&["--set", &first], true, 3),
+        (&["--switch-generation", "1"], true, 1),
+        (&["--rollback"], false, 1),
+        (&["--switch-generation", "9"], false, 1),
+        (&["--switch-generation", "0"], false, 1),
+        (&["--switch-generation", "3"], true, 3),
+        (&["--switch-generation", "3"], true, 3),
+        (&["--rollback"], true, 2),
+        // The next number is that after the last one, whichever is current.
+        (&["--set", &second], true, 4),
+        (&["--rollback"], true, 3),
+    ];
+    let programs = [cpp_nix("nix-env"), files.path("bin/nix-env").to_str().unwrap().to_owned()];
+    for (name, program) in ["theirs", "ours"].iter().zip(programs) {
+        let profile = files.path(name);
+        for (arguments, succeeds, current) in &calls {
+            let start = ["--store", "daemon", "--profile", profile.to_str().unwrap()];
+            let output = files.run(&program, &[&start, *arguments].concat());
+            assert_eq!(output.status.success(), *succeeds, "{name}: {arguments:?}: {output:?}");
+            let link = fs::read_link(&profile).unwrap();
+            assert_eq!(link, Path::new(&format!("{name}-{current}-link")), "{name}: {arguments:?}");
+        }
+    }
+}
+
 /// A user's `nix-daemon --stdio` passes on what the daemon answers, also while the daemon waits for more.
 #[test]
 fn answers_arrive_at_once() {

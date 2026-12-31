@@ -71,7 +71,7 @@ The package `nix` of the flake has the program by the names of Nix, so that it c
 | --- | --- |
 | `nix`, `nyx` | `build`, `eval`, `run`, `develop`, `print-dev-env`, `shell`, `fmt`, `path-info`, `copy`, `log`; `flake` with `update`, `lock`, `check`, `show`, `metadata`, `archive` and `prefetch`; `store` with `info`, `delete`, `gc` and `diff-closures`; `derivation show`, `hash convert`, `config show`, `daemon` |
 | `nix-store` | `--query`, `--realise`, `--delete`, `--gc`, `--export`, `--import`, `--load-db`, `--check-validity` |
-| `nix-env` | `--profile` with `--set` or `--list-generations` |
+| `nix-env` | `--profile` with `--set`, `--list-generations`, `--switch-generation` or `--rollback` |
 | `nix-collect-garbage` | `--delete-older-than` |
 | `nix-daemon` | `--stdio` |
 

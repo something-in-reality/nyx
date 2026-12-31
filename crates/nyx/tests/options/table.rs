@@ -401,6 +401,8 @@ const OTHERS: &[(&str, &[(&str, Shown)])] = &[
             ("--profile", In("older_programs_are_those_of_nix")),
             ("--set", In("older_programs_are_those_of_nix")),
             ("--list-generations", In("older_programs_are_those_of_nix")),
+            ("--switch-generation", In("profiles_are_switched_as_by_nix")),
+            ("--rollback", In("profiles_are_switched_as_by_nix")),
         ],
     ),
     ("nix-collect-garbage", &[("--delete-older-than", In("older_programs_change_the_store"))]),

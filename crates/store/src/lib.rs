@@ -35,7 +35,7 @@ pub use lock::LockFile;
 pub use manage::Manage;
 pub use object::Kind;
 pub use path::{ContentAddress, Method, STORE_DIR, StorePath};
-pub use profile::{Generation, delete_generations, generations, set_profile};
+pub use profile::{Generation, delete_generations, generations, set_profile, switch_generation};
 pub use roots::replace_link;
 pub use store::{
     Build, DerivingPath, Event, Log, Missing, Signatures, Store, WriteArchive, copy, with_archives,

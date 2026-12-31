@@ -64,6 +64,14 @@ pub enum Error {
     /// A request to a binary cache failed.
     #[error("{0}: {1}")]
     Cache(String, #[source] ureq::Error),
+    /// A profile lacks a generation.
+    #[error("the profile {} has no {missing}", profile.display())]
+    Generation {
+        /// The profile.
+        profile: PathBuf,
+        /// The generation, in words.
+        missing: String,
+    },
     /// An archive is malformed, or an object cannot be archived.
     #[error("invalid archive: {0}")]
     Archive(String),

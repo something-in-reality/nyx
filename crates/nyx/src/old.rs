@@ -128,6 +128,12 @@ struct ProfileOperation {
     /// Print the generations
     #[arg(long)]
     list_generations: bool,
+    /// Lead the profile to this generation
+    #[arg(long, value_name = "NUMBER")]
+    switch_generation: Option<u64>,
+    /// Lead the profile to the last generation before the current one
+    #[arg(long)]
+    rollback: bool,
 }
 
 /// Deletes old generations of profiles, and all paths that nothing needs
@@ -334,6 +340,10 @@ impl NixEnv {
             }
             opened.builder.realise(&[wanted].into())?;
             return Ok(store::set_profile(&*opened.store, &profile, &path)?);
+        }
+        let number = self.operation.switch_generation;
+        if number.is_some() || self.operation.rollback {
+            return Ok(store::switch_generation(&profile, number)?);
         }
         for generation in store::generations(&profile)? {
             let time = Timestamp::try_from(generation.time)?.to_zoned(TimeZone::system());
