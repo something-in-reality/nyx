@@ -32,7 +32,7 @@ pub(crate) fn listen(root: &Path, max_connections: usize) -> Result<()> {
     };
     listener.set_nonblocking(false)?;
     let program = env::current_exe()?;
-    let arguments: Vec<_> = env::args_os().skip(1).chain(["--stdio".into()]).collect();
+    let arguments = for_one_client(env::args_os().skip(1));
     let clients = Arc::new(Clients::default());
     let reaper = {
         let clients = clients.clone();
@@ -53,6 +53,21 @@ pub(crate) fn listen(root: &Path, max_connections: usize) -> Result<()> {
         }
         reaper.thread().unpark();
     }
+}
+
+/// The arguments of a process for one client: those of this one, but for the number of clients.
+fn for_one_client(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut arguments = arguments.into_iter();
+    let mut others = Vec::new();
+    while let Some(argument) = arguments.next() {
+        match argument.to_str() {
+            Some("--max-connections") => drop(arguments.next()),
+            Some(text) if text.starts_with("--max-connections=") => {}
+            _ => others.push(argument),
+        }
+    }
+    others.push("--stdio".into());
+    others
 }
 
 /// The user of each client by the process that serves it.
@@ -142,4 +157,18 @@ fn start(program: &Path, arguments: &[OsString], client: &UnixStream) -> io::Res
     // Signals for this process, such as those of a terminal, are not for the others.
     let mut command = Command::new(program);
     command.args(arguments).stdin(input).stdout(output).process_group(0).spawn().map(|it| it.id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_does_not_get_the_number_of_clients() {
+        let arguments = |text: &str| for_one_client(text.split(' ').map(OsString::from));
+        let expected = ["--store", "/a", "daemon", "--stdio"];
+        assert_eq!(arguments("--store /a daemon --max-connections 5"), expected);
+        assert_eq!(arguments("--store /a daemon --max-connections=5"), expected);
+        assert_eq!(arguments("--store /a daemon"), expected);
+    }
 }
