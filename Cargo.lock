@@ -2023,6 +2023,7 @@ dependencies = [
  "ed25519-dalek",
  "liblzma",
  "md-5",
+ "nix 0.31.4",
  "proptest",
  "rand",
  "rusqlite",

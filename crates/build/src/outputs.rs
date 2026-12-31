@@ -1,9 +1,9 @@
 //! What becomes of the files that a builder leaves behind.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, Permissions};
+use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -102,15 +102,7 @@ pub(crate) fn register(store: &LocalStore, mut outputs: BTreeMap<StorePath, Outp
         if store.is_valid(&path)? {
             continue;
         }
-        let place = store.real_path(&path);
-        store::remove(&place)?;
-        if files.symlink_metadata().at(&files)?.is_dir() {
-            // Only a directory that is writable can move to another one.
-            fs::set_permissions(&files, Permissions::from_mode(0o755)).at(&files)?;
-        }
-        fs::rename(&files, &place).at(&place)?;
-        canonicalize(&place)?;
-        store.register(&info)?;
+        store.install(&info, &files)?;
     }
     Ok(())
 }

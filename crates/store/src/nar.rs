@@ -4,16 +4,17 @@
 //! links and whether a file is executable. The same object always gives the same archive.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
-use std::fs::{self, File, FileType, OpenOptions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, symlink};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use bstr::ByteSlice as _;
 
 use crate::error::IoContext as _;
+use crate::object::{Contents, Kind, Object, Step, Tree, kind};
 use crate::{Algorithm, Error, Hash, Hasher, Result};
 
 const MAGIC: &[u8] = b"nix-archive-1";
@@ -34,6 +35,8 @@ const CASE_SUFFIX: &[u8] = b"~nix~case~hack~";
 
 /// Writes the archive of the object at `path` to `out`.
 ///
+/// Others may change the files meanwhile. No link is followed, so the archive has only what was in the object.
+///
 /// # Errors
 ///
 /// If reading or writing fails, or a file is neither regular, a directory nor a symbolic link.
@@ -49,7 +52,7 @@ pub fn dump(path: &Path, out: impl Write) -> Result<()> {
 /// As [`dump`], and if `filter` fails.
 pub fn dump_filtered<E: From<Error>>(
     path: &Path,
-    filter: impl FnMut(&Path, FileType) -> Result<bool, E>,
+    filter: impl FnMut(&Path, Kind) -> Result<bool, E>,
     out: impl Write,
 ) -> Result<(), E> {
     Dumper { out: BufWriter::with_capacity(BUFFER, out), case_hack: CASE_HACK }.dump(path, filter)
@@ -138,90 +141,80 @@ struct Dumper<W: Write> {
     case_hack: bool,
 }
 
-/// What remains to be written, last to first.
-enum Step {
-    Object(PathBuf),
-    Entry { name: Vec<u8>, path: PathBuf },
-    End,
-}
-
 impl<W: Write> Dumper<W> {
     fn dump<E: From<Error>>(
         mut self,
         path: &Path,
-        mut filter: impl FnMut(&Path, FileType) -> Result<bool, E>,
+        mut filter: impl FnMut(&Path, Kind) -> Result<bool, E>,
     ) -> Result<(), E> {
         self.texts(&[MAGIC])?;
-        let mut steps = vec![Step::Object(path.to_owned())];
-        // Entries are open while their contents are among the steps.
-        while let Some(step) = steps.pop() {
-            let path = match step {
-                Step::End => {
-                    self.texts(&[b")"])?;
-                    continue;
+        let mut tree = Tree::new(path)?;
+        while let Some(step) = tree.next() {
+            if step == Step::Object {
+                let object = tree.object();
+                if tree.is_inside() {
+                    let name = self.name(object.name);
+                    self.texts(&[b"entry", b"(", b"name", name, b"node"])?;
                 }
-                Step::Entry { name, path } => {
-                    self.texts(&[b"entry", b"(", b"name", &name, b"node"])?;
-                    steps.push(Step::End);
-                    path
+                self.texts(&[b"(", b"type"])?;
+                match kind(&object.stat()?) {
+                    Kind::Directory => {
+                        self.texts(&[b"directory"])?;
+                        let Contents { file, entries } = object.open_directory()?;
+                        let entries = self.select(object.path, entries, &mut filter)?;
+                        tree.enter(file, entries)?;
+                        continue;
+                    }
+                    Kind::File => self.file(&object)?,
+                    Kind::Symlink => {
+                        let target = object.read_link()?;
+                        self.texts(&[b"symlink", b"target", target.as_bytes()])?;
+                    }
+                    Kind::Other => return Err(Error::FileType(object.path.to_owned()).into()),
                 }
-                Step::Object(path) => path,
-            };
-            self.texts(&[b"(", b"type"])?;
-            let metadata = path.symlink_metadata().at(&path)?;
-            if metadata.is_dir() {
-                self.texts(&[b"directory"])?;
-                steps.push(Step::End);
-                let entries = self.entries(&path, &mut filter)?;
-                steps.extend(entries.into_iter().rev());
-            } else if metadata.is_file() {
-                self.file(&path)?;
+            }
+            self.texts(&[b")"])?;
+            if tree.is_inside() {
+                // The end of the entry.
                 self.texts(&[b")"])?;
-            } else if metadata.is_symlink() {
-                let target = fs::read_link(&path).at(&path)?;
-                self.texts(&[b"symlink", b"target", target.as_os_str().as_bytes(), b")"])?;
-            } else {
-                return Err(Error::FileType(path).into());
             }
         }
         self.out.flush().map_err(Error::Stream)?;
         Ok(())
     }
 
-    /// The entries of a directory, sorted by name.
-    fn entries<E: From<Error>>(
-        &self,
-        directory: &Path,
-        filter: &mut impl FnMut(&Path, FileType) -> Result<bool, E>,
-    ) -> Result<Vec<Step>, E> {
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(directory).at(directory)? {
-            let entry = entry.at(directory)?;
-            let path = entry.path();
-            let mut name = entry.file_name().into_vec();
-            if self.case_hack
-                && let Some(end) = name.find(CASE_SUFFIX)
-            {
-                name.truncate(end);
-            }
-            entries.push((name, path, entry.file_type().at(directory)?));
-        }
-        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        if let Some([(_, path, _), _]) = entries.array_windows().find(|[a, b]| a.0 == b.0) {
-            return Err(Error::Archive(format!("{} exists twice", path.display())).into());
-        }
-        let mut steps = Vec::with_capacity(entries.len());
-        for (name, path, kind) in entries {
-            if filter(&path, kind)? {
-                steps.push(Step::Entry { name, path });
-            }
-        }
-        Ok(steps)
+    /// The name in the archive of what has `name` on disk.
+    fn name<'n>(&self, name: &'n OsStr) -> &'n [u8] {
+        let name = name.as_bytes();
+        let end = if self.case_hack { name.find(CASE_SUFFIX) } else { None };
+        &name[..end.unwrap_or(name.len())]
     }
 
-    fn file(&mut self, path: &Path) -> Result<()> {
-        let mut file = File::open(path).at(path)?;
-        let metadata = file.metadata().at(path)?;
+    /// The entries of a directory that `filter` includes, sorted by their names in the archive.
+    fn select<E: From<Error>>(
+        &self,
+        directory: &Path,
+        mut entries: Vec<(OsString, Kind)>,
+        filter: &mut impl FnMut(&Path, Kind) -> Result<bool, E>,
+    ) -> Result<Vec<OsString>, E> {
+        entries.sort_unstable_by(|(a, _), (b, _)| self.name(a).cmp(self.name(b)));
+        let mut pairs = entries.array_windows();
+        if let Some([_, (name, _)]) = pairs.find(|[a, b]| self.name(&a.0) == self.name(&b.0)) {
+            let path = directory.join(name);
+            return Err(Error::Archive(format!("{} exists twice", path.display())).into());
+        }
+        let mut selected = Vec::with_capacity(entries.len());
+        for (name, kind) in entries {
+            if filter(&directory.join(&name), kind)? {
+                selected.push(name);
+            }
+        }
+        Ok(selected)
+    }
+
+    fn file(&mut self, object: &Object<'_>) -> Result<()> {
+        let mut file = object.open_file()?;
+        let metadata = file.metadata().at(object.path)?;
         self.texts(&[b"regular"])?;
         if metadata.mode() & 0o100 != 0 {
             self.texts(&[b"executable", b""])?;
@@ -229,9 +222,10 @@ impl<W: Write> Dumper<W> {
         self.texts(&[b"contents"])?;
         let size = metadata.len();
         self.bytes(&size.to_le_bytes())?;
-        let copied = io::copy(&mut Read::by_ref(&mut file).take(size), &mut self.out).at(path)?;
-        if copied != size {
-            return Err(Error::Archive(format!("{} shrank while it was read", path.display())));
+        let copied = io::copy(&mut Read::by_ref(&mut file).take(size), &mut self.out);
+        if copied.at(object.path)? != size {
+            let path = object.path.display();
+            return Err(Error::Archive(format!("{path} shrank while it was read")));
         }
         self.bytes(padding(size))
     }
@@ -416,6 +410,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
 
     fn archive(path: &Path, case_hack: bool) -> Vec<u8> {
         let mut archive = Vec::new();
@@ -462,7 +457,7 @@ mod tests {
         let root = example(directory.path());
         let mut filtered = Vec::new();
         let filter =
-            |path: &Path, kind: FileType| Ok::<_, Error>(kind.is_file() && !path.ends_with("file"));
+            |path: &Path, kind| Ok::<_, Error>(kind == Kind::File && !path.ends_with("file"));
         dump_filtered(&root, filter, &mut filtered).unwrap();
         for name in ["file", "directory/link"] {
             fs::remove_file(root.join(name)).unwrap();

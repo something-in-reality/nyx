@@ -814,7 +814,7 @@ impl DaemonStore for Session {
         max_freed: u64,
     ) -> impl ResultLog<Output = DaemonResult<CollectGarbageResponse>> + Send + 'a {
         let asked = paths(asked);
-        self.run(move |_, tools| {
+        self.run(move |session, tools| {
             let asked = asked?;
             if ignore_liveness {
                 return Err(refused("you are not allowed to ignore liveness"));
@@ -843,6 +843,10 @@ impl DaemonStore for Session {
                     } else {
                         tools.store.delete(&asked)?
                     };
+                    for failure in &garbage.failures {
+                        let warning = format!("warning: {failure}");
+                        session.0.events.report(Event::Message(&warning));
+                    }
                     freed = garbage.freed;
                     garbage.paths
                 }

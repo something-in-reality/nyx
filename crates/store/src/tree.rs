@@ -1,13 +1,13 @@
 //! Operations on file system trees in the store directory.
 
-use std::fs::{self, File, Metadata, Permissions};
-use std::io::ErrorKind;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, lchown};
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind};
+use std::os::fd::AsFd as _;
+use std::path::{Path, PathBuf};
 
+use nix::sys::stat::Mode;
 use rustix::fs::{
-    AtFlags, CWD, Timespec, Timestamps, UTIME_OMIT, llistxattr, llistxattr_query, lremovexattr,
-    utimensat,
+    Stat, Timespec, Timestamps, UTIME_OMIT, llistxattr, llistxattr_query, lremovexattr,
 };
 use rustix::io::Errno;
 use rustix::process::{getegid, geteuid};
@@ -15,6 +15,7 @@ use tempfile::TempDir;
 
 use crate::Result;
 use crate::error::IoContext as _;
+use crate::object::{Contents, Kind, Object, Step, Tree, kind, mode};
 
 /// The modification time of all files in the store, in seconds.
 const MTIME: i64 = 1;
@@ -27,123 +28,204 @@ const FIXED_ATTRIBUTES: [&[u8]; 3] = [b"security.csm", b"security.selinux", b"sy
 /// They belong to the effective user, are read-only, are modified at second 1 and have no extended
 /// attributes. A file that its owner may execute is executable for everyone.
 ///
+/// Others may change the files meanwhile. No link is followed.
+///
 /// # Errors
 ///
 /// If changing a file fails.
 pub fn canonicalize(path: &Path) -> Result<()> {
-    let (user, group) = (geteuid().as_raw(), getegid().as_raw());
-    walk(path, |path, metadata| {
-        if metadata.uid() != user || metadata.gid() != group {
-            lchown(path, Some(user), Some(group)).at(path)?;
+    let mut tree = Tree::new(path)?;
+    while let Some(step) = tree.next() {
+        if step == Step::End {
+            continue;
         }
-        let has_changed = remove_attributes(path, metadata)?;
-        if !metadata.is_symlink() {
-            let is_executable = metadata.is_dir() || metadata.mode() & 0o100 != 0;
-            let mode = if is_executable { 0o555 } else { 0o444 };
-            if has_changed || metadata.mode() & 0o7777 != mode {
-                fs::set_permissions(path, Permissions::from_mode(mode)).at(path)?;
-            }
+        let object = tree.object();
+        if canonicalize_one(&object)? == Kind::Directory {
+            // Nobody else can add entries any more.
+            let Contents { file, entries } = object.open_directory()?;
+            tree.enter(file, entries.into_iter().map(|(name, _)| name).collect())?;
         }
-        if metadata.mtime() != MTIME || metadata.mtime_nsec() != 0 {
-            let times = Timestamps {
-                last_access: Timespec { tv_sec: 0, tv_nsec: UTIME_OMIT },
-                last_modification: Timespec { tv_sec: MTIME, tv_nsec: 0 },
-            };
-            utimensat(CWD, path, &times, AtFlags::SYMLINK_NOFOLLOW).map_err(Into::into).at(path)?;
+    }
+    Ok(())
+}
+
+fn canonicalize_one(object: &Object<'_>) -> Result<Kind> {
+    let (user, group) = (geteuid(), getegid());
+    let stat = object.stat()?;
+    if stat.st_uid != user.as_raw() || stat.st_gid != group.as_raw() {
+        object.set_owner(user, group)?;
+    }
+    let has_changed = remove_attributes(object, &stat)?;
+    let kind = kind(&stat);
+    if kind != Kind::Symlink {
+        let is_executable = kind == Kind::Directory || mode(&stat).contains(Mode::S_IXUSR);
+        let wanted = Mode::from_bits_truncate(if is_executable { 0o555 } else { 0o444 });
+        if has_changed || mode(&stat) != wanted {
+            object.set_mode(wanted)?;
         }
-        Ok(())
-    })
+    }
+    if stat.st_mtime != MTIME || stat.st_mtime_nsec != 0 {
+        object.set_times(&Timestamps {
+            last_access: Timespec { tv_sec: 0, tv_nsec: UTIME_OMIT },
+            last_modification: Timespec { tv_sec: MTIME, tv_nsec: 0 },
+        })?;
+    }
+    Ok(kind)
 }
 
 /// Removes the extended attributes of a file, access control lists among them. Returns whether there
 /// were any, and then the file is writable.
-fn remove_attributes(path: &Path, metadata: &Metadata) -> Result<bool> {
-    let size = match llistxattr_query(path) {
+fn remove_attributes(object: &Object<'_>, stat: &Stat) -> Result<bool> {
+    let path = object.short_path();
+    let at = |result: Result<_, Errno>| result.map_err(io::Error::from).at(object.path);
+    let size = match llistxattr_query(&path) {
         Ok(0) | Err(Errno::NOTSUP) => return Ok(false),
-        size => size.map_err(Into::into).at(path)?,
+        size => at(size)?,
     };
     let mut names = vec![0; size];
-    let size = llistxattr(path, &mut names).map_err(Into::into).at(path)?;
+    let size = at(llistxattr(&path, &mut names))?;
     let mut has_changed = false;
     for name in names[..size].split(|byte| *byte == 0) {
         if name.is_empty() || FIXED_ATTRIBUTES.contains(&name) {
             continue;
         }
-        if !has_changed && !metadata.is_symlink() {
-            fs::set_permissions(path, Permissions::from_mode(0o700)).at(path)?;
+        if !has_changed && kind(stat) != Kind::Symlink {
+            object.set_mode(Mode::S_IRWXU)?;
         }
         has_changed = true;
-        lremovexattr(path, name).map_err(Into::into).at(path)?;
+        lremovexattr(&path, name).map_err(io::Error::from).at(object.path)?;
     }
     Ok(has_changed)
 }
 
+/// Moves files that are complete, and have the metadata of files in the store, to `place`, in place of what is there.
+pub(crate) fn install(files: &Path, place: &Path) -> Result<()> {
+    remove(place)?;
+    let tree = |path| -> Result<Tree> {
+        let mut tree = Tree::new(path)?;
+        tree.next();
+        Ok(tree)
+    };
+    let source = tree(files)?;
+    if kind(&source.object().stat()?) == Kind::Directory {
+        // Only a directory that is writable can move to another one.
+        source.object().set_mode(Mode::S_IRWXU)?;
+    }
+    fs::rename(files, place).at(place)?;
+    canonicalize_one(&tree(place)?.object()).map(drop)
+}
+
 /// Removes the object at `path`, if there is one. Returns the number of bytes that this frees.
+///
+/// Others may change the files meanwhile. No link is followed, and directories may be nested as often as they like.
 ///
 /// # Errors
 ///
 /// If removing a file fails.
 pub fn remove(path: &Path) -> Result<u64> {
-    let mut freed = 0;
-    match path.symlink_metadata() {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
-        result => result.at(path)?,
+    let mut tree = match Tree::new(path) {
+        Err(crate::Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+            return Ok(0);
+        }
+        tree => tree?,
     };
-    walk(path, |path, metadata| {
-        if metadata.is_dir() {
-            // Only the owner of a directory with this permission may remove its entries.
-            fs::set_permissions(path, Permissions::from_mode(0o700)).at(path)?;
+    tree.next();
+    let object = tree.object();
+    let mut freed = 0;
+    let Some(Contents { file: top, mut entries }) = open_or_remove(&object, &mut freed)? else {
+        return Ok(freed);
+    };
+    // What is in a directory of `top` moves to `top`, so that there is nothing that is nested deeper.
+    let mut count = 0_u64;
+    while !entries.is_empty() {
+        for (name, _) in entries {
+            let inner = Object { directory: top.as_fd(), name: &name, path };
+            let Some(directory) = open_or_remove(&inner, &mut freed)? else { continue };
+            for (name, _) in directory.entries {
+                let object = Object { directory: directory.file.as_fd(), name: &name, path };
+                if open_or_remove(&object, &mut freed)?.is_none() {
+                    continue;
+                }
+                let mut has_moved = false;
+                while !has_moved {
+                    count += 1;
+                    has_moved = object.rename(top.as_fd(), &count.to_string())?;
+                }
+            }
+            inner.remove(true)?;
         }
-        if metadata.is_dir() || metadata.nlink() == 1 {
-            freed += metadata.blocks() * 512;
-        }
-        Ok(())
-    })?;
-    if path.symlink_metadata().at(path)?.is_dir() {
-        fs::remove_dir_all(path).at(path)?;
-    } else {
-        fs::remove_file(path).at(path)?;
+        entries = object.open_directory()?.entries;
     }
+    object.remove(true)?;
     Ok(freed)
 }
 
-/// Creates a directory in the store that the garbage collector leaves while the result exists, and
-/// returns it with its lock.
-pub(crate) fn temporary_directory(store: &Path) -> Result<(TempDir, File)> {
-    loop {
-        let directory = TempDir::with_prefix_in("tmp-", store).at(store)?;
-        let path = directory.path();
-        // The collector may have removed it before it was locked.
-        let lock = match File::open(path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            lock => lock.at(path)?,
-        };
-        lock.lock_shared().at(path)?;
-        if path.exists() {
-            return Ok((directory, lock));
+/// Removes an object that is not a directory. Opens a directory, which then nobody else can change, and returns it with
+/// its entries.
+fn open_or_remove(object: &Object<'_>, freed: &mut u64) -> Result<Option<Contents>> {
+    let stat = match object.stat() {
+        Err(crate::Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+            return Ok(None);
         }
+        stat => stat?,
+    };
+    let is_directory = kind(&stat) == Kind::Directory;
+    if is_directory || stat.st_nlink == 1 {
+        *freed += u64::try_from(stat.st_blocks).unwrap_or_default() * 512;
     }
+    if !is_directory {
+        object.remove(false)?;
+        return Ok(None);
+    }
+    if mode(&stat) != Mode::S_IRWXU {
+        // Only the owner of a directory with this permission may remove its entries.
+        object.set_mode(Mode::S_IRWXU)?;
+    }
+    object.open_directory().map(Some)
 }
 
-/// Calls `visit` for `path` and everything in it, for each directory before its entries.
-fn walk(path: &Path, mut visit: impl FnMut(&Path, &Metadata) -> Result<()>) -> Result<()> {
-    let mut paths = vec![path.to_owned()];
-    while let Some(path) = paths.pop() {
-        let metadata = path.symlink_metadata().at(&path)?;
-        visit(&path, &metadata)?;
-        if metadata.is_dir() {
-            for entry in fs::read_dir(&path).at(&path)? {
-                paths.push(entry.at(&path)?.path());
+/// A directory in the store that the garbage collector leaves while this value exists. It is removed with it.
+#[derive(Debug)]
+pub(crate) struct Temporary {
+    path: PathBuf,
+    _lock: File,
+}
+
+impl Temporary {
+    pub(crate) fn new(store: &Path) -> Result<Self> {
+        loop {
+            let path = TempDir::with_prefix_in("tmp-", store).at(store)?.keep();
+            // The collector may have removed it before it was locked.
+            let lock = match File::open(&path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                lock => lock.at(&path)?,
+            };
+            lock.lock_shared().at(&path)?;
+            if path.exists() {
+                return Ok(Self { path, _lock: lock });
             }
         }
     }
-    Ok(())
+
+    /// A place for an object in the directory.
+    pub(crate) fn object(&self) -> PathBuf {
+        self.path.join("x")
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        // The garbage collector removes what remains.
+        let _ = remove(&self.path);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rustix::fs::{XattrFlags, lsetxattr};
+    use std::fs::Permissions;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
     #[test]
     fn extended_attributes_are_removed() {

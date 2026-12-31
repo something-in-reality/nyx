@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use common::{fill, some};
 use rand::SeedableRng as _;
@@ -348,7 +349,16 @@ fn certain_paths_are_deleted() {
     other.add_temp_root(&path).unwrap();
     assert!(matches!(delete(&[&path]), Err(Error::InUse(_))));
     drop(other);
-    let garbage = delete(&[&reference, &path]).unwrap();
+    // A process that another test starts has the file with the temporary roots open until it runs its program.
+    let mut garbage = delete(&[&reference, &path]);
+    for _ in 0..100 {
+        if garbage.is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+        garbage = delete(&[&reference, &path]);
+    }
+    let garbage = garbage.unwrap();
     assert_eq!(garbage.paths, [path, reference]);
     assert_eq!(store.paths().unwrap(), [kept].into());
     check(&store);

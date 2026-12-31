@@ -67,6 +67,18 @@ pub struct Garbage {
     pub paths: Vec<StorePath>,
     /// The number of bytes that are free now.
     pub freed: u64,
+    /// Why some files could not be removed. The next collection tries again.
+    pub failures: Vec<String>,
+}
+
+impl Garbage {
+    /// Adds the result of removing files.
+    fn count(&mut self, removed: Result<u64>) {
+        match removed {
+            Ok(freed) => self.freed += freed,
+            Err(error) => self.failures.push(error.to_string()),
+        }
+    }
 }
 
 /// The hash parts of the paths to keep.
@@ -260,6 +272,9 @@ impl LocalStore {
             garbage.paths.len(),
             with_unit(garbage.freed)
         )));
+        for failure in &garbage.failures {
+            log(Event::Message(&format!("warning: {failure}")));
+        }
         Ok(())
     }
 
@@ -325,7 +340,7 @@ impl LocalStore {
                 paths.extend(referrers);
                 continue;
             }
-            garbage.freed += tree::remove(&self.real_path(&path))?;
+            garbage.count(tree::remove(&self.real_path(&path)));
             garbage.paths.push(path);
         }
 
@@ -335,7 +350,7 @@ impl LocalStore {
                 return Ok(garbage);
             }
             requests.serve(|path| live.keep(path))?;
-            garbage.freed += self.remove_unused(&entry.at(directory)?.file_name(), &live)?;
+            garbage.count(self.remove_unused(&entry.at(directory)?.file_name(), &live));
         }
         garbage.freed += self.remove_unused_links()?;
         Ok(garbage)

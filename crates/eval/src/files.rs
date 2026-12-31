@@ -64,6 +64,17 @@ impl Kind {
     }
 }
 
+impl From<store::Kind> for Kind {
+    fn from(kind: store::Kind) -> Self {
+        match kind {
+            store::Kind::File => Self::Regular,
+            store::Kind::Directory => Self::Directory,
+            store::Kind::Symlink => Self::Symlink,
+            store::Kind::Other => Self::Unknown,
+        }
+    }
+}
+
 impl From<FileType> for Kind {
     fn from(file_type: FileType) -> Self {
         if file_type.is_file() {

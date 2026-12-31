@@ -129,8 +129,12 @@ impl Sandbox {
 
     fn create_directories(&mut self) -> Result<()> {
         let directory = self.directory.clone();
-        // Nobody else can reach what the builder creates.
-        for (name, mode) in [("", 0o700), ("store", 0o755), ("build", 0o700)] {
+        // Nobody else can reach what the builder creates. It cannot change the directory itself, in which is the copy of
+        // a fixed output.
+        let mode = if self.user.is_some() { 0o710 } else { 0o700 };
+        fs::DirBuilder::new().mode(mode).create(&directory).at(&directory)?;
+        chown(&directory, None, self.user).at(&directory)?;
+        for (name, mode) in [("store", 0o755), ("build", 0o700)] {
             let path = directory.join(name);
             fs::DirBuilder::new().mode(mode).create(&path).at(&path)?;
             chown(&path, self.user, self.user).at(&path)?;

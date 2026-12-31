@@ -13,9 +13,11 @@ use crate::error::IoContext as _;
 use crate::garbage::FreeSpace;
 use crate::lock::{self, LockFile};
 use crate::roots::{self, TempRoots};
+use crate::tree::{self, Temporary};
 use crate::{
-    Algorithm, ContentAddress, Error, Hash, Hasher, Method, Outputs, PathInfo, PublicKey, Result,
-    STORE_DIR, Signature, Signatures, Store, StorePath, WriteArchive, nar, tree, with_archives,
+    Algorithm, ContentAddress, Derivation, Error, Hash, Hasher, Method, Outputs, PathInfo,
+    PublicKey, Result, STORE_DIR, Signature, Signatures, Store, StorePath, WriteArchive, nar,
+    with_archives,
 };
 
 /// The version of the database that Nix 2.35 writes.
@@ -238,27 +240,20 @@ impl LocalStore {
             self.add_temp_root(reference)?;
         }
         self.make_space(format_args!("adding {}", info.path))?;
-        let path = self.real_path(&info.path);
         let _lock = self.lock(&info.path)?;
         if self.is_valid(&info.path)? {
             return Ok(());
         }
-        tree::remove(&path)?;
-        let restore = || {
-            let mut hasher = Hasher::new(Algorithm::Sha256);
-            let archive =
-                Tee { reader: archive.take(info.nar_size.saturating_add(1)), hasher: &mut hasher };
-            nar::restore(archive, &path)?;
-            if hasher.written() != info.nar_size || hasher.finish() != info.nar_hash {
-                return Err(Error::Contents(info.path.clone()));
-            }
-            tree::canonicalize(&path)?;
-            self.register(info)
-        };
-        restore().inspect_err(|_| {
-            // The garbage collector removes what remains.
-            let _ = tree::remove(&path);
-        })
+        let aside = Temporary::new(&self.directory)?;
+        let files = aside.object();
+        let mut hasher = Hasher::new(Algorithm::Sha256);
+        let archive =
+            Tee { reader: archive.take(info.nar_size.saturating_add(1)), hasher: &mut hasher };
+        nar::restore(archive, &files)?;
+        if hasher.written() != info.nar_size || hasher.finish() != info.nar_hash {
+            return Err(Error::Contents(info.path.clone()));
+        }
+        self.install(info, &files)
     }
 
     /// Adds an object whose path follows from its contents, and returns what is known about it.
@@ -278,8 +273,8 @@ impl LocalStore {
         contents: impl Read,
     ) -> Result<PathInfo> {
         self.make_space(format_args!("adding {name}"))?;
-        let (directory, _directory_lock) = tree::temporary_directory(&self.directory)?;
-        let files = directory.path().join("x");
+        let aside = Temporary::new(&self.directory)?;
+        let files = aside.object();
         let mut hasher = Hasher::new(algorithm);
         let mut contents = Tee { reader: contents, hasher: &mut hasher };
         if method == Method::Nar {
@@ -302,13 +297,29 @@ impl LocalStore {
         }
         let _lock = self.lock(&info.path)?;
         if !self.is_valid(&info.path)? {
-            let path = self.real_path(&info.path);
-            tree::remove(&path)?;
-            fs::rename(&files, &path).at(&path)?;
-            tree::canonicalize(&path)?;
-            self.register(&info)?;
+            self.install(&info, &files)?;
         }
         Ok(info)
+    }
+
+    /// Makes a path valid, and moves its files there from `files`, a place in the store that only the caller changes.
+    /// The files are not at the path before they are complete and checked.
+    ///
+    /// The caller has registered the path with [`LocalStore::add_temp_root`] and locked it with [`LocalStore::lock`],
+    /// it is not valid, and `info` has the hash and the size of the archive of the files.
+    ///
+    /// # Errors
+    ///
+    /// As [`LocalStore::register`], and if moving the files fails.
+    pub fn install(&self, info: &PathInfo, files: &Path) -> Result<()> {
+        tree::canonicalize(files)?;
+        let outputs = self.check(info, files)?;
+        let path = self.real_path(&info.path);
+        tree::install(files, &path)?;
+        self.database().register(info, &outputs).inspect_err(|_| {
+            // The garbage collector removes what remains.
+            let _ = tree::remove(&path);
+        })
     }
 
     /// Makes a path valid whose files are in the store with their final metadata; see
@@ -323,43 +334,43 @@ impl LocalStore {
     /// If the files do not have the content address of `info`, a reference is not valid, or the
     /// path is a derivation and an output does not have the right path.
     pub fn register(&self, info: &PathInfo) -> Result<()> {
-        if let Some(address) = &info.content_address
-            && !self.has_content_address(info, address)?
-        {
-            return Err(Error::Contents(info.path.clone()));
-        }
-        let mut outputs = Vec::new();
-        if info.path.derivation_name().is_some() {
-            let derivation = self.derivation(&info.path)?;
-            let mut modulo = lock(&self.modulo);
-            if let Outputs::InputAddressed(paths) = &derivation.outputs {
-                let names = paths.keys().map(String::as_str);
-                let expected =
-                    modulo.output_paths(&derivation, names, |path| self.derivation(path))?;
-                if *paths != expected {
-                    return Err(Error::Contents(info.path.clone()));
-                }
-            }
-            modulo.insert(&derivation, |path| self.derivation(path))?;
-            let paths = derivation.output_paths()?;
-            outputs = paths.into_iter().map(|(name, path)| (name.to_owned(), path)).collect();
-        }
+        let outputs = self.check(info, &self.real_path(&info.path))?;
         self.database().register(info, &outputs)
     }
 
-    fn has_content_address(&self, info: &PathInfo, address: &ContentAddress) -> Result<bool> {
-        let path = StorePath::from_contents(info.path.name(), address, &info.references)?;
-        let file = self.real_path(&info.path);
-        let hash = match (address.method, address.hash.algorithm()) {
-            (Method::Nar, Algorithm::Sha256) => info.nar_hash,
-            (Method::Nar, algorithm) => {
-                let mut hasher = Hasher::new(algorithm);
-                nar::dump(&file, &mut hasher)?;
-                hasher.finish()
+    /// Checks that `files` can be what `info` says, apart from the hash of their archive. Returns the outputs if they
+    /// are a derivation.
+    fn check(&self, info: &PathInfo, files: &Path) -> Result<Vec<(String, StorePath)>> {
+        if let Some(address) = &info.content_address
+            && !has_content_address(info, files, address)?
+        {
+            return Err(Error::Contents(info.path.clone()));
+        }
+        let Some(name) = info.path.derivation_name() else { return Ok(Vec::new()) };
+        let mut archive = Vec::new();
+        nar::dump(files, &mut archive)?;
+        let derivation = Derivation::parse(name, nar::contents(&archive)?)?;
+        // The files of a path that is not valid may be anything.
+        let input = |path: &StorePath| {
+            if self.is_valid(path)? {
+                self.derivation(path)
+            } else {
+                Err(Error::NotValid(path.clone()))
             }
-            (Method::Flat | Method::Text, algorithm) => Hash::of_file(algorithm, &file)?,
         };
-        Ok(path == info.path && hash == address.hash)
+        let mut modulo = lock(&self.modulo);
+        if let Outputs::InputAddressed(paths) = &derivation.outputs {
+            let names = paths.keys().map(String::as_str);
+            if *paths != modulo.output_paths(&derivation, names, input)? {
+                return Err(Error::Contents(info.path.clone()));
+            }
+        }
+        if derivation.path()? != info.path {
+            return Err(Error::Contents(info.path.clone()));
+        }
+        modulo.insert(&derivation, input)?;
+        let paths = derivation.output_paths()?;
+        Ok(paths.into_iter().map(|(name, path)| (name.to_owned(), path)).collect())
     }
 
     /// Keeps `path` from garbage collection until this store is closed, whether it is valid or
@@ -448,6 +459,20 @@ impl Store for LocalStore {
         }
         roots::add(&self.state, link, path)
     }
+}
+
+fn has_content_address(info: &PathInfo, files: &Path, address: &ContentAddress) -> Result<bool> {
+    let path = StorePath::from_contents(info.path.name(), address, &info.references)?;
+    let hash = match (address.method, address.hash.algorithm()) {
+        (Method::Nar, Algorithm::Sha256) => info.nar_hash,
+        (Method::Nar, algorithm) => {
+            let mut hasher = Hasher::new(algorithm);
+            nar::dump(files, &mut hasher)?;
+            hasher.finish()
+        }
+        (Method::Flat | Method::Text, algorithm) => Hash::of_file(algorithm, files)?,
+    };
+    Ok(path == info.path && hash == address.hash)
 }
 
 /// The directories of the store paths and of the state.
