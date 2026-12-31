@@ -94,7 +94,7 @@ Nix has these settings on Linux, and nyx does not. In a file or as an option, su
 ## What does not work yet
 
 - The client needs the daemon of nyx, or that of Nix 2.20 or later, whose protocol is 1.37 or later. Lix has an older protocol.
-- The sandbox for macOS compiles, but has never run. The program `nyx` does not compile there yet, only the libraries.
+- On macOS, the program builds, but its sandbox and its daemon have never run.
 - Content-addressed and impure derivations are an error.
 - Flakes have no submodules, LFS or Mercurial.
 - There is no `nix profile`, `nix repl`, `nix search`, `nix-build`, `nix-shell` or `nix-instantiate`, and there are no channels.
