@@ -5,7 +5,7 @@ use std::io;
 
 use ::store::{
     Algorithm, DerivingPath, Encoding, GarbageOptions, STORE_DIR, Signatures, Store, StorePath,
-    copy,
+    copy, with_unit,
 };
 use anstream::eprintln;
 use anstyle::AnsiColor;
@@ -162,7 +162,11 @@ impl PathInfo {
         infos: Vec<(StorePath, Option<::store::PathInfo>)>,
     ) -> Result<()> {
         let size = |size: u64| {
-            if self.human_readable { with_unit(size) } else { format!("{size:>11}") }
+            if self.human_readable {
+                format!("{:>10}", with_unit(size))
+            } else {
+                format!("{size:>11}")
+            }
         };
         let has_columns = self.size || self.closure_size || self.sigs;
         let widths = infos.iter().map(|(path, _)| path.to_string().len());
@@ -398,7 +402,7 @@ pub(crate) fn print_failures(failures: &[String]) {
 pub(crate) fn print_garbage(garbage: &::store::Garbage) -> Result<()> {
     print_failures(&garbage.failures);
     let freed = with_unit(garbage.freed);
-    print(&format!("{} store paths deleted, {} freed", garbage.paths.len(), freed.trim()))
+    print(&format!("{} store paths deleted, {} freed", garbage.paths.len(), freed))
 }
 
 impl Hash {
@@ -468,7 +472,7 @@ impl Closure {
                     ("", AnsiColor::Red)
                 };
                 let style = color.on_default().bold();
-                changes.push(format!("{style}{sign}{}{style:#}", with_unit(size).trim()));
+                changes.push(format!("{style}{sign}{}{style:#}", with_unit(size)));
             }
             if !changes.is_empty() {
                 print(&format!("{name}: {}", changes.join(", ")))?;
@@ -478,7 +482,7 @@ impl Closure {
     }
 }
 
-/// The name of a package and its version, without that of the output. A version starts with a digit.
+/// The name of a package and its version, without that of the output.
 fn split_name(name: &str) -> (&str, &str) {
     let is_output = |name: &str| {
         matches!(name, "lib32" | "lib64")
@@ -488,34 +492,13 @@ fn split_name(name: &str) -> (&str, &str) {
         Some((package, output)) if is_output(output) => package,
         _ => name,
     };
-    let starts = name.match_indices('-').map(|(index, _)| index);
-    let is_version =
-        |index: &usize| name[index + 1..].starts_with(|it: char| !it.is_ascii_alphabetic());
-    match starts.into_iter().find(is_version) {
-        Some(index) => (&name[..index], &name[index + 1..]),
-        None => (name, ""),
-    }
+    eval::split_name(name)
 }
 
 /// The sum of the sizes of a path and all that it refers to.
 fn closure_size(store: &dyn Store, path: &StorePath) -> Result<u64> {
     let closure = store.closure(&[path.clone()].into())?;
     Ok(closure.iter().map(|info| info.nar_size).sum())
-}
-
-/// The size with a unit so that the number is less than 1024.
-pub(crate) fn with_unit(size: u64) -> String {
-    #[expect(clippy::cast_precision_loss, reason = "one decimal place is printed")]
-    let mut number = size as f64 / 1024.0;
-    let mut units = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"].into_iter();
-    let mut unit = units.next().unwrap_or_default();
-    while number >= 1024.0
-        && let Some(next) = units.next()
-    {
-        number /= 1024.0;
-        unit = next;
-    }
-    format!("{number:>6.1} {unit}")
 }
 
 #[cfg(test)]
@@ -534,12 +517,5 @@ mod tests {
         ] {
             assert_eq!(split_name(name), expected, "{name}");
         }
-    }
-
-    #[test]
-    fn sizes_have_units() {
-        assert_eq!(with_unit(0), "   0.0 KiB");
-        assert_eq!(with_unit(1023 * 1024 + 1023), "1024.0 KiB");
-        assert_eq!(with_unit(49_894_824), "  47.6 MiB");
     }
 }

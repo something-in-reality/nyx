@@ -2,13 +2,13 @@
 
 use std::path::{self, Path, PathBuf};
 
-use ::store::Missing;
+use ::store::{Missing, with_unit};
 use anstream::eprintln;
 use anyhow::{Result, bail};
 use clap::Args;
 use serde_json::Value as Json;
 
-use super::{Installables, Target, build, prepare, print, store::with_unit};
+use super::{Installables, Target, build, prepare, print};
 use crate::options::Options;
 use crate::stores::Opened;
 
@@ -95,8 +95,8 @@ fn print_missing(missing: &Missing) {
     missing.builds.iter().for_each(|path| eprintln!("  {path}"));
     let sizes = format!(
         "({} download, {} unpacked)",
-        with_unit(missing.download_size).trim(),
-        with_unit(missing.nar_size).trim()
+        with_unit(missing.download_size),
+        with_unit(missing.nar_size)
     );
     match missing.copies.len() {
         0 => {}

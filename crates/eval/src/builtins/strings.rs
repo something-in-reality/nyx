@@ -46,8 +46,7 @@ pub(super) const BUILTINS: &[Builtin] = &[
     }),
     builtin("parseDrvName", 1, |evaluator, args, _| {
         let text = evaluator.force_text(args[0])?;
-        let is_version = |pair: &[u8]| pair[0] == b'-' && !pair[1].is_ascii_alphabetic();
-        let (name, version) = match text.windows(2).position(is_version) {
+        let (name, version) = match version_dash(text) {
             Some(dash) => (&text[..dash], &text[dash + 1..]),
             None => (text, &b""[..]),
         };
@@ -240,4 +239,15 @@ fn convert_hash<'e>(
         other => bail!(pos, "'{other}' is no hash format"),
     };
     Ok(evaluator.str(hash.encode(encoding).as_bytes()))
+}
+
+/// Splits the name of a package from its version, which starts after the first dash before something other than a letter.
+/// `builtins.parseDrvName` does the same.
+#[must_use]
+pub fn split_name(name: &str) -> (&str, &str) {
+    version_dash(name.as_bytes()).map_or((name, ""), |dash| (&name[..dash], &name[dash + 1..]))
+}
+
+fn version_dash(name: &[u8]) -> Option<usize> {
+    name.windows(2).position(|pair| pair[0] == b'-' && !pair[1].is_ascii_alphabetic())
 }

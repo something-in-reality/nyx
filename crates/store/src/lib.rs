@@ -27,7 +27,7 @@ pub use database::Relation;
 pub use derivation::{Derivation, HashModulo, Outputs, placeholder};
 pub use error::{Error, Result};
 pub use export::{export, import};
-pub use garbage::{Dead, Garbage, GarbageOptions};
+pub use garbage::{Dead, Garbage, GarbageOptions, with_unit};
 pub use hash::{Algorithm, Encoding, Hash, Hasher};
 pub use info::{Compression, NarInfo, PathInfo, PublicKey, SecretKey, Signature};
 pub use local::LocalStore;

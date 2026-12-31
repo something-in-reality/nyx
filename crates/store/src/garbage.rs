@@ -155,10 +155,20 @@ struct Unused {
     lock: Option<File>,
 }
 
-/// The number of bytes in MiB or GiB, rounded down to a tenth.
-fn with_unit(bytes: u64) -> String {
-    let (shift, unit) = if bytes < 1 << 30 { (20, "MiB") } else { (30, "GiB") };
-    format!("{}.{} {unit}", bytes >> shift, (bytes % (1 << shift) * 10) >> shift)
+/// The size with a unit so that the number is less than 1024, such as `47.6 MiB`.
+#[must_use]
+pub fn with_unit(size: u64) -> String {
+    #[expect(clippy::cast_precision_loss, reason = "one decimal place is printed")]
+    let mut number = size as f64 / 1024.0;
+    let mut units = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"].into_iter();
+    let mut unit = units.next().unwrap_or_default();
+    while number >= 1024.0
+        && let Some(next) = units.next()
+    {
+        number /= 1024.0;
+        unit = next;
+    }
+    format!("{number:.1} {unit}")
 }
 
 impl LocalStore {
@@ -439,6 +449,14 @@ mod tests {
 
     use super::*;
     use crate::{Algorithm, Derivation, Hash, HashModulo, Outputs, PathInfo, nar};
+
+    #[test]
+    fn sizes_have_units() {
+        assert_eq!(with_unit(0), "0.0 KiB");
+        assert_eq!(with_unit(1023 * 1024 + 1023), "1024.0 KiB");
+        assert_eq!(with_unit(49_894_824), "47.6 MiB");
+        assert_eq!(with_unit(20_000_000_000), "18.6 GiB");
+    }
 
     /// A process asks to keep a path, then adds it, and the collection goes on.
     #[test]

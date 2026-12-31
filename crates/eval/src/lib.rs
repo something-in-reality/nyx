@@ -115,6 +115,7 @@ mod syntax;
 mod thin;
 mod value;
 
+pub use builtins::split_name;
 pub use bumpalo::Bump as Arena;
 pub use data::{Data, Sources, Thunk};
 pub use error::{Error, ErrorKind};

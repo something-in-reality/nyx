@@ -286,9 +286,11 @@ impl Evaluation<'_> {
                         break Some(name);
                     }
                 };
-                let main = match main {
-                    Some(main) => main,
-                    None => without_version(&self.string(value, &["name"])?.unwrap_or_default()),
+                let main = if let Some(main) = main {
+                    main
+                } else {
+                    let name = self.string(value, &["name"])?.unwrap_or_default();
+                    eval::split_name(&name).0.to_owned()
                 };
                 Ok(Program {
                     path: format!("{output}/bin/{main}"),
@@ -315,13 +317,6 @@ impl Evaluation<'_> {
     }
 }
 
-/// A name without what follows the first dash before something other than a letter.
-fn without_version(name: &str) -> String {
-    let bytes = name.as_bytes();
-    let end = bytes.windows(2).position(|pair| pair[0] == b'-' && !pair[1].is_ascii_alphabetic());
-    name[..end.unwrap_or(name.len())].to_owned()
-}
-
 impl Run {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
         let OneInstallable { installable, evaluation } = &self.installable;
@@ -341,17 +336,5 @@ impl Fmt {
             command.env("PRJ_ROOT", root);
         }
         execute(command.args(&self.arguments))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn versions_begin_with_a_digit() {
-        assert_eq!(without_version("hello-2.12"), "hello");
-        assert_eq!(without_version("nix-direnv-3.2.0"), "nix-direnv");
-        assert_eq!(without_version("hello"), "hello");
     }
 }

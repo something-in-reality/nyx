@@ -10,6 +10,7 @@ mod lists;
 mod numbers;
 mod regex;
 mod strings;
+pub use strings::split_name;
 mod xml;
 
 pub(crate) use xml::general;
