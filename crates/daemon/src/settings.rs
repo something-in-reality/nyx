@@ -18,6 +18,28 @@ const FIXED: &[(&str, &str)] = &[
     ("trusted-substituters", ""),
 ];
 
+/// The settings about builds and collections, which a daemon does for its client. No other one is sent to it: it may be
+/// on another machine, and the access tokens are among them.
+const OF_DAEMONS: &[&str] = &[
+    "connect-timeout",
+    "cores",
+    "fallback",
+    "keep-derivations",
+    "keep-going",
+    "keep-outputs",
+    "log-lines",
+    "max-free",
+    "max-jobs",
+    "max-silent-time",
+    "min-free",
+    "sandbox-paths",
+    "substitute",
+    "substituters",
+    "system-features",
+    "timeout",
+    "trusted-public-keys",
+];
+
 /// The experimental features of Nix that are always on here.
 const FEATURES: &[&str] = &["flakes", "nix-command"];
 
@@ -146,11 +168,13 @@ impl Settings {
     ///
     /// If a file cannot be read, or a setting is unknown or has a wrong value.
     pub fn load() -> Result<Self> {
-        let mut settings = Self::default();
         let directory = env::var_os("NIX_CONF_DIR").map_or("/etc/nix".into(), PathBuf::from);
-        settings.include(&directory.join("nix.conf"), false)?;
-        if let Ok(text) = env::var("NIX_CONFIG") {
-            settings.apply(&text, Path::new("/"))?;
+        let mut lines = Vec::new();
+        include(&directory.join("nix.conf"), false, &mut lines)?;
+        lines.extend(Self::of_environment()?);
+        let mut settings = Self::default();
+        for (name, value) in lines {
+            settings.set(&name, &value)?;
         }
         Ok(settings)
     }
@@ -198,38 +222,22 @@ impl Settings {
         values
     }
 
-    /// The settings in the variable `NIX_CONFIG`, in order.
+    /// The settings in the variable `NIX_CONFIG` and the files that it includes, in order.
     ///
     /// # Errors
     ///
-    /// If a line is no setting.
+    /// If a line is no setting, or a file cannot be read.
     pub fn of_environment() -> Result<Vec<(String, String)>> {
-        let text = env::var("NIX_CONFIG").unwrap_or_default();
-        let lines = text.lines().filter_map(|line| parse_line(line).transpose());
-        let given = lines.map(|line| line.map(|(name, value)| (name.to_owned(), value.to_owned())));
-        given.collect()
+        let mut lines = Vec::new();
+        if let Ok(text) = env::var("NIX_CONFIG") {
+            read(&text, Path::new("/"), &mut lines)?;
+        }
+        Ok(lines)
     }
 
-    fn include(&mut self, path: &Path, is_required: bool) -> Result<()> {
-        match fs::read_to_string(path) {
-            Ok(text) => self.apply(&text, path.parent().unwrap_or(path)),
-            Err(error) if !is_required && error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(SettingsError::Io { path: path.to_owned(), source }),
-        }
-    }
-
-    /// Applies the lines of a file in `directory`.
-    fn apply(&mut self, text: &str, directory: &Path) -> Result<()> {
-        for line in text.lines() {
-            if let Some((include @ ("include" | "!include"), path)) =
-                line.trim().split_once(char::is_whitespace)
-            {
-                self.include(&directory.join(path.trim()), include == "include")?;
-            } else if let Some((name, value)) = parse_line(line)? {
-                self.set(name, value)?;
-            }
-        }
-        Ok(())
+    /// Whether the setting `name` is for the daemon that builds for a client.
+    pub(crate) fn is_of_daemon(name: &str) -> bool {
+        OF_DAEMONS.contains(&name.strip_prefix("extra-").unwrap_or(name))
     }
 
     /// Sets the setting `name`, or adds to it if the name starts with `extra-`.
@@ -332,6 +340,29 @@ impl Settings {
     }
 }
 
+/// Adds the settings in the file at `path`.
+fn include(path: &Path, is_required: bool, lines: &mut Vec<(String, String)>) -> Result<()> {
+    match fs::read_to_string(path) {
+        Ok(text) => read(&text, path.parent().unwrap_or(path), lines),
+        Err(error) if !is_required && error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(SettingsError::Io { path: path.to_owned(), source }),
+    }
+}
+
+/// Adds the settings in the text of a file in `directory`.
+fn read(text: &str, directory: &Path, lines: &mut Vec<(String, String)>) -> Result<()> {
+    for line in text.lines() {
+        if let Some((kind @ ("include" | "!include"), path)) =
+            line.trim().split_once(char::is_whitespace)
+        {
+            include(&directory.join(path.trim()), kind == "include", lines)?;
+        } else if let Some((name, value)) = parse_line(line)? {
+            lines.push((name.to_owned(), value.to_owned()));
+        }
+    }
+    Ok(())
+}
+
 /// The name and the value of the setting in a line, or `None` if there is nothing but a comment.
 fn parse_line(line: &str) -> Result<Option<(&str, &str)>> {
     let line = line.split('#').next().unwrap_or_default().trim();
@@ -395,7 +426,12 @@ mod tests {
                     extra-sandbox-paths = /a=/b /c\nmin-free = 2G\nmax-free=5\n";
         fs::write(&path, text.replace("max-free=5\n", "")).unwrap();
         let mut settings = Settings::default();
-        settings.include(&path, true).unwrap();
+        let mut lines = Vec::new();
+        // As in `NIX_CONFIG`.
+        read(&format!("include {}", path.display()), Path::new("/"), &mut lines).unwrap();
+        for (name, value) in &lines {
+            settings.set(name, value).unwrap();
+        }
         assert_eq!(settings.max_jobs, 3);
         assert_eq!(settings.substituters, ["a", "b", "c"]);
         assert_eq!(settings.access_tokens["github.com"], "a");
@@ -403,11 +439,16 @@ mod tests {
         assert_eq!(settings.sandbox_paths[Path::new("/c")], Path::new("/c"));
         assert_eq!(settings.min_free, 2 << 30);
 
-        assert!(matches!(
-            settings.apply("max-free=5", Path::new("/")),
-            Err(SettingsError::Syntax(_))
-        ));
-        settings.include(&directory.path().join("missing"), true).unwrap_err();
+        let syntax = read("max-free=5", Path::new("/"), &mut lines);
+        assert!(matches!(syntax, Err(SettingsError::Syntax(_))));
+        include(&directory.path().join("missing"), true, &mut lines).unwrap_err();
+    }
+
+    #[test]
+    fn daemons_have_settings_of_this_name() {
+        let mut settings = Settings::default().values();
+        settings.insert("system-features", String::new());
+        assert!(OF_DAEMONS.iter().all(|name| settings.contains_key(name)));
     }
 
     /// Every setting that is shown can be set to its value.

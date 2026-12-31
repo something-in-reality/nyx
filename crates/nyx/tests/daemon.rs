@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -592,6 +593,64 @@ fn connections_of_a_user() {
         assert!(Instant::now() < end, "a connection that has ended still counts");
         clients.extend(is_served());
     }
+}
+
+/// What a client says does not remove the limit of the daemon, and that of the client counts for it.
+#[test]
+#[ignore = "runs nix"]
+fn limits_of_the_daemon_and_the_client() {
+    let nyx = env!("CARGO_BIN_EXE_nyx");
+    let build = |root: &Root, daemon: &Daemon, program: &str, options: &[&str]| {
+        let arguments = [&["build", "--no-link", "-f", ".", "slow"], options].concat();
+        let mut client = root.client(daemon, program, &arguments);
+        // It may be on another machine.
+        let output = client.env("NIX_CONF_DIR", root.path("others")).output().unwrap();
+        assert!(!output.status.success());
+        errors(&output)
+    };
+    let root = Root::new();
+    let settings = root.path("settings/nix.conf");
+    let text = fs::read_to_string(&settings).unwrap();
+    fs::create_dir(root.path("others")).unwrap();
+    fs::write(root.path("others/nix.conf"), &text).unwrap();
+    let daemon = root.serve(Kind::Nyx, None);
+    let limit = ["--max-silent-time", "2"];
+    assert!(build(&root, &daemon, nyx, &limit).contains("timed out after 2 seconds of silence"));
+    drop(daemon);
+    fs::write(&settings, format!("{text}max-silent-time = 1\n")).unwrap();
+    let daemon = root.serve(Kind::Nyx, None);
+    for program in [nyx, "nix"] {
+        let errors = build(&root, &daemon, program, &["--option", "cores", "2"]);
+        assert!(errors.contains("timed out after 1 seconds of silence"), "{program}: {errors}");
+    }
+    root.check();
+}
+
+/// A daemon may be on another machine, and gets what is about builds only.
+#[test]
+fn access_tokens_stay_here() {
+    let root = Root::new();
+    drop(root.store());
+    let sent = root.path("sent");
+    fs::create_dir(root.path("bin")).unwrap();
+    let ssh = format!(
+        "#!/bin/sh\ncat | tee {} | {} --store {} daemon --stdio | cat\n",
+        sent.display(),
+        env!("CARGO_BIN_EXE_nyx"),
+        root.path("store").display(),
+    );
+    fs::write(root.path("bin/ssh"), ssh).unwrap();
+    fs::set_permissions(root.path("bin/ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", root.path("bin").display(), std::env::var("PATH").unwrap());
+    let mut client = Command::new(env!("CARGO_BIN_EXE_nyx"));
+    client.args(["--store", "ssh-ng://there", "--option", "access-tokens", "github.com=secret-1"]);
+    client.args(["--option", "cores", "3", "path-info", "--all"]).env("PATH", path);
+    client.env("NIX_CONFIG", "access-tokens = github.com=secret-2");
+    let output = client.env("NIX_CONF_DIR", root.path("settings")).output().unwrap();
+    assert!(output.status.success(), "{}", errors(&output));
+    let sent = fs::read(sent).unwrap();
+    let is_sent = |text: &[u8]| sent.windows(text.len()).any(|part| part == text);
+    assert!(is_sent(b"cores") && !is_sent(b"secret") && !is_sent(b"access-tokens"));
 }
 
 /// Any user can register one. It ends no collection, and every command names it.

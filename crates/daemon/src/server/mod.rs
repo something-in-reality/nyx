@@ -475,8 +475,10 @@ impl Session {
             warnings.push("nyx does not keep the directories of failed builds".to_owned());
         }
         settings.keep_going = options.keep_going;
-        settings.max_silent_time =
-            u64::try_from(options.max_silent_time).map_or(Duration::ZERO, Duration::from_secs);
+        // A client that has no limit sends 0.
+        if let Ok(time @ 1..) = u64::try_from(options.max_silent_time) {
+            settings.max_silent_time = Duration::from_secs(time);
+        }
         settings.fallback = options.try_fallback;
         settings.max_jobs = usize::try_from(options.max_build_jobs).unwrap_or(usize::MAX);
         settings.cores = usize::try_from(options.build_cores).unwrap_or_default();

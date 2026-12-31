@@ -18,7 +18,7 @@ mod settings;
 pub use server::{Server, open_store};
 pub use settings::{Settings, SettingsError};
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::Write;
@@ -145,8 +145,9 @@ impl Daemon {
         Self::new(ours, None, Some(child), log)
     }
 
-    /// Lets the daemon use settings that the user has `given`, for this connection. The others are those of the daemon,
-    /// if it is that of nyx. That of Nix also takes some of `settings`, which are all of this program.
+    /// Lets the daemon use settings that the user has `given`, for this connection, as far as they are about builds and
+    /// collections. The others are those of the daemon, if it is that of nyx. That of Nix also takes some of `settings`,
+    /// which are all of this program.
     ///
     /// A daemon ignores what an untrusted user may not set, and says so in the log.
     ///
@@ -154,6 +155,9 @@ impl Daemon {
     ///
     /// If the connection fails.
     pub fn configure(&self, settings: &Settings, given: &[(String, String)]) -> store::Result<()> {
+        let given = given.iter().filter(|(name, _)| Settings::is_of_daemon(name));
+        let given: BTreeMap<_, _> =
+            given.map(|(name, value)| (name.clone(), value.clone().into())).collect();
         if given.is_empty() {
             return Ok(());
         }
@@ -163,8 +167,8 @@ impl Daemon {
         options.max_build_jobs = settings.max_jobs.try_into().unwrap_or(u32::MAX);
         options.build_cores = settings.cores.try_into().unwrap_or(u32::MAX);
         options.use_substitutes = settings.substitute;
-        options.other_settings =
-            given.iter().map(|(name, value)| (name.clone(), value.clone().into())).collect();
+        options.max_silent_time = settings.max_silent_time.as_secs().try_into().unwrap_or_default();
+        options.other_settings = given;
         self.call(async |client| self.follow(client.set_options(&options)).await)
     }
 
