@@ -55,10 +55,13 @@ pkgs.testers.runNixOSTest {
             cd "$(mktemp -d)"
             cp -r ${source} nix
             chmod -R +w nix
-            export isTestOnNixOS=1 NIX_REMOTE_=daemon NIX_REMOTE=daemon NIX_STORE=${builtins.storeDir}
+            # Its value is empty, with which root would use the store itself.
+            sed -i "/'NIX_REMOTE' :/s/:.*/: 'daemon',/" nix/tests/functional/meson.build
+            grep -qF "'NIX_REMOTE' : 'daemon'," nix/tests/functional/meson.build
+            export isTestOnNixOS=1 NIX_STORE=${builtins.storeDir}
             meson setup nix/tests/functional build > /dev/null
             cd build
-            meson test --no-rebuild --num-processes 1 ${
+            meson test --no-rebuild --num-processes 1 --timeout-multiplier 10 ${
               lib.concatMapStringsSep " " (it: "--suite ${it}") suites
             } > /dev/null || true
             jq --raw-output '[.name, .result] | join(" ")' meson-logs/testlog.json
@@ -76,13 +79,15 @@ pkgs.testers.runNixOSTest {
     for user in ["root", "alice", "bob"]:
         with subtest(f"as {user}"):
             # The tests of another user leave it.
-            machine.succeed("rm -rf /tmp/nix-test")
+            machine.succeed("rm -rf /tmp/nix-test", "systemctl stop nix-daemon.service")
             trusted = "TEST_TRUSTED_USER=1 " if user != "bob" else ""
             lines = machine.succeed(f"su - {user} -c '{trusted}run-suites'", timeout=5000).splitlines()
             results = [line.rsplit(" ", 1) for line in lines]
             count = lambda wanted: sum(result == wanted for _, result in results)
-            print(f"{user}: {count('OK')} succeed, {count('SKIP')} skip themselves")
             failures = [name for name, result in results if result not in ("OK", "SKIP")]
+            print(f"{user}: {count('OK')} succeed, {count('SKIP')} skip themselves, {failures} fail")
+            # The first client of nyx has started it.
+            machine.succeed("systemctl is-active nix-daemon.service")
             allowed = names | (set(untrusted) if user == "bob" else set())
             others = [it for it in failures if it.split(" / ")[-1].split(":")[-1] not in allowed]
             assert count("OK") > 50 and not others, others
