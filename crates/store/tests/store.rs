@@ -6,16 +6,19 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::TcpListener;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use common::{fill, some};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use store::{
-    Error, Event, GarbageOptions, LocalStore, Method, PathInfo, Signatures, Store as _, StorePath,
-    copy, nar, set_profile,
+    Algorithm, BinaryCache, Compression, Error, Event, GarbageOptions, LocalStore, Method, NarInfo,
+    PathInfo, Signatures, Store as _, StorePath, copy, nar, set_profile,
 };
 
 /// Checks that each valid path has its files and its references.
@@ -177,7 +180,7 @@ fn what_is_added_is_checked() {
     let add = |info: &PathInfo, contents: &[u8]| store.add(info, nar::of_file(contents).as_slice());
     assert!(matches!(add(&info, b"CONTENTS"), Err(Error::Contents(_))));
     assert!(matches!(add(&info, b"longer contents"), Err(Error::Contents(_) | Error::Stream(_))));
-    let other = store::Hash::of(store::Algorithm::Sha256, nar::of_file(b"CONTENTS"));
+    let other = store::Hash::of(Algorithm::Sha256, nar::of_file(b"CONTENTS"));
     let wrong = PathInfo { nar_hash: other, ..info.clone() };
     assert!(matches!(add(&wrong, b"CONTENTS"), Err(Error::Contents(_))));
     assert!(!store.is_valid(&path).unwrap());
@@ -241,4 +244,140 @@ fn copies_have_their_closure_and_their_signatures() {
         }
     }
     check(&to);
+}
+
+/// Serves the files in `directory` over HTTP until `fails` says that a request does.
+fn serve(directory: &Path, fails: impl Fn(&str) -> bool + Send + 'static) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let directory = directory.to_owned();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let name = line.split(' ').nth(1).unwrap().trim_start_matches('/').to_owned();
+            let (status, contents) = match fs::read(directory.join(&name)) {
+                _ if fails(&name) => ("503 Service Unavailable", Vec::new()),
+                Ok(contents) => ("200 OK", contents),
+                Err(_) => ("404 Not Found", Vec::new()),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                contents.len()
+            );
+            // The client may leave.
+            let _ = stream.write_all(&[head.as_bytes(), &contents].concat());
+        }
+    });
+    url
+}
+
+/// Writes the closure of `path` as a binary cache without compression.
+fn write_cache(store: &LocalStore, path: &StorePath, directory: &Path) {
+    for info in store.closure(&[path.clone()].into()).unwrap() {
+        let mut archive = Vec::new();
+        store.archive(&info.path, &mut archive).unwrap();
+        let hash = info.path.hash_part().to_owned();
+        let url = format!("{hash}.nar");
+        fs::write(directory.join(&url), archive).unwrap();
+        let compression = Compression::None;
+        let info = NarInfo { info, url, compression, file_hash: None, file_size: None };
+        fs::write(directory.join(format!("{hash}.narinfo")), info.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn a_cache_that_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    let from = LocalStore::open(directory.path().join("from")).unwrap();
+    let reference = from.add_text("reference", b"", BTreeSet::new()).unwrap();
+    let path = from.add_text("path", b"", [reference.clone()].into()).unwrap();
+    let other = from.add_text("other", b"", BTreeSet::new()).unwrap();
+    let files = directory.path().join("files");
+    fs::create_dir(&files).unwrap();
+    write_cache(&from, &path, &files);
+    write_cache(&from, &other, &files);
+    let wanted = BTreeSet::from([path.clone(), other.clone()]);
+    let substitute = |name: &str, cache: BinaryCache| {
+        let to = LocalStore::open(directory.path().join(name)).unwrap();
+        let messages = Mutex::new(Vec::new());
+        let log = |event: Event<'_>| {
+            if let Event::Message(message) = event {
+                messages.lock().unwrap().push(message.to_owned());
+            }
+        };
+        let missing = to.substitute(&[cache], wanted.clone(), &log);
+        check(&to);
+        (missing, messages.into_inner().unwrap())
+    };
+
+    // One failure is followed by another attempt.
+    let failures = AtomicUsize::new(0);
+    let url = serve(&files, move |_| failures.fetch_add(1, Ordering::Relaxed).is_multiple_of(3));
+    let (missing, messages) = substitute("again", BinaryCache::new(&url, Vec::new()));
+    assert!(missing.unwrap().is_empty() && messages.is_empty());
+
+    let url = serve(&files, |_| true);
+    substitute("down", BinaryCache::new(&url, Vec::new())).0.unwrap_err();
+    let (missing, messages) = substitute("down", BinaryCache::new(&url, Vec::new()).optional());
+    assert_eq!(missing.unwrap(), wanted);
+    assert!(messages.len() == 1 && messages[0].contains("503"), "{messages:?}");
+
+    // Without one archive, what needs it is missing, and nothing else.
+    let archive = format!("{}.nar", reference.hash_part());
+    let url = serve(&files, move |name| name == archive);
+    let (missing, messages) = substitute("partial", BinaryCache::new(&url, Vec::new()).optional());
+    assert_eq!(missing.unwrap(), BTreeSet::from([path]));
+    assert!(messages.len() == 1 && messages[0].contains(&*reference.to_string()), "{messages:?}");
+}
+
+#[test]
+fn certain_paths_are_deleted() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = LocalStore::open(directory.path()).unwrap();
+    let reference = store.add_text("reference", b"", BTreeSet::new()).unwrap();
+    let path = store.add_text("path", b"", [reference.clone()].into()).unwrap();
+    let kept = store.add_text("kept", b"", BTreeSet::new()).unwrap();
+    store.add_root(&directory.path().join("root"), &kept).unwrap();
+    let delete = |paths: &[&StorePath]| store.delete(&paths.iter().copied().cloned().collect());
+    for refused in [&reference, &kept] {
+        assert!(matches!(delete(&[refused]), Err(Error::InUse(path)) if path == *refused));
+    }
+    let other = LocalStore::open(directory.path()).unwrap();
+    other.add_temp_root(&path).unwrap();
+    assert!(matches!(delete(&[&path]), Err(Error::InUse(_))));
+    drop(other);
+    let garbage = delete(&[&reference, &path]).unwrap();
+    assert_eq!(garbage.paths, [path, reference]);
+    assert_eq!(store.paths().unwrap(), [kept].into());
+    check(&store);
+}
+
+#[test]
+fn contents_give_the_paths_of_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source");
+    fs::write(&source, "contents").unwrap();
+    let [files, contents] = ["files", "contents"].map(|name| directory.path().join(name));
+    let [files, contents] = [files, contents].map(|root| LocalStore::open(root).unwrap());
+    let mut archive = Vec::new();
+    nar::dump(&source, &mut archive).unwrap();
+    for (method, bytes) in [(Method::Nar, &*archive), (Method::Flat, b"contents")] {
+        let path = files.add_files("source", &source, method, &|_| true).unwrap();
+        let method = (method, Algorithm::Sha256);
+        let info = contents.add_contents("source", method, BTreeSet::new(), bytes).unwrap();
+        assert_eq!(info.path, path);
+        assert_eq!(contents.info(&path).unwrap(), files.info(&path).unwrap());
+    }
+    let text = files.add_text("text", b"contents", BTreeSet::new()).unwrap();
+    let method = (Method::Text, Algorithm::Sha256);
+    let info = contents.add_contents("text", method, BTreeSet::new(), &b"contents"[..]).unwrap();
+    assert_eq!(info.path, text);
+    let broken =
+        contents.add_contents("a", (Method::Nar, Algorithm::Sha1), BTreeSet::new(), &b"x"[..]);
+    broken.unwrap_err();
+    check(&contents);
+    let names = fs::read_dir(directory.path().join("contents/nix/store")).unwrap();
+    assert_eq!(names.count(), 4, "three paths and `.links`");
 }

@@ -304,6 +304,8 @@ pub enum Event<'a> {
     Building(&'a StorePath),
     /// The builder of a derivation has written this.
     Output(&'a StorePath, &'a [u8]),
+    /// The copy or the builder has ended. Stores on other machines and daemons do not report this.
+    Done(&'a StorePath),
     /// A message for the user.
     Message(&'a str),
 }
@@ -317,6 +319,7 @@ impl fmt::Display for Event<'_> {
             Self::Output(path, output) => {
                 write!(f, "{}> {}", name(path), String::from_utf8_lossy(output).trim_end())
             }
+            Self::Done(path) => write!(f, "done with {}", name(path)),
             Self::Message(message) => f.write_str(message),
         }
     }

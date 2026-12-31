@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, named_params};
 
-use crate::{ContentAddress, Encoding, Error, PathInfo, Result, StorePath};
+use crate::{ContentAddress, Encoding, Error, PathInfo, Result, Signature, StorePath};
 
 /// How the paths that [`Database::related`] returns relate to the given one.
 #[derive(Clone, Copy, Debug)]
@@ -141,6 +141,14 @@ impl Database {
         }))
     }
 
+    /// The time at which `path` became valid, in seconds since 1970.
+    pub(crate) fn time(&self, path: &StorePath) -> Result<Option<i64>> {
+        let mut query = self
+            .connection
+            .prepare_cached("SELECT registrationTime FROM ValidPaths WHERE path = ?1")?;
+        Ok(query.query_row([path.to_string()], |row| row.get(0)).optional()?)
+    }
+
     pub(crate) fn related(&self, path: &StorePath, relation: Relation) -> Result<Vec<StorePath>> {
         let mut query = self.connection.prepare_cached(relation.query())?;
         let mut rows = query.query([path.to_string()])?;
@@ -209,6 +217,24 @@ impl Database {
         }
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Adds `signatures` to those of a valid path.
+    pub(crate) fn sign(&mut self, path: &StorePath, signatures: &[Signature]) -> Result<()> {
+        let transaction =
+            self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let known: Option<Option<String>> = transaction
+            .query_row("SELECT sigs FROM ValidPaths WHERE path = ?1", [path.to_string()], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let known = known.ok_or_else(|| Error::NotValid(path.clone()))?.unwrap_or_default();
+        let mut all: BTreeSet<_> = known.split_ascii_whitespace().map(str::to_owned).collect();
+        all.extend(signatures.iter().map(ToString::to_string));
+        let all = all.into_iter().collect::<Vec<_>>().join(" ");
+        transaction
+            .execute("UPDATE ValidPaths SET sigs = ?2 WHERE path = ?1", [path.to_string(), all])?;
+        Ok(transaction.commit()?)
     }
 
     /// Makes a path invalid, unless another valid path refers to it. Returns whether it is invalid now.

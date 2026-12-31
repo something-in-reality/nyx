@@ -36,6 +36,11 @@ pub enum Error {
     /// A path is not valid in the store.
     #[error("{0} is not valid")]
     NotValid(StorePath),
+    /// A path cannot be deleted, because it is a root, or something that is not deleted refers to it.
+    #[error(
+        "cannot delete {0}, as it is still alive; `nix-store --query --roots` and `--referrers` show why"
+    )]
+    InUse(StorePath),
     /// The contents of a path are not those that are recorded or that its name requires.
     #[error("{0} has other contents than expected")]
     Contents(StorePath),

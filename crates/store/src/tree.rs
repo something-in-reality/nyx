@@ -1,6 +1,6 @@
 //! Operations on file system trees in the store directory.
 
-use std::fs::{self, Metadata, Permissions};
+use std::fs::{self, File, Metadata, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, lchown};
 use std::path::Path;
@@ -11,6 +11,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 use rustix::process::{getegid, geteuid};
+use tempfile::TempDir;
 
 use crate::Result;
 use crate::error::IoContext as _;
@@ -104,6 +105,24 @@ pub fn remove(path: &Path) -> Result<u64> {
         fs::remove_file(path).at(path)?;
     }
     Ok(freed)
+}
+
+/// Creates a directory in the store that the garbage collector leaves while the result exists, and
+/// returns it with its lock.
+pub(crate) fn temporary_directory(store: &Path) -> Result<(TempDir, File)> {
+    loop {
+        let directory = TempDir::with_prefix_in("tmp-", store).at(store)?;
+        let path = directory.path();
+        // The collector may have removed it before it was locked.
+        let lock = match File::open(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            lock => lock.at(path)?,
+        };
+        lock.lock_shared().at(path)?;
+        if path.exists() {
+            return Ok((directory, lock));
+        }
+    }
 }
 
 /// Calls `visit` for `path` and everything in it, for each directory before its entries.

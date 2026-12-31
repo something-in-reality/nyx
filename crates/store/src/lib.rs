@@ -19,7 +19,7 @@ mod roots;
 mod store;
 mod tree;
 
-pub use cache::BinaryCache;
+pub use cache::{BinaryCache, Substitutes};
 pub use derivation::{Derivation, HashModulo, Outputs, placeholder};
 pub use error::{Error, Result};
 pub use export::{export, import};

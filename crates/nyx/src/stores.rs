@@ -170,7 +170,7 @@ fn log(prints_output: bool) -> Log {
                 line.drain(..=end);
             }
         }
-        Event::Output(..) => {}
+        Event::Output(..) | Event::Done(_) => {}
     })
 }
 

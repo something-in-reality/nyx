@@ -1,6 +1,6 @@
 //! What the garbage collector keeps: links, running processes and the paths that a process uses.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
@@ -23,6 +23,7 @@ use crate::{Algorithm, Encoding, Error, Hash, Result, STORE_DIR, StorePath};
 /// ones from its socket.
 #[derive(Debug)]
 pub(crate) struct TempRoots {
+    known: HashSet<StorePath>,
     file: LockFile,
     gc_lock: File,
     socket: PathBuf,
@@ -41,23 +42,34 @@ impl TempRoots {
             _ => {}
         }
         Ok(Self {
+            known: HashSet::new(),
             file: LockFile::acquire(path)?,
             gc_lock: lock::open(&state.join("gc.lock"))?,
             socket: socket(state),
         })
     }
 
+    /// The file in which the paths are.
+    pub(crate) fn path(&self) -> &Path {
+        &self.file.path
+    }
+
     /// Keeps `path` until `self` is dropped, whether it is valid or not.
     pub(crate) fn add(&mut self, path: &StorePath) -> Result<()> {
+        if self.known.contains(path) {
+            return Ok(());
+        }
         // A collection that starts from here on reads the file.
         self.file.file.write_all(format!("{path}\0").as_bytes()).at(&self.file.path)?;
         while self.gc_lock.try_lock_shared().is_err() {
             if request(&self.socket, path).is_ok() {
+                self.known.insert(path.clone());
                 return Ok(());
             }
             // The collector has not opened its socket yet, or has ended.
             thread::sleep(Duration::from_millis(10));
         }
+        self.known.insert(path.clone());
         self.gc_lock.unlock().at(&self.file.path)
     }
 }
@@ -278,12 +290,13 @@ fn find_in_text(text: &[u8], source: &Path, roots: &mut BTreeSet<(StorePath, Pat
 pub(crate) fn add(state: &Path, link: &Path, path: &StorePath) -> Result<()> {
     let link = std::path::absolute(link).at(link)?;
     replace_link(Path::new(&path.to_string()), &link)?;
-    let roots = state.join("gcroots");
-    if !link.starts_with(&roots) {
-        let name = Hash::of(Algorithm::Sha1, link.as_os_str().as_bytes()).encode(Encoding::Nix32);
-        replace_link(&link, &roots.join("auto").join(name))?;
-    }
-    Ok(())
+    if link.starts_with(state.join("gcroots")) { Ok(()) } else { add_indirect(state, &link) }
+}
+
+/// Lets the garbage collector find `link`.
+pub(crate) fn add_indirect(state: &Path, link: &Path) -> Result<()> {
+    let name = Hash::of(Algorithm::Sha1, link.as_os_str().as_bytes()).encode(Encoding::Nix32);
+    replace_link(link, &state.join("gcroots/auto").join(name))
 }
 
 /// Makes `link` a link to `target`, in place of another link if there is one.

@@ -349,6 +349,8 @@ fn binary_cache() {
         // A closure that is not complete in the cache is not copied.
         let missing = paths.iter().find(|path| **path != shell).unwrap();
         fs::remove_file(cache.join(format!("{}.narinfo", missing.hash_part()))).unwrap();
+        // The other one remembers what it was told.
+        let trusted = BinaryCache::new(&url, vec![public.clone()]);
         let to = LocalStore::open(directory.path().join(format!("partial-{compression}"))).unwrap();
         assert_eq!(
             to.substitute(&[trusted], [shell.clone()], &|_| {}).unwrap(),

@@ -1,15 +1,25 @@
 //! Garbage collection.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::ops::Range;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::{fmt, io};
+
+use rustix::fs::{FallocateFlags, fallocate, statvfs};
 
 use crate::database::Relation;
 use crate::error::IoContext as _;
 use crate::roots::{self, Requests};
-use crate::{LocalStore, Result, Store as _, StorePath, lock, tree};
+use crate::{Error, Event, LocalStore, Log, Result, Store as _, StorePath, lock, tree};
+
+/// A file that only takes space, as in Nix, and its size.
+const RESERVED: &str = "db/reserved";
+const RESERVED_SIZE: u64 = 8 << 20;
 
 /// What [`LocalStore::collect_garbage`] keeps apart from the closure of the roots.
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +37,26 @@ impl Default for GarbageOptions {
     /// collection.
     fn default() -> Self {
         Self { keep_derivations: true, keep_outputs: false, max_freed: u64::MAX }
+    }
+}
+
+/// The collections that a store starts by itself; see [`LocalStore::with_free_space`].
+pub(crate) struct FreeSpace {
+    limits: Range<u64>,
+    options: GarbageOptions,
+    log: Log,
+    /// The number of bytes that were free after the last collection.
+    last: Mutex<u64>,
+}
+
+impl fmt::Debug for FreeSpace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { limits, options, log: _, last } = self;
+        f.debug_struct("FreeSpace")
+            .field("limits", limits)
+            .field("options", options)
+            .field("last", last)
+            .finish()
     }
 }
 
@@ -86,6 +116,12 @@ impl Live<'_> {
     }
 }
 
+/// The number of bytes in MiB or GiB, rounded down to a tenth.
+fn with_unit(bytes: u64) -> String {
+    let (shift, unit) = if bytes < 1 << 30 { (20, "MiB") } else { (30, "GiB") };
+    format!("{}.{} {unit}", bytes >> shift, (bytes % (1 << shift) * 10) >> shift)
+}
+
 impl LocalStore {
     /// The valid paths that [`LocalStore::collect_garbage`] would remove.
     ///
@@ -93,16 +129,23 @@ impl LocalStore {
     ///
     /// If the roots or the database cannot be read.
     pub fn dead_paths(&self, options: GarbageOptions) -> Result<Vec<StorePath>> {
-        let live = self.live(options)?;
+        let live = self.live(options, |_| true)?;
         let mut paths = self.paths()?;
         paths.retain(|path| !live.contains(path));
         Ok(paths.into_iter().collect())
     }
 
-    fn live(&self, options: GarbageOptions) -> Result<Live<'_>> {
+    /// What the roots need of which `is_counted` accepts the file.
+    fn live(
+        &self,
+        options: GarbageOptions,
+        is_counted: impl Fn(&Path) -> bool,
+    ) -> Result<Live<'_>> {
         let mut live = Live { store: self, options, hash_parts: HashSet::new() };
-        for (root, _) in roots::find(self.state_dir())? {
-            live.keep(root)?;
+        for (root, file) in roots::find(self.state_dir())? {
+            if is_counted(&file) {
+                live.keep(root)?;
+            }
         }
         Ok(live)
     }
@@ -120,13 +163,145 @@ impl LocalStore {
     ///
     /// If the roots cannot be read, or removing a path fails. The paths that remain are valid.
     pub fn collect_garbage(&self, options: GarbageOptions) -> Result<Garbage> {
+        self.collect(&self.lock_collections()?, options)
+    }
+
+    /// Removes `paths`, whether or not they are valid, and the unused files in `.links`.
+    ///
+    /// What this store itself has registered with [`LocalStore::add_temp_root`] is not kept.
+    ///
+    /// # Errors
+    ///
+    /// If a path is a root, or a path that is not one of `paths` refers to it, which is
+    /// [`Error::InUse`]. The paths that were removed before are gone.
+    pub fn delete(&self, paths: &BTreeSet<StorePath>) -> Result<Garbage> {
+        // A thread that adds a root meanwhile waits for the collection with this in use.
+        let own = self.temp_roots_file();
+        let _lock = self.lock_collections()?;
+        let mut requests = Requests::listen(self.state_dir())?;
+        let options =
+            GarbageOptions { keep_derivations: false, keep_outputs: false, max_freed: u64::MAX };
+        let mut live = self.live(options, |file| own.as_deref() != Some(file))?;
+        let mut garbage = Garbage::default();
+        let mut waiting: Vec<_> = paths.iter().cloned().collect();
+        while let Some(path) = waiting.pop() {
+            requests.serve(|path| live.keep(path))?;
+            if live.contains(&path) {
+                return Err(Error::InUse(path));
+            }
+            if !self.is_valid(&path)? {
+                garbage.freed += self.remove_unused(path.base_name().as_ref(), &live)?;
+                continue;
+            }
+            let referrers = self.referrers(&path)?.into_iter().filter(|other| *other != path);
+            let referrers: Vec<_> = referrers.collect();
+            if !referrers.iter().all(|referrer| paths.contains(referrer)) {
+                return Err(Error::InUse(path));
+            }
+            if self.database().invalidate(&path)? {
+                garbage.freed += tree::remove(&self.real_path(&path))?;
+                garbage.paths.push(path);
+            } else {
+                waiting.push(path);
+                waiting.extend(referrers);
+            }
+        }
+        garbage.freed += self.remove_unused_links()?;
+        Ok(garbage)
+    }
+
+    /// Collects garbage by itself from now on, before a path is added or built and fewer than
+    /// `limits.start` bytes are free on the disk, until `limits.end` are. `log` is told about each
+    /// collection.
+    ///
+    /// If a collection frees too little, the next one starts when more has been written.
+    #[must_use]
+    pub fn with_free_space(
+        mut self,
+        limits: Range<u64>,
+        options: GarbageOptions,
+        log: Log,
+    ) -> Self {
+        self.free_space = Some(FreeSpace { limits, options, log, last: Mutex::new(u64::MAX) });
+        self
+    }
+
+    /// Collects garbage if there is too little space for `purpose`, such as `building a`; see
+    /// [`LocalStore::with_free_space`].
+    ///
+    /// # Errors
+    ///
+    /// If the collection fails.
+    pub fn make_space(&self, purpose: impl fmt::Display) -> Result<()> {
+        let Some(FreeSpace { limits, options, log, last }) = &self.free_space else {
+            return Ok(());
+        };
+        let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_needed = |free: u64| free < limits.start && free < *last / 100 * 97;
+        if !is_needed(self.free_bytes()?) {
+            return Ok(());
+        }
+        let lock = self.lock_collections()?;
+        // Another process may have collected garbage meanwhile.
+        let free = self.free_bytes()?;
+        if !is_needed(free) {
+            return Ok(());
+        }
+        log(Event::Message(&format!(
+            "collecting garbage before {purpose}: {} are free, and min-free is {}",
+            with_unit(free),
+            with_unit(limits.start)
+        )));
+        let max_freed = limits.end.saturating_sub(free);
+        let garbage = self.collect(&lock, GarbageOptions { max_freed, ..*options })?;
+        *last = self.free_bytes()?;
+        log(Event::Message(&format!(
+            "the collection has deleted {} paths and freed {}",
+            garbage.paths.len(),
+            with_unit(garbage.freed)
+        )));
+        Ok(())
+    }
+
+    /// The number of bytes that are free on the disk of the store.
+    fn free_bytes(&self) -> Result<u64> {
+        let directory = self.store_dir();
+        let status = statvfs(directory).map_err(io::Error::from).at(directory)?;
+        Ok(status.f_bavail * status.f_frsize)
+    }
+
+    /// Waits until no other process collects garbage, and keeps others from it. Frees the space that
+    /// a collection needs on a full disk.
+    fn lock_collections(&self) -> Result<File> {
+        let path = self.state_dir().join("gc.lock");
+        let lock = lock::open(&path)?;
+        lock.lock().at(&path)?;
+        let reserved = self.state_dir().join(RESERVED);
+        match fs::remove_file(&reserved) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error).at(&reserved)?,
+            _ => {}
+        }
+        Ok(lock)
+    }
+
+    /// Reserves space for a collection, unless that is done or there is none.
+    pub(crate) fn reserve_space(&self) {
+        let path = self.state_dir().join(RESERVED);
+        let is_reserved = path.metadata().is_ok_and(|metadata| metadata.len() == RESERVED_SIZE);
+        if !is_reserved
+            && let Ok(file) = lock::open(&path)
+            && fallocate(&file, FallocateFlags::empty(), 0, RESERVED_SIZE).is_err()
+        {
+            let _ = fs::remove_file(&path);
+        }
+    }
+
+    fn collect(&self, _lock: &File, options: GarbageOptions) -> Result<Garbage> {
         let state = self.state_dir();
-        let gc_lock = lock::open(&state.join("gc.lock"))?;
-        gc_lock.lock().at(state)?;
         let mut requests = Requests::listen(state)?;
         roots::remove_stale(state)?;
 
-        let mut live = self.live(options)?;
+        let mut live = self.live(options, |_| true)?;
         let mut garbage = Garbage::default();
         // A path is removed after its referrers, so every valid path keeps its references.
         let mut paths: Vec<_> = self.paths()?.into_iter().collect();
@@ -143,8 +318,8 @@ impl LocalStore {
                 continue;
             }
             if !self.database().invalidate(&path)? {
-                let referrers = self.database().related(&path, Relation::Referrer)?;
-                let referrers = referrers.into_iter().filter(|referrer| *referrer != path);
+                let referrers =
+                    self.referrers(&path)?.into_iter().filter(|referrer| *referrer != path);
                 let referrers: Vec<_> = referrers.collect();
                 paths.push(path);
                 paths.extend(referrers);
@@ -180,16 +355,23 @@ impl LocalStore {
             return Ok(0);
         }
         let path = self.store_dir().join(name);
+        let is_gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
         let mut directory = None;
         if name.as_bytes().starts_with(b"tmp-") && path.is_dir() {
-            // The process that made it may remove it meanwhile.
-            directory = File::open(&path).ok();
+            directory = match File::open(&path) {
+                Err(error) if is_gone(&error) => return Ok(0),
+                directory => Some(directory.at(&path)?),
+            };
         }
         // A process that waits for the lock gets it after the directory is removed.
         if directory.as_ref().is_some_and(|directory| directory.try_lock().is_err()) {
             return Ok(0);
         }
-        tree::remove(&path)
+        match tree::remove(&path) {
+            // The process that made it has removed it before it was locked here.
+            Err(Error::Io { source, .. }) if directory.is_some() && is_gone(&source) => Ok(0),
+            result => result,
+        }
     }
 
     /// Removes the files in `.links`, through which Nix shares equal files, that no path has.
@@ -243,11 +425,11 @@ mod tests {
         drop(process);
 
         let store = LocalStore::open(directory.path()).unwrap();
-        let mut live = store.live(GarbageOptions::default()).unwrap();
+        let mut live = store.live(GarbageOptions::default(), |_| true).unwrap();
         live.keep(output.clone()).unwrap();
         let options =
             GarbageOptions { keep_derivations: false, keep_outputs: true, max_freed: u64::MAX };
-        let mut with_outputs = store.live(options).unwrap();
+        let mut with_outputs = store.live(options, |_| true).unwrap();
         with_outputs.keep(derivation.clone()).unwrap();
         assert!(!live.need(&reference).unwrap() && !live.need(&derivation).unwrap());
         assert!(store.database().invalidate(&reference).unwrap());

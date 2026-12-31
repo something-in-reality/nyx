@@ -5,15 +5,17 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{self, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
-use crate::database::Database;
+use crate::database::{Database, Relation};
 use crate::derivation::HashModulo;
 use crate::error::IoContext as _;
+use crate::garbage::FreeSpace;
 use crate::lock::{self, LockFile};
 use crate::roots::{self, TempRoots};
 use crate::{
     Algorithm, ContentAddress, Error, Hash, Hasher, Method, Outputs, PathInfo, PublicKey, Result,
-    STORE_DIR, Signatures, Store, StorePath, WriteArchive, nar, tree, with_archives,
+    STORE_DIR, Signature, Signatures, Store, StorePath, WriteArchive, nar, tree, with_archives,
 };
 
 /// The version of the database that Nix 2.35 writes.
@@ -31,6 +33,7 @@ pub struct LocalStore {
     /// The hashes of the valid derivations that were added or read.
     modulo: Mutex<HashModulo>,
     keys: Vec<PublicKey>,
+    pub(crate) free_space: Option<FreeSpace>,
     /// Holds off a change of the database's schema.
     _big_lock: File,
 }
@@ -67,7 +70,9 @@ impl LocalStore {
                 fs::write(&schema, SCHEMA).at(&schema)?;
             }
         }
-        Self::open_existing(directory, state, big_lock, false)
+        let store = Self::open_existing(directory, state, big_lock, false)?;
+        store.reserve_space();
+        Ok(store)
     }
 
     /// Opens the store below `root` to read it. Operations that change it fail.
@@ -101,6 +106,7 @@ impl LocalStore {
             temp_roots: Mutex::default(),
             modulo: Mutex::default(),
             keys: Vec::new(),
+            free_space: None,
             _big_lock: big_lock,
         })
     }
@@ -119,6 +125,13 @@ impl LocalStore {
     pub fn with_keys(mut self, keys: impl IntoIterator<Item = PublicKey>) -> Self {
         self.keys.extend(keys);
         self
+    }
+
+    /// Whether [`Signatures::Checked`] accepts an object: it has a signature by one of the keys, or
+    /// a content address.
+    #[must_use]
+    pub fn trusts(&self, info: &PathInfo) -> bool {
+        info.is_trusted(&self.keys)
     }
 
     /// The directory of the database, the roots and the files with which processes agree:
@@ -141,6 +154,52 @@ impl LocalStore {
     /// If the database cannot be read.
     pub fn find(&self, hash_part: &str) -> Result<Option<StorePath>> {
         self.database().find(hash_part)
+    }
+
+    /// When `path` became valid, or `None` if it is not.
+    ///
+    /// # Errors
+    ///
+    /// If the database cannot be read.
+    pub fn registration_time(&self, path: &StorePath) -> Result<Option<SystemTime>> {
+        let time = self.database().time(path)?.and_then(|time| u64::try_from(time).ok());
+        Ok(time.map(|time| SystemTime::UNIX_EPOCH + Duration::from_secs(time)))
+    }
+
+    /// The valid paths that refer to `path`, which may include the path itself.
+    ///
+    /// # Errors
+    ///
+    /// If the database cannot be read.
+    pub fn referrers(&self, path: &StorePath) -> Result<BTreeSet<StorePath>> {
+        Ok(self.database().related(path, Relation::Referrer)?.into_iter().collect())
+    }
+
+    /// The valid derivations with the output `path`.
+    ///
+    /// # Errors
+    ///
+    /// If the database cannot be read.
+    pub fn derivers(&self, path: &StorePath) -> Result<BTreeSet<StorePath>> {
+        Ok(self.database().related(path, Relation::Derivation)?.into_iter().collect())
+    }
+
+    /// Adds `signatures` to those of a valid path, whether or not a key of the store made them.
+    ///
+    /// # Errors
+    ///
+    /// If `path` is not valid, or the database cannot be written.
+    pub fn add_signatures(&self, path: &StorePath, signatures: &[Signature]) -> Result<()> {
+        self.database().sign(path, signatures)
+    }
+
+    /// Keeps the store path to which `link` leads, as long as it does so.
+    ///
+    /// # Errors
+    ///
+    /// If writing fails.
+    pub fn add_indirect_root(&self, link: &Path) -> Result<()> {
+        roots::add_indirect(&self.state, link)
     }
 
     /// All valid paths.
@@ -175,21 +234,81 @@ impl LocalStore {
         if self.is_valid(&info.path)? {
             return Ok(());
         }
+        for reference in &info.references {
+            self.add_temp_root(reference)?;
+        }
+        self.make_space(format_args!("adding {}", info.path))?;
         let path = self.real_path(&info.path);
         let _lock = self.lock(&info.path)?;
         if self.is_valid(&info.path)? {
             return Ok(());
         }
         tree::remove(&path)?;
-        let mut hasher = Hasher::new(Algorithm::Sha256);
-        let archive =
-            Tee { reader: archive.take(info.nar_size.saturating_add(1)), hasher: &mut hasher };
-        nar::restore(archive, &path)?;
-        if hasher.written() != info.nar_size || hasher.finish() != info.nar_hash {
-            return Err(Error::Contents(info.path.clone()));
+        let restore = || {
+            let mut hasher = Hasher::new(Algorithm::Sha256);
+            let archive =
+                Tee { reader: archive.take(info.nar_size.saturating_add(1)), hasher: &mut hasher };
+            nar::restore(archive, &path)?;
+            if hasher.written() != info.nar_size || hasher.finish() != info.nar_hash {
+                return Err(Error::Contents(info.path.clone()));
+            }
+            tree::canonicalize(&path)?;
+            self.register(info)
+        };
+        restore().inspect_err(|_| {
+            // The garbage collector removes what remains.
+            let _ = tree::remove(&path);
+        })
+    }
+
+    /// Adds an object whose path follows from its contents, and returns what is known about it.
+    ///
+    /// `contents` is an archive if `method` is [`Method::Nar`], and otherwise the contents of a
+    /// regular file that is not executable.
+    ///
+    /// # Errors
+    ///
+    /// If `name` is not valid, the content address cannot have the references, `contents` is not
+    /// an archive, or reading or writing fails.
+    pub fn add_contents(
+        &self,
+        name: &str,
+        (method, algorithm): (Method, Algorithm),
+        references: BTreeSet<StorePath>,
+        contents: impl Read,
+    ) -> Result<PathInfo> {
+        self.make_space(format_args!("adding {name}"))?;
+        let (directory, _directory_lock) = tree::temporary_directory(&self.directory)?;
+        let files = directory.path().join("x");
+        let mut hasher = Hasher::new(algorithm);
+        let mut contents = Tee { reader: contents, hasher: &mut hasher };
+        if method == Method::Nar {
+            nar::restore(contents, &files)?;
+        } else {
+            let mut file = File::create_new(&files).at(&files)?;
+            io::copy(&mut contents, &mut file).map_err(Error::Stream)?;
         }
-        tree::canonicalize(&path)?;
-        self.register(info)
+        let size = hasher.written();
+        let hash = hasher.finish();
+        let nar = if method == Method::Nar && algorithm == Algorithm::Sha256 {
+            (hash, size)
+        } else {
+            nar::hash(&files)?
+        };
+        let info = PathInfo::from_contents(name, ContentAddress { method, hash }, references, nar)?;
+        self.add_temp_root(&info.path)?;
+        for reference in &info.references {
+            self.add_temp_root(reference)?;
+        }
+        let _lock = self.lock(&info.path)?;
+        if !self.is_valid(&info.path)? {
+            let path = self.real_path(&info.path);
+            tree::remove(&path)?;
+            fs::rename(&files, &path).at(&path)?;
+            tree::canonicalize(&path)?;
+            self.register(&info)?;
+        }
+        Ok(info)
     }
 
     /// Makes a path valid whose files are in the store with their final metadata; see
@@ -259,6 +378,11 @@ impl LocalStore {
         }
     }
 
+    /// The file with the paths that this store has registered with [`Self::add_temp_root`].
+    pub(crate) fn temp_roots_file(&self) -> Option<PathBuf> {
+        lock(&self.temp_roots).as_ref().map(|roots| roots.path().to_owned())
+    }
+
     /// The valid paths that something outside the store uses, each with a file that shows it.
     ///
     /// # Errors
@@ -308,8 +432,7 @@ impl Store for LocalStore {
         let valid = self.valid(&objects.iter().map(|info| info.path.clone()).collect())?;
         let new: Vec<_> =
             objects.iter().filter(|info| !valid.contains(&info.path)).cloned().collect();
-        let is_refused =
-            |info: &&PathInfo| signatures == Signatures::Checked && !info.is_trusted(&self.keys);
+        let is_refused = |info: &&PathInfo| signatures == Signatures::Checked && !self.trusts(info);
         if let Some(info) = new.iter().find(is_refused) {
             return Err(Error::Untrusted(info.path.clone()));
         }
