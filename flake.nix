@@ -28,14 +28,21 @@
         pkgs: (rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ./rust-toolchain.toml;
     in
     {
-      packages = each (pkgs: {
+      packages = each (
+        pkgs:
+        {
         default = pkgs.callPackage ./nix/package.nix {
           craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
         };
         nix = pkgs.callPackage ./nix/nix.nix {
           nyx = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         };
-      });
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+          # `sudo ./result/bin/nyx-test-macos` runs it, and changes the Mac while it runs.
+          test-macos = import ./nix/tests/macos.nix { inherit self pkgs; };
+        }
+      );
       nixosModules.default = import ./nix/nixos.nix self;
       checks = each (
         pkgs:

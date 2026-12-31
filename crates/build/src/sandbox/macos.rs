@@ -127,8 +127,11 @@ impl Sandbox {
         let has_own_user = user.is_some();
         let confinement = Confinement { profile, build_directory, has_own_user };
         let sandbox = Self { derivation: path.clone(), directory, outputs, user, confinement };
+        // All builders pass through this one.
+        let builds = store.state_dir().join("builds");
+        fs::create_dir_all(&builds).at(&builds)?;
         for path in [&sandbox.directory, &sandbox.confinement.build_directory] {
-            fs::DirBuilder::new().recursive(true).mode(0o700).create(path).at(path)?;
+            fs::DirBuilder::new().mode(0o700).create(path).at(path)?;
             chown(path, user.map(|ids| ids.user), user.map(|ids| ids.group)).at(path)?;
         }
         Ok(sandbox)
