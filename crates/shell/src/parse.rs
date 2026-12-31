@@ -25,8 +25,8 @@ const INTERNAL: [&str; 17] = [
     "BASH",
 ];
 
-/// The variables with a value that are texts, lists or tables, but not those that belong to bash. Integers, references
-/// and constants are left out.
+/// The variables that are texts with a value, lists or tables, but not those that belong to bash. Integers, references and
+/// constants are left out.
 pub(crate) fn variables(text: &str) -> Result<BTreeMap<String, Variable>> {
     let mut variables = BTreeMap::new();
     let mut reader = Reader(text);
@@ -35,7 +35,9 @@ pub(crate) fn variables(text: &str) -> Result<BTreeMap<String, Variable>> {
         let end = rest.find(['=', '\n']).ok_or(Error::Environment)?;
         let (name, rest) = rest.split_at(end);
         reader.0 = rest;
-        let mut value = None;
+        // A list or a table without a value has its kind, and no elements.
+        let mut value =
+            ["-a", "-A"].contains(&attributes).then(|| Variable::Table(BTreeMap::new()));
         if reader.skip("=") {
             value = Some(if reader.skip("(") {
                 reader.elements()?
@@ -182,6 +184,8 @@ mod tests {
             "declare -x bytes=$'caf\\303\\251 \\342\\202\\254\\n'\n",
             "declare -x characters=\"café €\"\n",
             "declare -x unset\n",
+            "declare -a no_list\n",
+            "declare -A no_table\n",
             "declare -ir number=\"3\"\n",
             "declare -- BASH_VERSION=\"5\"\n",
         );
@@ -198,6 +202,8 @@ mod tests {
             ("list", list(&["a", "b\t", "c d"])),
             ("table", Variable::Table(table.into())),
             ("empty", list(&[])),
+            ("no_list", list(&[])),
+            ("no_table", Variable::Table(BTreeMap::new())),
             ("bytes", text("café €\n", true)),
             ("characters", text("café €", true)),
         ]);
