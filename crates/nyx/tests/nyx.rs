@@ -761,4 +761,15 @@ fn caches_of_the_other_store() {
     };
     assert_eq!(copy("first", &[]), 0);
     assert_eq!(copy("second", &["--substitute-on-destination"]), 1);
+
+    // Without the network, no cache is asked. The sources of flakes are copied in the same way.
+    let build = |options: &[&str]| {
+        let store = files.path("third");
+        let store = ["--store", store.to_str().unwrap(), "--option", "substituters", &place];
+        let arguments = [&store[..], &["build", "--no-link", &path], options].concat();
+        let output = files.run(env!("CARGO_BIN_EXE_nyx"), &arguments);
+        (output.status.success(), requests.try_iter().count())
+    };
+    assert_eq!(build(&["--offline"]), (false, 0));
+    assert!(build(&[]).0);
 }
