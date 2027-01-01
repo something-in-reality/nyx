@@ -272,7 +272,6 @@ impl Builder {
         let mut derivation = self.store.derivation(path)?;
         let mut expected = BTreeMap::new();
         for output in derivation.output_paths()?.into_values() {
-            self.store.add_temp_root(&output)?;
             let info = self.store.info(&output)?;
             let info = info.ok_or_else(|| store::Error::NotValid(output.clone()))?;
             expected.insert(output, info.nar_hash);
@@ -394,14 +393,12 @@ impl Builder {
                 if builds.contains_key(&path) {
                     continue;
                 }
-                self.store.add_temp_root(&path)?;
                 if !self.store.is_valid(&path)? {
                     return Err(store::Error::NotValid(path).into());
                 }
                 let derivation = self.store.derivation(&path)?;
                 let mut missing = Vec::new();
                 for output in select_outputs(&path, &derivation, &names)? {
-                    self.store.add_temp_root(&output)?;
                     if !self.store.is_valid(&output)? {
                         missing.push(output);
                     }
@@ -513,7 +510,6 @@ impl Builder {
         let mut is_complete = true;
         let _locks = self.lock(&derivation)?;
         for output in derivation.output_paths()?.values() {
-            self.store.add_temp_root(output)?;
             is_complete &= self.store.is_valid(output)?;
         }
         if is_complete {

@@ -15,9 +15,7 @@ use rustix::fs::{FallocateFlags, fallocate, statvfs};
 use crate::database::Relation;
 use crate::error::IoContext as _;
 use crate::roots::{self, Requests};
-use crate::{
-    Error, Event, LocalStore, Log, Manage, Result, STORE_DIR, Store as _, StorePath, lock, tree,
-};
+use crate::{Error, Event, LocalStore, Log, Manage, Result, STORE_DIR, StorePath, lock, tree};
 
 /// A file that only takes space, as in Nix, and its size.
 const RESERVED: &str = "db/reserved";
@@ -226,7 +224,7 @@ impl LocalStore {
             if live.contains(&path) {
                 return Err(Error::InUse(path));
             }
-            if !self.is_valid(&path)? {
+            if !self.database().is_valid(&path)? {
                 garbage.freed += self.remove_unused(path.base_name().as_ref(), &live)?;
                 continue;
             }
@@ -351,7 +349,7 @@ impl LocalStore {
                 return Ok(garbage);
             }
             requests.serve(|path| live.keep(path))?;
-            if live.contains(&path) || !self.is_valid(&path)? {
+            if live.contains(&path) || !self.database().is_valid(&path)? {
                 continue;
             }
             if live.need(&path)? {
@@ -391,7 +389,7 @@ impl LocalStore {
             return Ok(None);
         }
         if let Ok(path) = StorePath::from_base_name(text)
-            && self.is_valid(&path)?
+            && self.database().is_valid(&path)?
         {
             return Ok(None);
         }
@@ -448,7 +446,7 @@ mod tests {
     use std::thread;
 
     use super::*;
-    use crate::{Algorithm, Derivation, Hash, HashModulo, Outputs, PathInfo, nar};
+    use crate::{Algorithm, Derivation, Hash, HashModulo, Outputs, PathInfo, Store as _, nar};
 
     #[test]
     fn sizes_have_units() {

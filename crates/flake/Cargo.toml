@@ -18,5 +18,8 @@ thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["platform-verifier", "rustls"] }
 zstd = { version = "0.14", default-features = false }
 
+[dev-dependencies]
+daemon = { path = "../daemon", features = ["server"] }
+
 [lints]
 workspace = true

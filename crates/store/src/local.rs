@@ -31,6 +31,7 @@ pub struct LocalStore {
     directory: PathBuf,
     state: PathBuf,
     database: Mutex<Database>,
+    is_read_only: bool,
     temp_roots: Mutex<Option<TempRoots>>,
     /// The hashes of the valid derivations that were added or read.
     modulo: Mutex<HashModulo>,
@@ -78,7 +79,8 @@ impl LocalStore {
         Ok(store)
     }
 
-    /// Opens the store below `root` to read it. Operations that change it fail.
+    /// Opens the store below `root` to read it. Operations that change it fail, and it keeps no path from garbage
+    /// collection.
     ///
     /// # Errors
     ///
@@ -104,6 +106,7 @@ impl LocalStore {
         }
         Ok(Self {
             database: Mutex::new(Database::open(&state.join("db/db.sqlite"), is_read_only)?),
+            is_read_only,
             directory,
             state,
             temp_roots: Mutex::default(),
@@ -206,7 +209,6 @@ impl LocalStore {
     /// If `archive` does not have the hash, the size and the content address of `info`, a
     /// reference is not valid, or writing fails.
     pub fn add(&self, info: &PathInfo, archive: impl Read) -> Result<()> {
-        self.add_temp_root(&info.path)?;
         if self.is_valid(&info.path)? {
             return Ok(());
         }
@@ -372,6 +374,11 @@ impl LocalStore {
         }
     }
 
+    /// Keeps a path that is about to be read, unless this store is read only.
+    fn keep(&self, path: &StorePath) -> Result<()> {
+        if self.is_read_only { Ok(()) } else { self.add_temp_root(path) }
+    }
+
     /// The file with the paths that this store has registered with [`Self::add_temp_root`].
     pub(crate) fn temp_roots_file(&self) -> Option<PathBuf> {
         lock(&self.temp_roots).as_ref().map(|roots| roots.path().to_owned())
@@ -413,10 +420,10 @@ impl Store for LocalStore {
     }
 
     fn valid(&self, paths: &BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
-        let database = self.database();
         let mut valid = BTreeSet::new();
         for path in paths {
-            if database.is_valid(path)? {
+            self.keep(path)?;
+            if self.database().is_valid(path)? {
                 valid.insert(path.clone());
             }
         }
@@ -424,6 +431,7 @@ impl Store for LocalStore {
     }
 
     fn info(&self, path: &StorePath) -> Result<Option<PathInfo>> {
+        self.keep(path)?;
         self.database().info(path)
     }
 
@@ -437,9 +445,6 @@ impl Store for LocalStore {
         signatures: Signatures,
         write: &mut WriteArchive<'_>,
     ) -> Result<()> {
-        for info in objects {
-            self.add_temp_root(&info.path)?;
-        }
         let valid = self.valid(&objects.iter().map(|info| info.path.clone()).collect())?;
         let new: Vec<_> =
             objects.iter().filter(|info| !valid.contains(&info.path)).cloned().collect();
@@ -453,7 +458,6 @@ impl Store for LocalStore {
     }
 
     fn add_root(&self, link: &Path, path: &StorePath) -> Result<()> {
-        self.add_temp_root(path)?;
         if !self.is_valid(path)? {
             return Err(Error::NotValid(path.clone()));
         }

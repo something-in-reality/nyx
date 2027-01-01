@@ -559,6 +559,8 @@ fn nix_loses_a_path_between_two_collections() {
     let mut collection = collection.stdout(Stdio::null()).spawn().unwrap();
     let pipe = File::options().write(true).open(&pipe).unwrap();
     signal(&import, "-CONT");
+    // This one does not keep what it finds.
+    let store = LocalStore::open_read_only(to.path()).unwrap();
     while !store.is_valid(&reference).unwrap() {
         assert!(import.try_wait().unwrap().is_none());
         thread::sleep(Duration::from_millis(1));

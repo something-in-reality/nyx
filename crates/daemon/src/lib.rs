@@ -395,8 +395,6 @@ impl Store for Daemon {
         }
         let link = path::absolute(link)
             .map_err(|source| store::Error::Io { path: link.to_owned(), source })?;
-        let root = convert::path(path)?;
-        self.call(async |client| self.follow(client.add_temp_root(&root)).await)?;
         if !self.is_valid(path)? {
             return Err(store::Error::NotValid(path.clone()));
         }

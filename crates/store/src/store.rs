@@ -15,8 +15,9 @@ use crate::{
 /// Valid store paths with their files.
 ///
 /// Other processes may use the store at the same time, and garbage collection by one of them removes
-/// paths that no root needs. An operation then fails because a path is not valid; valid paths always
-/// have their references.
+/// paths that no root needs. Until this value is dropped, it does not remove a path that was added with it,
+/// or that [`Store::valid`] or [`Store::info`] of it has found, nor what such a path refers to. An operation on
+/// another path fails if that is not valid. Valid paths always have their references.
 pub trait Store: fmt::Debug + Send + Sync {
     /// The directory with the files of the store paths, or `None` if it is on another machine.
     fn directory(&self) -> Option<&Path>;
@@ -270,8 +271,6 @@ pub enum Signatures {
 
 /// Copies `paths` with their closures from one store to another, except for what is valid there.
 /// `log` receives an [`Event::Copying`] for each path that is copied.
-///
-/// If `paths` are valid in `to` already, nothing keeps them from garbage collection.
 ///
 /// # Errors
 ///

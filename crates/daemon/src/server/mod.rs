@@ -312,7 +312,6 @@ impl Tools {
                 }
             },
         };
-        self.store.add_temp_root(&path)?;
         if !self.store.is_valid(&path)? {
             return Err(Error::NotValid(path));
         }
@@ -591,9 +590,6 @@ impl DaemonStore for Session {
         let asked = paths(asked);
         self.run(move |_, tools| {
             let asked = asked?;
-            for path in &asked {
-                tools.store.add_temp_root(path)?;
-            }
             if substitute {
                 tools.builder.copy(&asked)?;
             }
@@ -624,7 +620,6 @@ impl DaemonStore for Session {
         let path = convert::path_from(path);
         let archive = self.run(|_, tools| {
             let path = path?;
-            tools.store.add_temp_root(&path)?;
             if tools.store.is_valid(&path)? {
                 Ok((tools.store.clone(), path))
             } else {

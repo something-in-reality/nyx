@@ -4,6 +4,7 @@ use eval::{Arena, Evaluator, Settings};
 use flake::{Flakes, LocalFlake, LockFile, LockOptions, Reference};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
+use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 use std::{
@@ -15,9 +16,14 @@ use std::{
     process::Command,
     rc::Rc,
     sync::{Arc, Mutex},
+    thread,
 };
 
-use store::{Build, DerivingPath, LocalStore, Missing, Signatures, Store};
+use daemon::{Daemon, Server};
+use store::{
+    Build, DerivingPath, GarbageOptions, LocalStore, Manage as _, Missing, PathInfo, Signatures,
+    Store, StorePath, WriteArchive,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -206,6 +212,132 @@ fn a_locked_source_is_copied_before_it_is_fetched() {
     assert_eq!(flake(&store("new"), Some(&full)).json("value").unwrap(), "1");
 }
 
+/// A store in which another process collects garbage after each operation.
+#[derive(Debug)]
+struct Collected {
+    store: Box<dyn Store>,
+    other: Arc<LocalStore>,
+}
+
+impl Collected {
+    fn then_collect<T>(&self, result: store::Result<T>) -> store::Result<T> {
+        self.other.collect_garbage(GarbageOptions::default())?;
+        result
+    }
+}
+
+impl Store for Collected {
+    fn directory(&self) -> Option<&Path> {
+        self.store.directory()
+    }
+
+    fn valid(&self, paths: &BTreeSet<StorePath>) -> store::Result<BTreeSet<StorePath>> {
+        self.then_collect(self.store.valid(paths))
+    }
+
+    fn info(&self, path: &StorePath) -> store::Result<Option<PathInfo>> {
+        self.then_collect(self.store.info(path))
+    }
+
+    fn archive(
+        &self,
+        path: &StorePath,
+        writer: &mut (dyn std::io::Write + Send),
+    ) -> store::Result<()> {
+        self.then_collect(self.store.archive(path, writer))
+    }
+
+    fn add_all(
+        &self,
+        objects: &[PathInfo],
+        signatures: Signatures,
+        write: &mut WriteArchive<'_>,
+    ) -> store::Result<()> {
+        self.then_collect(self.store.add_all(objects, signatures, write))
+    }
+
+    fn add_root(&self, link: &Path, path: &StorePath) -> store::Result<()> {
+        self.then_collect(self.store.add_root(link, path))
+    }
+}
+
+/// Evaluates in a store that `open` opens, while another process collects garbage.
+fn evaluate_while_collecting(open: impl Fn(&Path) -> Result<Box<dyn Store>>) -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    let text = r#"{ outputs = _: let
+        make = name: args: derivation { inherit name args; system = "none"; builder = "/bin/sh"; };
+        inner = make "inner" [ (builtins.toFile "text" "garbage") ];
+    in { path = (make "outer" [ inner ]).drvPath; }; }"#;
+    commit(&root.join("flake"), text)?;
+    let other = Arc::new(LocalStore::open(root.join("store"))?);
+    let evaluate = || -> Result<_> {
+        let store = Collected { store: open(&root.join("store"))?, other: other.clone() };
+        let store = Arc::new(store);
+        let flake = LocalFlake {
+            store: store.clone(),
+            builder: None,
+            directory: root.join("flake"),
+            ssh: None,
+            log: Box::new(|_| {}),
+        };
+        let json = flake.json("path")?;
+        Ok((store, json.trim_matches('"').parse::<StorePath>()?))
+    };
+    // A daemon ends after its client.
+    let wait_for_roots = |count: usize| -> Result<()> {
+        while other.roots()?.len() != count {
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    };
+    let (store, path) = evaluate()?;
+    other.collect_garbage(GarbageOptions::default())?;
+    assert_eq!(other.paths()?.len(), 4, "a source, a text and two derivations");
+
+    // All but the source are valid before the next evaluation, and only this one needs them after it.
+    let link = root.join("link");
+    LocalStore::open(root.join("store"))?.add_root(&link, &path)?;
+    drop(store);
+    wait_for_roots(1)?;
+    let (store, same) = evaluate()?;
+    assert_eq!(same, path);
+    fs::remove_file(&link)?;
+    other.collect_garbage(GarbageOptions::default())?;
+    assert_eq!(other.paths()?.len(), 4);
+
+    drop(store);
+    wait_for_roots(0)?;
+    other.collect_garbage(GarbageOptions::default())?;
+    assert_eq!(other.paths()?, BTreeSet::new());
+    Ok(())
+}
+
+#[test]
+fn what_an_evaluation_uses_stays_in_a_local_store() {
+    evaluate_while_collecting(|root| Ok(Box::new(LocalStore::open(root)?))).unwrap();
+}
+
+#[test]
+fn what_an_evaluation_uses_stays_in_the_store_of_a_daemon() {
+    evaluate_while_collecting(|root| {
+        let socket = tempfile::tempdir()?;
+        let listener = UnixListener::bind(socket.path().join("socket"))?;
+        let server = Server {
+            root: root.to_owned(),
+            settings: daemon::Settings::default(),
+            sandbox: "/nonexistent".into(),
+        };
+        thread::spawn(move || {
+            let (connection, _) = listener.accept().unwrap();
+            server.serve(connection.try_clone().unwrap().into(), connection.into())
+        });
+        let daemon = Daemon::connect(socket.path().join("socket"), root, Box::new(|_| {}));
+        Ok(Box::new(daemon?))
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_directory_in_a_repository_is_a_flake() {
     let directory = tempfile::tempdir().unwrap();
@@ -276,7 +408,7 @@ fn serve_archives() -> (String, Arc<AtomicUsize>) {
     let url = format!("http://{}/a.tar", listener.local_addr().unwrap());
     let count = Arc::new(AtomicUsize::new(0));
     let requests = count.clone();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let lines = BufReader::new(stream.try_clone().unwrap()).lines();

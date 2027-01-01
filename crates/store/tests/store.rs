@@ -24,8 +24,11 @@ use store::{
     StorePath, copy, nar, set_profile,
 };
 
-/// Checks that each valid path has its files and its references.
+/// Checks that each valid path has its files and its references. This keeps no path from garbage collection, as it opens
+/// the store again.
 fn check(store: &LocalStore) {
+    let root = store.directory().unwrap().ancestors().nth(2).unwrap();
+    let store = LocalStore::open(root).unwrap();
     for path in store.paths().unwrap() {
         let PathInfo { nar_hash, nar_size, references, .. } = store.info(&path).unwrap().unwrap();
         assert_eq!(nar::hash(&store.real_path(&path)).unwrap(), (nar_hash, nar_size));

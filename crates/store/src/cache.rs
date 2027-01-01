@@ -216,7 +216,6 @@ impl LocalStore {
         while !next.is_empty() {
             let mut unknown = Vec::new();
             for path in next.drain(..) {
-                self.add_temp_root(&path)?;
                 if self.is_valid(&path)? {
                     complete.insert(path);
                 } else {
