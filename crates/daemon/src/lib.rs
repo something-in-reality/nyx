@@ -15,7 +15,7 @@ mod server;
 mod settings;
 
 #[cfg(feature = "server")]
-pub use server::{Server, open_store};
+pub use server::{Server, open_store, user_of};
 pub use settings::{Settings, SettingsError};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

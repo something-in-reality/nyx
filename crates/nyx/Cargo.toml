@@ -17,7 +17,7 @@ flake = { path = "../flake" }
 jiff = "0.2"
 listenfd = "1"
 percent-encoding = "2"
-rustix = { version = "1", features = ["event", "fs", "mount", "net", "process"] }
+rustix = { version = "1", features = ["event", "fs", "mount", "process"] }
 serde_json = "1"
 shell = { path = "../shell" }
 shlex = "2"
@@ -28,7 +28,7 @@ tempfile = "3"
 nix = { version = "0.31", features = ["sched"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nix = { version = "0.31", features = ["event", "socket", "user"] }
+nix = { version = "0.31", features = ["event"] }
 
 [dev-dependencies]
 rand = "0.10"

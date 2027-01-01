@@ -41,7 +41,7 @@ pub(crate) fn listen(root: &Path, max_connections: usize) -> Result<()> {
     loop {
         let (client, _) = persist(|| listener.accept());
         // It is gone if there is no user.
-        let Ok(user) = user_of(&client) else { continue };
+        let Ok(user) = daemon::user_of(&client) else { continue };
         if user != 0 && clients.count(user) >= max_connections {
             continue;
         }
@@ -105,18 +105,6 @@ impl Clients {
             }
         }
     }
-}
-
-/// The user at the other side.
-#[cfg(target_os = "linux")]
-fn user_of(client: &UnixStream) -> io::Result<u32> {
-    Ok(rustix::net::sockopt::socket_peercred(client)?.uid.as_raw())
-}
-
-/// The user at the other side.
-#[cfg(not(target_os = "linux"))]
-fn user_of(client: &UnixStream) -> io::Result<u32> {
-    Ok(nix::unistd::getpeereid(client)?.0.as_raw())
 }
 
 /// Repeats what fails because there are too many files or processes or too little memory, until others have ended.

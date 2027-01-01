@@ -15,7 +15,7 @@ store = { path = "../store" }
 tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
-ureq = { version = "3", default-features = false, features = ["platform-verifier", "rustls"] }
+ureq = { version = "3", default-features = false }
 zstd = { version = "0.14", default-features = false }
 
 [dev-dependencies]

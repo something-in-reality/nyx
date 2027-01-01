@@ -6,12 +6,12 @@ use eval::{Data, Evaluator, Sources, Thunk};
 use jiff::Timestamp;
 use store::{Algorithm, Encoding, Hash};
 
-use crate::{Attribute, Error, Flakes, LockOptions, Reference, Result, fetch::Source};
+use crate::{
+    Attribute, Error, Flakes, LockOptions, Reference, Result, fetch::Source, git::NO_COMMIT,
+};
 
 /// The length of `shortRev`.
 const SHORT_REV: usize = 7;
-
-const NO_REV: &str = "0000000000000000000000000000000000000000";
 
 impl Sources for Flakes {
     fn call<'e>(
@@ -97,7 +97,7 @@ impl Flakes {
         attributes.entry("exportIgnore".to_owned()).or_insert(Attribute::Bool(!has_submodules));
         let reference = Reference::from_attributes(attributes)?;
         let mut source = self.fetch_allowed(evaluator, &reference)?;
-        source.locked.0.entry("rev".to_owned()).or_insert(NO_REV.into());
+        source.locked.0.entry("rev".to_owned()).or_insert(NO_COMMIT.into());
         source.locked.0.entry("revCount".to_owned()).or_insert(Attribute::Int(0));
         Ok(source_info(evaluator, &source))
     }

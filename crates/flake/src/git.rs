@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// The hash of a commit that does not exist.
-const NO_COMMIT: &str = "0000000000000000000000000000000000000000";
+pub(crate) const NO_COMMIT: &str = "0000000000000000000000000000000000000000";
 
 /// The command with which git gets an access token of GitHub.
 const HELPER: &str = r#"!f() { [ "$1" != get ] || printf 'username=x-access-token\npassword=%s\n' "$NYX_TOKEN"; }; f"#;

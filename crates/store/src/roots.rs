@@ -38,10 +38,7 @@ impl TempRoots {
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let path = state.join("temproots").join(format!("{}-{count}", process::id()));
         // A file with this name is of a process that has ended.
-        match fs::remove_file(&path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error).at(&path),
-            _ => {}
-        }
+        lock::remove(&path)?;
         Ok(Self {
             known: HashSet::new(),
             file: LockFile::acquire(path)?,
@@ -102,10 +99,7 @@ impl Requests {
     /// The caller holds the lock of the garbage collector.
     pub(crate) fn listen(state: &Path) -> Result<Self> {
         let path = socket(state);
-        match fs::remove_file(&path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error).at(&path),
-            _ => {}
-        }
+        lock::remove(&path)?;
         let listener = UnixListener::bind(&path).at(&path)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).at(&path)?;
         listener.set_nonblocking(true).at(&path)?;

@@ -24,6 +24,14 @@ pub(crate) fn open(path: &Path) -> Result<File> {
         .at(path)
 }
 
+/// Removes the file at `path`, if there is one.
+pub(crate) fn remove(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error).at(path),
+        _ => Ok(()),
+    }
+}
+
 /// A file that exists while its owner holds the lock on it.
 ///
 /// Whoever removes the file then writes to it, so that a process that waits for the lock sees that

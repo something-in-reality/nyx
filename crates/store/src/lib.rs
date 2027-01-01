@@ -22,7 +22,7 @@ mod roots;
 mod store;
 mod tree;
 
-pub use cache::{BinaryCache, Substitutes};
+pub use cache::{BinaryCache, Substitutes, http_agent};
 pub use database::Relation;
 pub use derivation::{
     Derivation, HashModulo, Outputs, extra_platforms, placeholder, system, system_features,

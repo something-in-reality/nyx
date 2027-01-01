@@ -2,12 +2,11 @@
 
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::net;
+use std::os::unix::net::UnixStream;
 
 use nix::unistd::{Group, Uid, User};
 use rustix::io::Errno;
 use rustix::net::getsockname;
-use tokio::net::UnixStream;
 
 /// The user of a client.
 #[derive(Clone, Copy, Debug)]
@@ -21,20 +20,28 @@ pub(super) struct Peer {
 /// which has the names of users, `@` with those of groups, and `*` for all.
 ///
 /// The kernel tells the user of a socket. What has started this process with a pipe is its user.
-///
-/// This is called in an asynchronous runtime.
 pub(super) fn identify(connection: BorrowedFd<'_>, trusted: &[String]) -> io::Result<Peer> {
     let own = Uid::effective();
     let uid = match getsockname(connection.as_fd()) {
         Err(Errno::NOTSOCK) => own,
         Err(error) => return Err(error.into()),
-        Ok(_) => {
-            let socket = net::UnixStream::from(connection.try_clone_to_owned()?);
-            Uid::from_raw(UnixStream::from_std(socket)?.peer_cred()?.uid())
-        }
+        Ok(_) => Uid::from_raw(user_of(&UnixStream::from(connection.try_clone_to_owned()?))?),
     };
     let is_trusted = uid.is_root() || uid == own || is_listed(uid, trusted)?;
     Ok(Peer { user: uid.as_raw(), is_trusted })
+}
+
+/// The user at the other end of a socket.
+///
+/// # Errors
+///
+/// If there is none any more.
+pub fn user_of(client: &UnixStream) -> io::Result<u32> {
+    #[cfg(target_os = "linux")]
+    let user = rustix::net::sockopt::socket_peercred(client)?.uid;
+    #[cfg(not(target_os = "linux"))]
+    let user = nix::unistd::getpeereid(client)?.0;
+    Ok(user.as_raw())
 }
 
 /// Whether `trusted` has the user, one of its groups, or `*`.

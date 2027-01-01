@@ -204,17 +204,11 @@ impl Build for Builder {
             });
             failure.map_or(Ok(()), |error| Err(Error::Shared(error)))
         });
-        result.map_err(|error| match error {
-            Error::Store(error) => error,
-            error => store::Error::Other(Box::new(error)),
-        })
+        result.map_err(Into::into)
     }
 
     fn missing(&self, paths: &BTreeSet<DerivingPath>) -> store::Result<Missing> {
-        let plan = self.plan(paths).map_err(|error| match error {
-            Error::Store(error) => error,
-            error => store::Error::Other(Box::new(error)),
-        })?;
+        let plan = self.plan(paths)?;
         let copies = || plan.copies.copies();
         Ok(Missing {
             builds: plan.builds.keys().cloned().collect(),

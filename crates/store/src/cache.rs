@@ -41,7 +41,7 @@ impl BinaryCache {
     pub fn new(url: &str) -> Self {
         Self {
             url: url.trim_end_matches('/').to_owned(),
-            agent: agent(Duration::from_secs(15)),
+            agent: http_agent(Duration::from_secs(15)),
             is_optional: false,
             has_failed: Arc::default(),
             answers: Arc::default(),
@@ -69,7 +69,7 @@ impl BinaryCache {
     /// Limits the time to connect to the cache, which is 15 seconds otherwise.
     #[must_use]
     pub fn with_connect_timeout(mut self, limit: Duration) -> Self {
-        self.agent = agent(limit);
+        self.agent = http_agent(limit);
         self
     }
 
@@ -140,7 +140,9 @@ impl BinaryCache {
     }
 }
 
-fn agent(connect_timeout: Duration) -> ureq::Agent {
+/// What sends requests over HTTP. A server has an hour for an answer, and a minute until it begins.
+#[must_use]
+pub fn http_agent(connect_timeout: Duration) -> ureq::Agent {
     let roots = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
     let configuration = ureq::Agent::config_builder()
         .user_agent("nyx")

@@ -61,6 +61,7 @@ use crate::convert;
 use crate::settings::Settings;
 use events::Events;
 use peer::Peer;
+pub use peer::user_of;
 use transfer::{Parts, send_data, send_objects, written_by};
 
 /// A local store that is served to one client, in the protocol of the Nix daemon.

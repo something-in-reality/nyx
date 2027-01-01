@@ -321,9 +321,9 @@ impl Target {
     }
 }
 
-/// Prints a line, or returns an error if the output is closed.
 pub(crate) use store::{print_failures, print_garbage};
 
+/// Prints a line, or returns an error if the output is closed.
 pub(crate) fn print(line: &str) -> Result<()> {
     Ok(writeln!(io::stdout(), "{line}")?)
 }

@@ -318,11 +318,7 @@ impl LocalStore {
         let path = self.state_dir().join("gc.lock");
         let lock = lock::open(&path)?;
         lock.lock().at(&path)?;
-        let reserved = self.state_dir().join(RESERVED);
-        match fs::remove_file(&reserved) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error).at(&reserved)?,
-            _ => {}
-        }
+        lock::remove(&self.state_dir().join(RESERVED))?;
         Ok(lock)
     }
 

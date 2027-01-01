@@ -21,7 +21,7 @@ harmonia-store-content-address = { git = "https://github.com/nix-community/harmo
 harmonia-store-derivation = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" }
 harmonia-store-remote = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa" }
 harmonia-utils-signature = { git = "https://github.com/nix-community/harmonia", rev = "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa", optional = true }
-nix = { version = "0.31", features = ["user"], optional = true }
+nix = { version = "0.31", features = ["socket", "user"], optional = true }
 rustix = { version = "1", features = ["net"], optional = true }
 store = { path = "../store" }
 thiserror = "2"
