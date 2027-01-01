@@ -8,8 +8,9 @@
 # make them. Otherwise one ordinary user is the daemon, the client and the builder, and the tests of the sandbox, of
 # launchd and of a full disk are left out.
 #
-# At the end, all that the tests have made is removed, also after a failure. A thing that exists already is not touched,
-# and an error.
+# Each test ends after a limit, and so does the whole script. At the end, all that the tests have made is removed, also
+# after a failure, apart from the file with the output if root runs this. A thing that exists already is not touched, and
+# an error.
 set -euo pipefail
 
 group=_nyxtest
@@ -68,6 +69,12 @@ fi
 
 work=$(mktemp -d /private/tmp/nyx-test.XXXXXX)
 chmod 755 "$work"
+# The output goes to a file first, so that it is complete if nobody reads it here.
+output=$(mktemp /private/tmp/nyx-test-output.XXXXXX)
+tail -n +1 -f "$output" &
+reader=$!
+exec > "$output" 2>&1
+[ ! "$IS_ROOT" ] || echo "all output is in $output"
 # What the tests make, in order. They write it down before they make it.
 : > "$work/made"
 
@@ -153,7 +160,7 @@ set_up() {
 $settings
 substitute = false
 max-jobs = 2
-extra-sandbox-paths = /bin/mkdir /bin/ln /bin/chmod /usr/bin/chflags
+extra-sandbox-paths = /bin/mkdir /bin/ln /bin/chmod /bin/dd /usr/bin/chflags /usr/bin/nc
 EOF
   made processes
   if [ "$IS_ROOT" ]; then
@@ -239,12 +246,20 @@ test_failing() {
 
 test_denied() {
   local name failures=
-  for name in passwords hosts users program tmp store state flags network; do
+  nc -U "$socket" < /dev/null || fail "this does not reach the daemon either"
+  for name in passwords hosts users program tmp store state flags tcp udp localhost name daemon \
+    tcp-with-localhost daemon-with-network; do
     build "denied-$name" > /dev/null || failures+=" $name"
   done
   [ ! -e /private/tmp/nyx-test-denied ] || { rm /private/tmp/nyx-test-denied; failures+=" (it has written to /private/tmp)"; }
   [ -z "$failures" ] || fail "the sandbox allows, or the test does not work:$failures"
 }
+
+test_sockets() { [ "$(cat "$(build sockets)")" = text ]; }
+
+test_local() { [ "$(cat "$(build local)")" = text ]; }
+
+test_fetched() { [ "$(cat "$(build fetched)")" = a ]; }
 
 test_rules() {
   ! build rules > /dev/null 2> "$work/rules.log" || fail "any user may add rules"
@@ -343,21 +358,59 @@ state() {
 
 failed=()
 stopped=
+# A test and the whole script end after these times, in seconds.
+limit=90
+limit_of_all=420
+
+# Kills a process and those that it has started.
+kill_all() {
+  local child
+  for child in $(pgrep -P "$1"); do kill_all "$child"; done
+  kill -KILL "$1" 2> /dev/null
+}
+
+# Runs a command, and ends it after a time, or when none is left for the whole script.
+limited() {
+  local seconds=$1 rest=$((limit_of_all - SECONDS)) end pid
+  shift
+  [ $rest -gt "$seconds" ] || seconds=$rest
+  end=$((SECONDS + seconds))
+  "$@" &
+  pid=$!
+  while kill -0 $pid 2> /dev/null; do
+    if [ "$stopped" ] || [ $SECONDS -ge $end ]; then
+      echo "FAILED: it has not ended within $seconds seconds"
+      # The builders end with their clients.
+      kill_all $pid
+      break
+    fi
+    sleep 0.1
+  done
+  wait $pid 2> /dev/null
+}
+
+# What `run` starts: after an error, it does not go on.
+strictly() {
+  set -e
+  "$1"
+}
+
 # Runs a function in a process of its own, so that the next ones and the clean-up run whatever it does. In a condition,
 # the function would go on after an error.
 run() {
   local status
   [ ! "$stopped" ] || return
+  if [ $SECONDS -ge $limit_of_all ]; then
+    failed+=("$1 (no time was left)")
+    return
+  fi
   echo "== $1"
-  (
-    set -e
-    "$2"
-  )
+  limited $limit strictly "$2"
   status=$?
   [ $status != 0 ] || return
   failed+=("$1")
   printf '\n== after the failure of: %s\n' "$1" >> "$work/report"
-  state >> "$work/report" 2>&1
+  limited 20 state >> "$work/report" 2>&1
 }
 
 set +e
@@ -376,14 +429,17 @@ if [ ${#failed[@]} = 0 ]; then
   run "nothing of a build runs on" test_leaves
   run "a builder ends with its client" test_ends_with_its_client
   run "a builder ends after its time" test_ends_after_its_time
+  run "the sockets in the directory of a build" test_sockets
+  run "the network of this machine" test_local
+  run "a fixed output has the network" test_fetched
+  run "a process with pipes passes a connection on to the daemon" test_relay
   if [ "$IS_ROOT" ]; then
     run "the sandbox denies what a builder does not need" test_denied
     run "only a trusted user adds rules to the sandbox" test_rules
     run "the daemon is replaced while something is built" test_daemon_is_replaced
-    run "a full disk" test_full_disk
     [ ! "$nix" ] || run "the client of the C++ Nix" test_client_of_nix
+    run "a full disk" test_full_disk
   fi
-  run "a process with pipes passes a connection on to the daemon" test_relay
   run "a collection" test_collection
 fi
 # Nor does this end if the terminal is gone.
@@ -392,8 +448,15 @@ trap '' HUP INT TERM PIPE
 clean
 rm -r "$work"
 if [ "$stopped" ] || [ ${#failed[@]} != 0 ]; then
-  echo "the tests have not passed${stopped:+: they were stopped}" >&2
-  for name in "${failed[@]}"; do echo "FAILED: $name" >&2; done
-  exit 1
+  echo "the tests have not passed${stopped:+: they were stopped}"
+  for name in "${failed[@]}"; do echo "FAILED: $name"; done
+  status=1
+else
+  echo "all tests have passed"
+  status=0
 fi
-echo "all tests have passed"
+# Time for what is left to read.
+sleep 1
+kill $reader 2> /dev/null
+[ "$IS_ROOT" ] || rm "$output"
+[ $status = 0 ]
