@@ -40,7 +40,10 @@
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           # `sudo ./result/bin/nyx-test-macos` runs it, and changes the Mac while it runs.
-          test-macos = import ./nix/tests/macos.nix { inherit self pkgs; };
+          test-macos = import ./nix/tests/macos.nix {
+            inherit self pkgs;
+            isRoot = true;
+          };
         }
       );
       nixosModules.default = import ./nix/nixos.nix self;
@@ -53,6 +56,12 @@
           daemon = import ./nix/tests/daemon.nix { inherit self pkgs; };
           functional = import ./nix/tests/functional.nix { inherit self pkgs; };
           system = import ./nix/tests/system.nix { inherit self pkgs; };
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+          macos = import ./nix/tests/macos.nix {
+            inherit self pkgs;
+            isRoot = false;
+          };
         }
       );
       devShells = each (pkgs: {

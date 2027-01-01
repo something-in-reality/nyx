@@ -1,11 +1,15 @@
-# Tests nyx as root on a Mac: users, permissions, the sandbox, launchd, connections, and collections.
+# Tests nyx on a Mac: users, permissions, the sandbox, launchd, connections, and collections.
 #
-# `NYX` is a package of nyx that was built for the prefix `PREFIX`. Its store is in a disk image that is mounted there,
-# with a group of its own. At the end, all of this is removed, also after a failure. A thing that exists already is not
-# touched, and an error.
+# `NYX` is a package of nyx that was built for the prefix `PREFIX`, and `TESTS` the file with what is built.
 #
-# The builders run as users that exist already, since macOS lets a program delete users only if it has full access to the
-# disk. The tests neither make nor change them. Without them, they print how to make them.
+# If `IS_ROOT` is set, this needs root. The store is then in a disk image that is mounted at the prefix, with a group of
+# its own, and launchd runs the daemon. The builders run as users that exist already, since macOS lets a program delete
+# users only if it has full access to the disk. The tests neither make nor change them. Without them, they print how to
+# make them. Otherwise one ordinary user is the daemon, the client and the builder, and the tests of the sandbox, of
+# launchd and of a full disk are left out.
+#
+# At the end, all that the tests have made is removed, also after a failure. A thing that exists already is not touched,
+# and an error.
 set -euo pipefail
 
 group=_nyxtest
@@ -26,20 +30,25 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 # Another user may not be able to enter the directory of the caller.
 cd /
 [ "$(uname)" = Darwin ] || fail "this is not a Mac"
-[ "$(id -u)" = 0 ] || fail "this needs root"
+if [ "$IS_ROOT" ]; then
+  [ "$(id -u)" = 0 ] || fail "this needs root"
+else
+  [ "$(id -u)" != 0 ] || fail "this is for a user other than root"
+fi
 for program in nyx nyx-sandbox; do
   grep -qF "$PREFIX/store" "$NYX/bin/$program" || fail "$program was built for another store than that in $PREFIX"
 done
 [ ! -e "$PREFIX" ] || fail "$PREFIX exists"
-! launchctl print "system/$label" > /dev/null 2>&1 || fail "the job $label exists"
-[ -z "$(dscl . -search /Groups PrimaryGroupID $id)" ] || fail "the group $id exists"
-for i in "${!users[@]}"; do
-  user=${users[i]}
-  expected="$user $((id + i + 1))"
-  # Each user that has the name or the id.
-  found=$(dscl . -list /Users UniqueID | awk -v name="$user" -v id=$((id + i + 1)) '$1 == name || $2 == id { print $1, $2 }')
-  if [ -z "$found" ]; then
-    cat >&2 << EOF
+if [ "$IS_ROOT" ]; then
+  ! launchctl print "system/$label" > /dev/null 2>&1 || fail "the job $label exists"
+  [ -z "$(dscl . -search /Groups PrimaryGroupID $id)" ] || fail "the group $id exists"
+  for i in "${!users[@]}"; do
+    user=${users[i]}
+    expected="$user $((id + i + 1))"
+    # Each user that has the name or the id.
+    found=$(dscl . -list /Users UniqueID | awk -v name="$user" -v id=$((id + i + 1)) '$1 == name || $2 == id { print $1, $2 }')
+    if [ -z "$found" ]; then
+      cat >&2 << EOF
 There is no user $user. These commands make it:
   sudo dscl . -create /Users/$user
   sudo dscl . -create /Users/$user UniqueID $((id + i + 1))
@@ -48,13 +57,14 @@ There is no user $user. These commands make it:
   sudo dscl . -create /Users/$user NFSHomeDirectory /var/empty
   sudo dscl . -create /Users/$user IsHidden 1
 EOF
-    missing=1
-  elif [ "$found" != "$expected" ]; then
-    fail "there is another user than '$expected': $found"
-  fi
-done
-[ -z "${missing:-}" ] || fail "there are users missing"
-! dscl . -read "/Groups/$group" > /dev/null 2>&1 || fail "the group $group exists"
+      missing=1
+    elif [ "$found" != "$expected" ]; then
+      fail "there is another user than '$expected': $found"
+    fi
+  done
+  [ -z "${missing:-}" ] || fail "there are users missing"
+  ! dscl . -read "/Groups/$group" > /dev/null 2>&1 || fail "the group $group exists"
+fi
 
 work=$(mktemp -d /private/tmp/nyx-test.XXXXXX)
 chmod 755 "$work"
@@ -72,43 +82,82 @@ clean() {
     case $thing in
       job)
         ! launchctl print "system/$label" > /dev/null 2>&1 || launchctl bootout "system/$label"
-        # The processes for clients go on without the job.
+        ;;
+      processes)
+        # Those for clients go on without the daemon, and builders may go on without those.
         pkill -KILL -f "$NYX/bin/"
-        pkill -KILL -u "$(IFS=,; echo "${users[*]}")"
+        [ ! "$IS_ROOT" ] || pkill -KILL -u "$(IFS=,; echo "${users[*]}")"
         ;;
       group) dscl . -delete "/Groups/$group" ;;
       image) hdiutil detach -quiet -force "$PREFIX" ;;
-      directory) rmdir "$PREFIX" || echo "cannot remove $PREFIX" >&2 ;;
+      directory)
+        # It is empty without the image. Without root, it is the store.
+        if [ "$IS_ROOT" ]; then rmdir "$PREFIX"; else chmod -R u+w "$PREFIX" && rm -r "$PREFIX"; fi ||
+          echo "cannot remove $PREFIX" >&2
+        ;;
     esac
   done
 }
 
-# The tests are a process of their own, so that this one cleans up however they end. It does nothing for a signal but
-# go on, and they get those for the whole group.
-set +e
-trap : HUP INT TERM PIPE
-(
-set -e
+# A user who is not trusted. The one for builders would be ended.
+client() {
+  local as=()
+  [ ! "$IS_ROOT" ] || as=(sudo -u nobody)
+  "${as[@]}" env HOME="$work/home" NIX_CONF_DIR="$work/conf" NIX_REMOTE=daemon "$NYX/bin/nyx" "$@"
+}
+# A user who is.
+trusted() {
+  env HOME="$work/home" XDG_CACHE_HOME="$work/cache" NIX_CONF_DIR="$work/conf" NIX_REMOTE=daemon "$NYX/bin/nyx" "$@"
+}
+build() { client build -L --no-link --print-out-paths -f "$TESTS" "$@"; }
+# The processes of the builders that run.
+builders() {
+  if [ "$IS_ROOT" ]; then
+    pgrep -l -u "$(IFS=,; echo "${users[*]}")"
+  else
+    pgrep -l -f 'read -t [0-9]* x <&2'
+  fi
+}
+wait_for() {
+  local text=$1
+  shift
+  for _ in $(seq 100); do ! "$@" > /dev/null 2>&1 || return 0; sleep 0.1; done
+  fail "$text"
+}
+# shellcheck disable=SC2329 # `wait_for` calls it.
+no_builders() { ! builders; }
+# Whether a text has this line.
+has_line() { case $'\n'$1$'\n' in *$'\n'$2$'\n'*) ;; *) return 1 ;; esac; }
+is_valid() { client path-info "$1" > /dev/null 2>&1; }
 
-echo "== setting up $PREFIX"
-made directory
-mkdir "$PREFIX"
-hdiutil create -quiet -size 300m -fs APFS -volname "$name" "$work/image.dmg"
-made image
-hdiutil attach -quiet -nobrowse -owners on -mountpoint "$PREFIX" "$work/image.dmg"
-made group
-dscl . -create "/Groups/$group" PrimaryGroupID $id
-for user in "${users[@]}"; do dscl . -append "/Groups/$group" GroupMembership "$user"; done
-mkdir "$PREFIX/store"
-chown "root:$group" "$PREFIX/store"
-chmod 1775 "$PREFIX/store"
-mkdir "$work/conf"
-cat > "$work/conf/nix.conf" << EOF
-build-users-group = $group
+set_up() {
+  made directory
+  mkdir "$PREFIX"
+  mkdir "$work/home" "$work/conf"
+  # The daemon is that of this user, and so is the client.
+  local settings='trusted-users = *'
+  if [ "$IS_ROOT" ]; then
+    hdiutil create -quiet -size 300m -fs APFS -volname "$name" "$work/image.dmg"
+    made image
+    hdiutil attach -quiet -nobrowse -owners on -mountpoint "$PREFIX" "$work/image.dmg"
+    made group
+    dscl . -create "/Groups/$group" PrimaryGroupID $id
+    for user in "${users[@]}"; do dscl . -append "/Groups/$group" GroupMembership "$user"; done
+    mkdir "$PREFIX/store"
+    chown "root:$group" "$PREFIX/store"
+    chmod 1775 "$PREFIX/store"
+    chown nobody "$work/home"
+    settings="build-users-group = $group"
+  fi
+  cat > "$work/conf/nix.conf" << EOF
+$settings
 substitute = false
 max-jobs = 2
+extra-sandbox-paths = /bin/mkdir /bin/ln /bin/chmod /usr/bin/chflags
 EOF
-cat > "$work/job.plist" << EOF
+  made processes
+  if [ "$IS_ROOT" ]; then
+    cat > "$work/job.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -120,149 +169,231 @@ cat > "$work/job.plist" << EOF
   <key>StandardErrorPath</key><string>$work/daemon.log</string>
 </dict></plist>
 EOF
-chown root:wheel "$work/job.plist"
-chmod 644 "$work/job.plist"
-
-# A derivation for each script. The builder is bash, whose variable `EUID` is its user.
-cat > "$work/tests.nix" << 'EOF'
-let
-  build = name: attributes: text: derivation ({
-    inherit name;
-    system = builtins.currentSystem;
-    builder = "/bin/sh";
-    args = [ "-c" text ];
-  } // attributes);
-  # Succeeds if the command fails because of the sandbox.
-  denied = name: command: build name { } ''
-    if ( ${command} ) 2> error; then echo "allowed: ${name}"; exit 1; fi
-    text=$(while read -r line; do echo "$line"; done < error)
-    echo "$text"
-    case $text in *"not permitted"*|*"ermission denied"*) echo > $out;; *) exit 1;; esac
-  '';
-in
-rec {
-  user = build "user" { } "echo $EUID > $out";
-  needs = build "needs" { inherit user; } "read -r x < $user; echo $x $user > $out";
-  directory = build "directory" { } "cd $TMPDIR; echo a > file; read -r x < file; echo $x > $out";
-  leaves = build "leaves" { } "(while :; do read -t 9 x <&2; done) > /dev/null 2>&1 & echo > $out";
-  slow = build "slow" { } "echo started; read -t 40 x <&2; echo > $out";
-  brief = build "brief" { } "echo started; read -t 8 x <&2; echo > $out";
-  large = build "large" { } ''
-    x=0123456789abcdef; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do x=$x$x; done
-    while echo $x; do :; done > $out
-  '';
-  rules = build "rules" {
-    __sandboxProfile = "(allow file-read* (literal \"/private/etc/hosts\"))";
-  } "read -r x < /private/etc/hosts; echo $x > $out";
-  denied-passwords = denied "passwords" "read -r x < /private/etc/master.passwd";
-  denied-hosts = denied "hosts" "read -r x < /private/etc/hosts";
-  denied-users = denied "users" "read -r x < /Users/.localized";
-  denied-program = denied "program" "/usr/bin/id";
-  denied-tmp = denied "tmp" "echo > /private/tmp/nyx-test-denied";
-  denied-store = denied "store" "echo > ${builtins.storeDir}/denied";
-  denied-state = denied "state" "read -r x < ${builtins.storeDir}/../var/nix/db/schema";
-  denied-network = denied "network" "echo > /dev/tcp/192.0.2.1/9";
+    chown root:wheel "$work/job.plist"
+    chmod 644 "$work/job.plist"
+    made job
+    launchctl bootstrap system "$work/job.plist"
+  else
+    # The store with the root `/` is for root only, unless it has another name.
+    NIX_CONF_DIR=$work/conf "$NYX/bin/nyx" --store /private/.. daemon 2> "$work/daemon.log" &
+  fi
+  wait_for "the daemon does not listen" test -S "$socket"
+  client path-info --all
 }
-EOF
-chmod 644 "$work/tests.nix"
 
-made job
-launchctl bootstrap system "$work/job.plist"
-for _ in $(seq 100); do [ ! -S "$socket" ] || break; sleep 0.1; done
-[ -S "$socket" ] || fail "the daemon does not listen"
+# Each test is a function that fails or not, and depends on no other one.
 
-# A user who is not trusted. The one for builders would be ended.
-client() { sudo -u nobody env HOME="$work/home" NIX_CONF_DIR="$work/conf" NIX_REMOTE=daemon "$NYX/bin/nyx" "$@"; }
-# A user who is.
-as_root() { env XDG_CACHE_HOME="$work/cache" NIX_CONF_DIR="$work/conf" NIX_REMOTE=daemon "$NYX/bin/nyx" "$@"; }
-mkdir "$work/home"
-chown nobody "$work/home"
-build() { client build -L --no-link --print-out-paths -f "$work/tests.nix" "$@"; }
-builders() { pgrep -l -u "$(IFS=,; echo "${users[*]}")"; }
-wait_for() {
-  local text=$1
-  shift
-  for _ in $(seq 100); do ! "$@" > /dev/null 2>&1 || return 0; sleep 0.1; done
-  fail "$text"
+test_users() {
+  local path uid input
+  path=$(build needs)
+  read -r uid input < "$path"
+  if [ "$IS_ROOT" ]; then
+    [ "$uid" -gt $id ] && [ "$uid" -le $((id + ${#users[@]})) ] || fail "the builder was the user $uid"
+  else
+    [ "$uid" = "$(id -u)" ] || fail "the builder was the user $uid"
+  fi
+  [ "$(stat -f '%u %Lp' "$path")" = "$(id -u) 444" ] || fail "$(ls -l "$path")"
+  [ -e "$input" ] || fail "$input does not exist"
+  has_line "$(client path-info -r "$path")" "$input" || fail "the reference is not registered"
 }
-# shellcheck disable=SC2329 # `wait_for` calls it.
-no_builders() { ! builders; }
 
-echo "== a build runs as a user of the group, and its output belongs to root"
-path=$(build needs)
-read -r uid input < "$path"
-[ "$uid" -gt $id ] && [ "$uid" -le $((id + ${#users[@]})) ] || fail "the builder was the user $uid"
-[ "$(stat -f '%u %Lp' "$path")" = "0 444" ] || fail "$(ls -l "$path")"
-client path-info -r "$path" | grep -qxF "$input" || fail "the reference is not registered"
-build directory > /dev/null
+test_directory() { [ "$(cat "$(build directory)")" = a ]; }
 
-echo "== the sandbox denies what a builder does not need"
-for test in passwords hosts users program tmp store state network; do
-  build "denied-$test" > /dev/null || fail "the sandbox allows: $test"
-done
-[ ! -e /private/tmp/nyx-test-denied ] || fail "a builder has written to /private/tmp"
+test_tree() {
+  local path
+  path=$(build tree)
+  [ "$(cat "$path/link")" = text ] || fail "the link leads to another text"
+  [ "$(stat -f '%u %Lp %m' "$path" "$path/inner" "$path/program" "$path/inner/file")" = "$(
+    for mode in 555 555 555 444; do echo "$(id -u) $mode 1"; done
+  )" ] || fail "$(ls -lReO@ "$path")"
+}
 
-echo "== only a trusted user adds rules to the sandbox"
-! build rules > /dev/null 2> "$work/rules.log" || fail "any user may add rules"
-grep -q __sandboxProfile "$work/rules.log" || fail "$(cat "$work/rules.log")"
-as_root build --no-link -f "$work/tests.nix" rules
+test_several() {
+  local outputs out dev
+  outputs=$(build 'several^*')
+  out=$(grep -v -e '-dev$' <<< "$outputs")
+  dev=$(grep -e '-dev$' <<< "$outputs")
+  [ "$(cat "$dev")" = "$out" ] && [ -f "$out" ] || fail "$outputs"
+  has_line "$(client path-info -r "$dev")" "$out" || fail "the reference is not registered"
+}
 
-echo "== nothing of a build runs on"
-build leaves > /dev/null
-wait_for "a process of a builder runs on: $(builders || true)" no_builders
+test_fixed() { [ "$(cat "$(build fixed)")" = a ]; }
 
-echo "== a builder ends with its client, and after its time"
-client build -L --no-link -f "$work/tests.nix" slow > "$work/slow.log" 2>&1 &
-wait_for "the builder does not start" grep -q started "$work/slow.log"
-pkill -KILL -f "$NYX/bin/nyx build -L --no-link -f $work/tests.nix slow" || fail "there is no client"
-wait_for "the builder runs on without its client" no_builders
-! client build --option timeout 2 --no-link -f "$work/tests.nix" slow 2> "$work/time.log" || fail "there was no limit"
-grep -q "timed out after 2 seconds" "$work/time.log" || fail "$(cat "$work/time.log")"
+test_many() { [ -f "$(build many)" ]; }
 
-echo "== the daemon is replaced while something is built"
-client build -L --no-link -f "$work/tests.nix" brief > "$work/brief.log" 2>&1 &
-building=$!
-wait_for "the builder does not start" grep -q started "$work/brief.log"
-before=$(launchctl print "system/$label" | awk '$1 == "pid" { print $3 }')
-launchctl kickstart -k "system/$label"
-wait_for "the new daemon does not answer" client path-info "$path"
-after=$(launchctl print "system/$label" | awk '$1 == "pid" { print $3 }')
-[ "$before" != "$after" ] || fail "the daemon was not replaced"
-kill -0 $building || fail "the build has ended with the old daemon"
-wait $building || fail "$(cat "$work/brief.log")"
+test_again() {
+  local path
+  path=$(build directory)
+  trusted store delete "$path"
+  [ ! -e "$path" ] || fail "it is still there"
+  [ "$(build directory)" = "$path" ] && [ -f "$path" ] || fail "it was not built again"
+}
 
-echo "== a full disk"
-! build large > /dev/null 2> "$work/large.log" || fail "the disk is not full"
-grep -qi "no space left" "$work/large.log" || fail "$(tail -n 5 "$work/large.log")"
-build directory > /dev/null
-client path-info -r "$path" > /dev/null
+test_failing() {
+  local path
+  path=$(client eval --raw -f "$TESTS" failing.outPath)
+  ! build failing || fail "it has not failed"
+  [ ! -e "$path" ] || fail "what it left is in the store"
+  ! is_valid "$path" || fail "its output is valid"
+}
 
-echo "== a collection"
-client build -o "$work/home/kept" -f "$work/tests.nix" needs
-mkdir "$PREFIX/store/00000000000000000000000000000000-left"
-as_root store gc > "$work/gc.log" 2>&1 || fail "$(cat "$work/gc.log")"
-[ -e "$path" ] && [ -e "$input" ] || fail "a path with a root is gone"
-[ ! -e "$PREFIX/store/00000000000000000000000000000000-left" ] || fail "a leftover stays"
-[ "$(find "$PREFIX/store" -maxdepth 1 -name '*-directory' | wc -l)" -eq 0 ] || fail "a path without a root stays"
+test_denied() {
+  local name failures=
+  for name in passwords hosts users program tmp store state flags network; do
+    build "denied-$name" > /dev/null || failures+=" $name"
+  done
+  [ ! -e /private/tmp/nyx-test-denied ] || { rm /private/tmp/nyx-test-denied; failures+=" (it has written to /private/tmp)"; }
+  [ -z "$failures" ] || fail "the sandbox allows, or the test does not work:$failures"
+}
 
-if [ "$nix" ]; then
-  echo "== the client of the C++ Nix"
+test_rules() {
+  ! build rules > /dev/null 2> "$work/rules.log" || fail "any user may add rules"
+  grep -q __sandboxProfile "$work/rules.log" || fail "$(cat "$work/rules.log")"
+  trusted build -L --no-link -f "$TESTS" rules
+}
+
+test_leaves() {
+  build leaves > /dev/null
+  wait_for "a process of a builder runs on: $(builders || true)" no_builders
+}
+
+test_ends_with_its_client() {
+  client build -L --no-link -f "$TESTS" slow > "$work/slow.log" 2>&1 &
+  wait_for "the builder does not start" grep -q started "$work/slow.log"
+  pkill -KILL -f "$NYX/bin/nyx build -L --no-link -f $TESTS slow" || fail "there is no client"
+  wait_for "the builder runs on without its client" no_builders
+}
+
+test_ends_after_its_time() {
+  ! client build --option timeout 2 --no-link -f "$TESTS" slow 2> "$work/time.log" || fail "there was no limit"
+  grep -q "timed out after 2 seconds" "$work/time.log" || fail "$(cat "$work/time.log")"
+  wait_for "the builder runs on" no_builders
+}
+
+pid_of_daemon() { launchctl print "system/$label" | awk '$1 == "pid" { print $3 }'; }
+
+test_daemon_is_replaced() {
+  local building before path
+  path=$(build directory)
+  client build -L --no-link -f "$TESTS" brief > "$work/brief.log" 2>&1 &
+  building=$!
+  wait_for "the builder does not start" grep -q started "$work/brief.log"
+  before=$(pid_of_daemon)
+  launchctl kickstart -k "system/$label"
+  wait_for "the new daemon does not answer" client path-info "$path"
+  [ "$before" != "$(pid_of_daemon)" ] || fail "the daemon was not replaced"
+  kill -0 $building || fail "the build has ended with the old daemon"
+  wait $building || fail "$(cat "$work/brief.log")"
+}
+
+test_full_disk() {
+  ! build large > /dev/null 2> "$work/large.log" || fail "the disk is not full"
+  grep -qi "no space left" "$work/large.log" || fail "$(tail -n 5 "$work/large.log")"
+  test_again
+}
+
+test_relay() {
+  local path
+  path=$(build directory)
+  [ "$(client --store "ssh-ng://localhost?remote-program=$NYX/bin/nyx%20daemon" path-info "$path")" = "$path" ]
+}
+
+test_collection() {
+  local kept gone left=$PREFIX/store/00000000000000000000000000000000-left
+  client build -o "$work/home/kept" -f "$TESTS" needs
+  kept=$(readlink "$work/home/kept")
+  gone=$(build directory)
+  mkdir "$left"
+  trusted store gc
+  [ -f "$kept" ] && [ -f "$(cut -d ' ' -f 2 "$kept")" ] || fail "a path with a root is gone"
+  [ ! -e "$left" ] || fail "a leftover stays"
+  [ ! -e "$gone" ] || fail "a path without a root stays"
+  ! is_valid "$gone" || fail "a path without a root is valid"
+}
+
+test_client_of_nix() {
+  local path store
+  path=$(build user)
   store="unix://$socket?store=$PREFIX/store&state=$PREFIX/var/nix&log=$PREFIX/var/log/nix&real=$PREFIX/store"
-  sudo -u nobody env HOME="$work/home" "$nix" --extra-experimental-features nix-command --store "$store" \
-    path-info -r "$path" | grep -qxF "$input" || fail "it does not see the paths"
+  has_line "$(sudo -u nobody env HOME="$work/home" "$nix" --extra-experimental-features nix-command \
+    --store "$store" path-info -r "$path")" "$path" || fail "it does not see the path"
+}
+
+# What helps to find out why a test has failed.
+state() {
+  echo "-- the store directory"
+  ls -leO@ "$PREFIX/store"
+  echo "-- the valid paths, with their size and whether they were built here"
+  sqlite3 -readonly "$PREFIX/var/nix/db/db.sqlite" 'select id, path, narSize, ultimate from ValidPaths order by id'
+  echo "-- the directories of builds"
+  ls -lReO@ "$PREFIX/var/nix/builds"
+  echo "-- the processes of builders"
+  builders
+  local file
+  for file in "$work"/*.log; do
+    echo "-- the last lines of ${file##*/}, which has $(wc -l < "$file")"
+    tail -n 50 "$file"
+  done
+  if [ "$IS_ROOT" ]; then
+    echo "-- what the sandbox has denied within the last minute"
+    log show --last 1m --style compact --predicate 'sender == "Sandbox"' |
+      grep -E 'Sandbox: (sh|bash|mkdir|ln|chmod|chflags|id|sandbox-exec|nyx[^(]*)\(' | tail -n 50
+  fi
+}
+
+failed=()
+stopped=
+# Runs a function in a process of its own, so that the next ones and the clean-up run whatever it does. In a condition,
+# the function would go on after an error.
+run() {
+  local status
+  [ ! "$stopped" ] || return
+  echo "== $1"
+  (
+    set -e
+    "$2"
+  )
+  status=$?
+  [ $status != 0 ] || return
+  failed+=("$1")
+  printf '\n== after the failure of: %s\n' "$1" >> "$work/report"
+  state >> "$work/report" 2>&1
+}
+
+set +e
+: > "$work/daemon.log"
+trap 'stopped=1' HUP INT TERM PIPE
+run "setting up $PREFIX" set_up
+if [ ${#failed[@]} = 0 ]; then
+  run "a builder is a user of the group, and its output belongs to the store" test_users
+  run "a builder uses its directory" test_directory
+  run "a tree gets the metadata of the store" test_tree
+  run "a derivation has several outputs" test_several
+  run "a fixed output" test_fixed
+  run "several builds at once" test_many
+  run "a path that was deleted is built again" test_again
+  run "a build that fails leaves nothing" test_failing
+  run "nothing of a build runs on" test_leaves
+  run "a builder ends with its client" test_ends_with_its_client
+  run "a builder ends after its time" test_ends_after_its_time
+  if [ "$IS_ROOT" ]; then
+    run "the sandbox denies what a builder does not need" test_denied
+    run "only a trusted user adds rules to the sandbox" test_rules
+    run "the daemon is replaced while something is built" test_daemon_is_replaced
+    run "a full disk" test_full_disk
+    [ ! "$nix" ] || run "the client of the C++ Nix" test_client_of_nix
+  fi
+  run "a process with pipes passes a connection on to the daemon" test_relay
+  run "a collection" test_collection
 fi
-)
-status=$?
-# Nor does it end if the terminal is gone.
+# Nor does this end if the terminal is gone.
 trap '' HUP INT TERM PIPE
-if [ $status != 0 ] && [ -e "$work/daemon.log" ]; then
-  echo "== the last lines of the daemon, which has written $(wc -l < "$work/daemon.log")" >&2
-  tail -n 100 "$work/daemon.log" >&2
-fi
+[ ${#failed[@]} = 0 ] || cat "$work/report"
 clean
 rm -r "$work"
-if [ $status != 0 ]; then
-  echo "the tests have not passed" >&2
+if [ "$stopped" ] || [ ${#failed[@]} != 0 ]; then
+  echo "the tests have not passed${stopped:+: they were stopped}" >&2
+  for name in "${failed[@]}"; do echo "FAILED: $name" >&2; done
   exit 1
 fi
 echo "all tests have passed"
