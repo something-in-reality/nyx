@@ -266,6 +266,24 @@ impl Daemon {
 }
 
 impl Daemon {
+    /// Those of `paths` that are valid, after the daemon has made temporary roots of `roots`, one request for each.
+    fn valid_with_roots(
+        &self,
+        paths: &BTreeSet<StorePath>,
+        roots: &BTreeSet<StorePath>,
+    ) -> store::Result<BTreeSet<StorePath>> {
+        let paths = paths.iter().map(convert::path).collect::<store::Result<_>>()?;
+        let roots = roots.iter().map(convert::path).collect::<store::Result<Vec<_>>>()?;
+        let valid = self.call(async |client| {
+            // Before the question, as a path can be deleted after it.
+            for root in &roots {
+                self.follow(client.add_temp_root(root)).await?;
+            }
+            self.follow(client.query_valid_paths(&paths, false)).await
+        })?;
+        valid.iter().map(convert::path_from).collect()
+    }
+
     fn collect(
         &self,
         action: GCAction,
@@ -328,15 +346,7 @@ impl Store for Daemon {
     }
 
     fn valid(&self, paths: &BTreeSet<StorePath>) -> store::Result<BTreeSet<StorePath>> {
-        let paths: BTreeSet<_> = paths.iter().map(convert::path).collect::<store::Result<_>>()?;
-        let valid = self.call(async |client| {
-            // Before the question, as a path can be deleted after it.
-            for path in &paths {
-                self.follow(client.add_temp_root(path)).await?;
-            }
-            self.follow(client.query_valid_paths(&paths, false)).await
-        })?;
-        valid.iter().map(convert::path_from).collect()
+        self.valid_with_roots(paths, paths)
     }
 
     fn info(&self, path: &StorePath) -> store::Result<Option<PathInfo>> {
@@ -365,7 +375,16 @@ impl Store for Daemon {
         signatures: Signatures,
         write: &mut WriteArchive<'_>,
     ) -> store::Result<()> {
-        let valid = self.valid(&objects.iter().map(|info| info.path.clone()).collect())?;
+        // The objects that no other one refers to keep the others. A request for each object would take long if the
+        // daemon is on another machine.
+        let paths: BTreeSet<_> = objects.iter().map(|info| info.path.clone()).collect();
+        let mut roots = paths.clone();
+        for info in objects {
+            for reference in info.references.iter().filter(|path| **path != info.path) {
+                roots.remove(reference);
+            }
+        }
+        let valid = self.valid_with_roots(&paths, &roots)?;
         let new: Vec<_> =
             objects.iter().filter(|info| !valid.contains(&info.path)).cloned().collect();
         if new.is_empty() {

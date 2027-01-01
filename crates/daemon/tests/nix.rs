@@ -8,12 +8,14 @@
 mod cpp_nix;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::net::UnixStream;
+use std::io::{Read as _, Write as _};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpp_nix::cpp_nix;
 use daemon::Daemon;
@@ -211,6 +213,103 @@ fn paths_that_are_found_valid_stay_while_the_connection_is_open() {
     drop(daemon);
     connect().collect_garbage(GarbageOptions::default()).unwrap();
     assert!(connect().valid(&paths).unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "runs nix"]
+fn paths_that_are_added_again_or_copied_stay() {
+    let root = tempfile::tempdir().unwrap();
+    let connect = || {
+        let mut command = nix_daemon(root.path());
+        command.arg("--stdio");
+        Daemon::spawn(command, Box::new(|_| {})).unwrap()
+    };
+    let collect = || connect().collect_garbage(GarbageOptions::default()).unwrap();
+    add_derivation(&connect(), "");
+
+    let daemon = connect();
+    let (derivation, _) = add_derivation(&daemon, "");
+    assert_eq!(collect().paths, [] as [StorePath; 0]);
+
+    drop(daemon);
+    let target = tempfile::tempdir().unwrap();
+    let target = LocalStore::open(target.path()).unwrap();
+    copy(&connect(), &target, &[derivation].into(), Signatures::Ignored, &|_| {
+        assert_eq!(collect().paths, [] as [StorePath; 0]);
+    })
+    .unwrap();
+    assert_eq!(target.paths().unwrap().len(), 3, "the derivation, its source and a text");
+    assert_eq!(collect().paths.len(), 3);
+}
+
+/// Passes a connection on to the store in `root`. Each request waits for `delay`. Returns the socket, and the number of
+/// requests so far.
+fn slow_connection(root: &Path, delay: Duration) -> (std::path::PathBuf, Arc<AtomicUsize>) {
+    let socket = root.join("slow");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut command = nix_daemon(root);
+    command.arg("--stdio").stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut daemon = command.spawn().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&requests);
+    thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        let (mut input, mut output) = (daemon.stdin.take().unwrap(), daemon.stdout.take().unwrap());
+        // Whether the daemon has sent something since the last request.
+        let has_answered = Arc::new(AtomicBool::new(true));
+        let mut answers = client.try_clone().unwrap();
+        let answered = Arc::clone(&has_answered);
+        thread::spawn(move || {
+            let mut buffer = [0; 1 << 12];
+            while let Ok(length @ 1..) = output.read(&mut buffer) {
+                answered.store(true, Ordering::SeqCst);
+                if answers.write_all(&buffer[..length]).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut buffer = [0; 1 << 12];
+        while let Ok(length @ 1..) = client.read(&mut buffer) {
+            if has_answered.swap(false, Ordering::SeqCst) {
+                count.fetch_add(1, Ordering::SeqCst);
+                thread::sleep(delay);
+            }
+            if input.write_all(&buffer[..length]).is_err() {
+                break;
+            }
+        }
+        drop(input);
+        daemon.wait().unwrap();
+    });
+    (socket, requests)
+}
+
+/// The number of requests does not depend on how many paths are valid at the other end.
+#[test]
+#[ignore = "runs nix"]
+fn a_copy_over_a_slow_connection() {
+    let source = tempfile::tempdir().unwrap();
+    let source = LocalStore::open(source.path()).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let target = LocalStore::open(root.path()).unwrap();
+    let mut references = BTreeSet::new();
+    for number in 0..1500 {
+        let name = format!("text-{number}");
+        let path = source.add_text(&name, b"", BTreeSet::new()).unwrap();
+        assert_eq!(target.add_text(&name, b"", BTreeSet::new()).unwrap(), path);
+        references.insert(path);
+    }
+    let path = source.add_text("all", b"", references).unwrap();
+
+    let (socket, requests) = slow_connection(root.path(), Duration::from_millis(20));
+    let daemon = Daemon::connect(&socket, root.path(), Box::new(|_| {})).unwrap();
+    let before = requests.load(Ordering::SeqCst);
+    let start = Instant::now();
+    copy(&source, &daemon, &[path.clone()].into(), Signatures::Ignored, &|_| {}).unwrap();
+    let count = requests.load(Ordering::SeqCst) - before;
+    println!("{count} requests in {:?}", start.elapsed());
+    assert!(target.is_valid(&path).unwrap());
+    assert!(count < 10, "{count} requests");
 }
 
 #[test]
