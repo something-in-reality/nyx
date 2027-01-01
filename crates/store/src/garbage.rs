@@ -449,7 +449,9 @@ mod tests {
     use std::thread;
 
     use super::*;
-    use crate::{Algorithm, Derivation, Hash, HashModulo, Outputs, PathInfo, Store as _, nar};
+    use crate::{
+        Algorithm, Derivation, Hash, HashModulo, Outputs, PathInfo, Signatures, Store as _, nar,
+    };
 
     #[test]
     fn sizes_have_units() {
@@ -507,7 +509,7 @@ mod tests {
             content_address: None,
             is_built_here: true,
         };
-        process.add(&info, archive.as_slice()).unwrap();
+        process.add(&info, Signatures::Ignored, archive.as_slice()).unwrap();
         assert!(live.need(&reference).unwrap() && live.need(&derivation).unwrap());
         assert!(with_outputs.need(&output).unwrap() && !live.need(&output).unwrap());
         assert!(!store.database().invalidate(&reference).unwrap());

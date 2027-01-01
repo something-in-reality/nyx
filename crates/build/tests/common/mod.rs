@@ -73,10 +73,11 @@ pub(crate) fn shell() -> &'static Path {
     &SHELL
 }
 
-/// The cache of nixpkgs.
-pub(crate) fn cache() -> BinaryCache {
-    let key = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=";
-    BinaryCache::new("https://cache.nixos.org", vec![key.parse().unwrap()])
+/// The store at `root`, which trusts the cache of nixpkgs, and `options` with this cache.
+pub(crate) fn with_cache(root: &Path, mut options: Options) -> (LocalStore, Options) {
+    let key = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=".parse().unwrap();
+    options.caches.push(BinaryCache::new("https://cache.nixos.org"));
+    (LocalStore::open(root).unwrap().with_keys([key]), options)
 }
 
 /// Adds a derivation with one output to `store`, and returns its path. `out` in the environment is
@@ -167,16 +168,17 @@ pub(crate) const RESULT: &str = "result: ";
 #[ignore = "other tests run it in a process of its own"]
 fn build() {
     let Some(root) = std::env::var_os("TEST_ROOT") else { return };
-    let store = Arc::new(LocalStore::open(&root).unwrap());
-    let mut options = options();
-    options.sandbox = Path::new(&root).join(SANDBOX);
+    let root = Path::new(&root);
+    let (mut store, mut options) = (LocalStore::open(root).unwrap(), options());
+    if std::env::var_os("TEST_CACHE").is_some() {
+        (store, options) = with_cache(root, options);
+    }
+    options.sandbox = root.join(SANDBOX);
     for pair in std::env::var("TEST_TOOLS").unwrap_or_default().split_whitespace() {
         let (target, source) = pair.split_once('=').unwrap();
         options.paths.insert(target.into(), source.into());
     }
-    if std::env::var_os("TEST_CACHE").is_some() {
-        options.caches.push(cache());
-    }
+    let store = Arc::new(store);
     let log = |event: Event<'_>| {
         if let Event::Output(path, output) = event {
             println!("{path}: {}", String::from_utf8_lossy(output));

@@ -26,7 +26,8 @@ use build::Builder;
 use bzip2::read::BzDecoder;
 use common::cpp_nix::cpp_nix;
 use common::{
-    RESULT, Root, add_derivation, build_command, cache, options, outputs_of, shell, silent_builder,
+    RESULT, Root, add_derivation, build_command, options, outputs_of, shell, silent_builder,
+    with_cache,
 };
 use liblzma::read::XzEncoder;
 use rand::rngs::StdRng;
@@ -205,9 +206,8 @@ fn packages() {
     let next = AtomicUsize::new(0);
     let failures = AtomicUsize::new(0);
     let build = || {
-        let store = Arc::new(LocalStore::open(root.path()).unwrap());
-        let mut options = options();
-        options.caches.push(cache());
+        let (store, options) = with_cache(root.path(), options());
+        let store = Arc::new(store);
         let refuse = |event: Event<'_>| assert!(!matches!(event, Event::Building(_)), "{event:?}");
         let copier = Builder::new(store.clone(), options.clone(), Box::new(refuse));
         let builder = silent_builder(&store, options);

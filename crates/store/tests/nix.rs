@@ -332,19 +332,19 @@ fn binary_cache() {
         let url = serve(cache.clone());
         let store = directory.path().join(format!("store-{compression}"));
         let to = LocalStore::open(&store).unwrap();
+        let cached = BinaryCache::new(&url);
         // The paths of the system may have a content address or another signature, so one without
         // either shows that the key is needed.
-        let untrusted = BinaryCache::new(&url, Vec::new());
         assert_eq!(
-            to.substitute(&[untrusted], [shell.clone()], &|_| {}).unwrap(),
+            to.substitute(std::slice::from_ref(&cached), [shell.clone()], &|_| {}).unwrap(),
             [shell.clone()].into()
         );
-        let trusted = BinaryCache::new(&url, vec![public.clone()]);
+        let to = to.with_keys([public.clone()]);
         let mut asked = paths.clone();
         asked.insert("/nix/store/00000000000000000000000000000000-a".parse().unwrap());
-        assert_eq!(trusted.valid(&asked).unwrap(), paths.iter().cloned().collect());
+        assert_eq!(cached.valid(&asked).unwrap(), paths.iter().cloned().collect());
         assert!(
-            to.substitute(std::slice::from_ref(&trusted), [shell.clone()], &|_| {})
+            to.substitute(std::slice::from_ref(&cached), [shell.clone()], &|_| {})
                 .unwrap()
                 .is_empty()
         );
@@ -355,10 +355,11 @@ fn binary_cache() {
         let missing = paths.iter().find(|path| **path != shell).unwrap();
         fs::remove_file(cache.join(format!("{}.narinfo", missing.hash_part()))).unwrap();
         // The other one remembers what it was told.
-        let trusted = BinaryCache::new(&url, vec![public.clone()]);
+        let cached = BinaryCache::new(&url);
         let to = LocalStore::open(directory.path().join(format!("partial-{compression}"))).unwrap();
+        let to = to.with_keys([public.clone()]);
         assert_eq!(
-            to.substitute(&[trusted], [shell.clone()], &|_| {}).unwrap(),
+            to.substitute(&[cached], [shell.clone()], &|_| {}).unwrap(),
             [shell.clone()].into()
         );
         assert!(to.paths().unwrap().is_empty());
@@ -370,11 +371,11 @@ fn binary_cache() {
 #[ignore = "reads cache.nixos.org"]
 fn public_cache() {
     let key = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=".parse().unwrap();
-    let cache = BinaryCache::new("https://cache.nixos.org", vec![key]);
+    let cache = BinaryCache::new("https://cache.nixos.org");
     let shell = installed("/run/current-system/sw/bin/bash");
     let paths = closure(&system(), shell.clone());
     let directory = tempfile::tempdir().unwrap();
-    let to = LocalStore::open(directory.path()).unwrap();
+    let to = LocalStore::open(directory.path()).unwrap().with_keys([key]);
     assert!(to.substitute(&[cache], [shell], &|_| {}).unwrap().is_empty());
     assert_eq!(to.paths().unwrap(), paths);
     verify(directory.path());

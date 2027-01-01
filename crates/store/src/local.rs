@@ -133,11 +133,17 @@ impl LocalStore {
         self
     }
 
-    /// Whether [`Signatures::Checked`] accepts an object: it has a signature by one of the keys, or
-    /// a content address.
-    #[must_use]
-    pub fn trusts(&self, info: &PathInfo) -> bool {
+    /// Whether an object has a signature by a key that this store trusts, or a content address.
+    pub(crate) fn trusts(&self, info: &PathInfo) -> bool {
         info.is_trusted(&self.keys)
+    }
+
+    fn check_signatures(&self, info: &PathInfo, signatures: Signatures) -> Result<()> {
+        if signatures == Signatures::Ignored || self.trusts(info) {
+            Ok(())
+        } else {
+            Err(Error::Untrusted(info.path.clone()))
+        }
     }
 
     /// The directory of the database, the roots and the files with which processes agree:
@@ -206,9 +212,11 @@ impl LocalStore {
     ///
     /// # Errors
     ///
-    /// If `archive` does not have the hash, the size and the content address of `info`, a
-    /// reference is not valid, or writing fails.
-    pub fn add(&self, info: &PathInfo, archive: impl Read) -> Result<()> {
+    /// If the object has no signature that `signatures` requires, whether or not the path is valid,
+    /// `archive` does not have the hash, the size and the content address of `info`, a reference is
+    /// not valid, or writing fails.
+    pub fn add(&self, info: &PathInfo, signatures: Signatures, archive: impl Read) -> Result<()> {
+        self.check_signatures(info, signatures)?;
         if self.is_valid(&info.path)? {
             return Ok(());
         }
@@ -284,12 +292,14 @@ impl LocalStore {
     /// They are on the disk before the path is valid, so that they are still there after a loss of power, unless they are
     /// a derivation or another text. An evaluation adds many of these, for each of which this would take 20 ms.
     ///
-    /// The caller has registered the path with [`LocalStore::add_temp_root`] and locked it with [`LocalStore::lock`],
-    /// it is not valid, and `info` has the hash and the size of the archive of the files.
+    /// Nothing asks for a signature here, unlike in [`LocalStore::add`]: the caller vouches for the path. It has
+    /// registered the path with [`LocalStore::add_temp_root`] and locked it with [`LocalStore::lock`], it is not valid,
+    /// and `info` has the hash and the size of the archive of the files.
     ///
     /// # Errors
     ///
-    /// As [`LocalStore::register`], and if moving the files fails.
+    /// If the files do not have the content address of `info`, a reference is not valid, the path is a derivation and an
+    /// output does not have the right path, or moving the files fails.
     pub fn install(&self, info: &PathInfo, files: &Path) -> Result<()> {
         tree::canonicalize(files)?;
         let outputs = self.check(info, files)?;
@@ -316,7 +326,7 @@ impl LocalStore {
     ///
     /// If there are no files, they do not have the content address of `info`, a reference is not valid, or the
     /// path is a derivation and an output does not have the right path.
-    pub fn register(&self, info: &PathInfo) -> Result<()> {
+    pub(crate) fn register(&self, info: &PathInfo) -> Result<()> {
         let files = self.real_path(&info.path);
         files.symlink_metadata().at(&files)?;
         let outputs = self.check(info, &files)?;
@@ -448,12 +458,11 @@ impl Store for LocalStore {
         let valid = self.valid(&objects.iter().map(|info| info.path.clone()).collect())?;
         let new: Vec<_> =
             objects.iter().filter(|info| !valid.contains(&info.path)).cloned().collect();
-        let is_refused = |info: &&PathInfo| signatures == Signatures::Checked && !self.trusts(info);
-        if let Some(info) = new.iter().find(is_refused) {
-            return Err(Error::Untrusted(info.path.clone()));
-        }
+        // Nothing is added if one of them is refused.
+        new.iter().try_for_each(|info| self.check_signatures(info, signatures))?;
         with_archives(&new, write, |archives| {
-            new.iter().zip(archives).try_for_each(|(info, archive)| self.add(info, archive))
+            let mut objects = new.iter().zip(archives);
+            objects.try_for_each(|(info, archive)| self.add(info, signatures, archive))
         })
     }
 

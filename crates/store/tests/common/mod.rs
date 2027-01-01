@@ -6,8 +6,8 @@ use rand::rngs::StdRng;
 use rand::seq::IndexedRandom as _;
 use rand::{Rng as _, RngExt as _};
 use store::{
-    Algorithm, Derivation, Hash, HashModulo, LocalStore, Outputs, PathInfo, Store as _, StorePath,
-    nar,
+    Algorithm, Derivation, Hash, HashModulo, LocalStore, Outputs, PathInfo, Signatures, Store as _,
+    StorePath, nar,
 };
 
 /// A few of `paths`.
@@ -61,7 +61,7 @@ pub(crate) fn fill(store: &LocalStore, random: &mut StdRng, count: usize) -> Vec
                     content_address: None,
                     is_built_here: true,
                 };
-                store.add(&info, archive.as_slice()).unwrap();
+                store.add(&info, Signatures::Ignored, archive.as_slice()).unwrap();
                 paths.push(path);
             }
         }

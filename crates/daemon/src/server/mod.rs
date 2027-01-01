@@ -48,7 +48,7 @@ use harmonia_utils_signature::Signature;
 use rustix::io::ioctl_fionbio;
 use store::{
     BinaryCache, Build as _, DerivingPath, Error, Event, GarbageOptions, LocalStore, Log,
-    Manage as _, Method, Relation, Result, STORE_DIR, Store as _, StorePath,
+    Manage as _, Method, Relation, Result, STORE_DIR, Signatures, Store as _, StorePath,
 };
 use tokio::io::AsyncBufRead;
 use tokio::net::unix::pipe;
@@ -200,7 +200,7 @@ pub fn open_store(
         keep_outputs: settings.keep_outputs,
         max_freed: u64::MAX,
     };
-    let store = LocalStore::open(root)?.with_keys(keys.clone()).with_free_space(
+    let store = LocalStore::open(root)?.with_keys(keys).with_free_space(
         settings.min_free..settings.max_free,
         garbage,
         collection_log,
@@ -209,7 +209,7 @@ pub fn open_store(
     let mut options = build::Options::new(sandbox);
     if settings.substitute {
         let cache = |url: &String| {
-            let cache = BinaryCache::new(url, keys.clone());
+            let cache = BinaryCache::new(url);
             let cache = cache.with_connect_timeout(settings.connect_timeout);
             if settings.fallback { cache.optional() } else { cache }
         };
@@ -528,11 +528,8 @@ impl Session {
             let mut info = convert::info_from(convert::path_from(&path)?, info)?;
             info.is_built_here &= mode.keeps_origin && self.0.peer.is_trusted;
             let is_vouched_for = mode.is_vouched_for && self.0.peer.is_trusted;
-            // Also for a valid path, which a collection may remove at any time.
-            if !is_vouched_for && !tools.store.trusts(&info) {
-                return Err(Error::Untrusted(info.path));
-            }
-            tools.store.add(&info, &mut parts)?;
+            let signatures = if is_vouched_for { Signatures::Ignored } else { Signatures::Checked };
+            tools.store.add(&info, signatures, &mut parts)?;
         }
         Ok(())
     }
@@ -976,7 +973,7 @@ mod tests {
     use std::path::PathBuf;
     use std::thread;
 
-    use store::{Hash, PathInfo, Signatures, nar};
+    use store::{Hash, PathInfo, nar};
     use tempfile::TempDir;
 
     use super::*;
@@ -1041,13 +1038,13 @@ mod tests {
         }
     }
 
-    /// The daemon could find the path valid when it looks for the signature, and not when it adds it.
+    /// A collection may remove a valid path at any time.
     #[test]
     fn a_valid_path_needs_a_signature_too() {
         let directory = tempfile::tempdir().unwrap();
         let (info, archive) = unsigned(b"right");
         let store = LocalStore::open(directory.path()).unwrap();
-        store.add(&info, &*archive).unwrap();
+        store.add(&info, Signatures::Ignored, &*archive).unwrap();
         let client = connect(&directory);
         let (forged, archive) = unsigned(b"wrong");
         let forged = convert::info(&forged).unwrap();
@@ -1062,7 +1059,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (info, archive) = unsigned(b"contents");
         let store = LocalStore::open(directory.path()).unwrap();
-        store.add(&info, &*archive).unwrap();
+        store.add(&info, Signatures::Ignored, &*archive).unwrap();
         let client = connect(&directory);
         let path = convert::path(&info.path).unwrap();
         for name in ["a b", "a\tb", "a\nb", "a\u{a0}b"] {

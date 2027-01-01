@@ -200,7 +200,9 @@ fn what_is_added_is_checked() {
 
     let directory = tempfile::tempdir().unwrap();
     let store = LocalStore::open(directory.path()).unwrap();
-    let add = |info: &PathInfo, contents: &[u8]| store.add(info, nar::of_file(contents).as_slice());
+    let add = |info: &PathInfo, contents: &[u8]| {
+        store.add(info, Signatures::Checked, nar::of_file(contents).as_slice())
+    };
     assert!(matches!(add(&info, b"CONTENTS"), Err(Error::Contents(_))));
     assert!(matches!(add(&info, b"longer contents"), Err(Error::Contents(_) | Error::Stream(_))));
     let other = store::Hash::of(Algorithm::Sha256, nar::of_file(b"CONTENTS"));
@@ -209,6 +211,11 @@ fn what_is_added_is_checked() {
     assert!(!store.is_valid(&path).unwrap());
     add(&info, b"contents").unwrap();
     check(&store);
+    // Also a path that is valid.
+    for path in [&path, &"/nix/store/00000000000000000000000000000000-a".parse().unwrap()] {
+        let unsigned = PathInfo { path: path.clone(), content_address: None, ..info.clone() };
+        assert!(matches!(add(&unsigned, b"contents"), Err(Error::Untrusted(_))));
+    }
 
     let unknown = PathInfo::from_contents(
         "b",
@@ -338,19 +345,19 @@ fn a_cache_that_fails() {
     // One failure is followed by another attempt.
     let failures = AtomicUsize::new(0);
     let url = serve(&files, move |_| failures.fetch_add(1, Ordering::Relaxed).is_multiple_of(3));
-    let (missing, messages) = substitute("again", BinaryCache::new(&url, Vec::new()));
+    let (missing, messages) = substitute("again", BinaryCache::new(&url));
     assert!(missing.unwrap().is_empty() && messages.is_empty());
 
     let url = serve(&files, |_| true);
-    substitute("down", BinaryCache::new(&url, Vec::new())).0.unwrap_err();
-    let (missing, messages) = substitute("down", BinaryCache::new(&url, Vec::new()).optional());
+    substitute("down", BinaryCache::new(&url)).0.unwrap_err();
+    let (missing, messages) = substitute("down", BinaryCache::new(&url).optional());
     assert_eq!(missing.unwrap(), wanted);
     assert!(messages.len() == 1 && messages[0].contains("503"), "{messages:?}");
 
     // Without one archive, what needs it is missing, and nothing else.
     let archive = format!("{}.nar", reference.hash_part());
     let url = serve(&files, move |name| name == archive);
-    let (missing, messages) = substitute("partial", BinaryCache::new(&url, Vec::new()).optional());
+    let (missing, messages) = substitute("partial", BinaryCache::new(&url).optional());
     assert_eq!(missing.unwrap(), BTreeSet::from([path]));
     assert!(messages.len() == 1 && messages[0].contains(&*reference.to_string()), "{messages:?}");
 }

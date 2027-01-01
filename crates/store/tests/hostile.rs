@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use rustix::fs::{CWD, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use store::{
     Algorithm, Derivation, Error, GarbageOptions, Hash, HashModulo, LocalStore, Manage as _,
-    Outputs, PathInfo, Store as _, StorePath, canonicalize, nar,
+    Outputs, PathInfo, Signatures, Store as _, StorePath, canonicalize, nar,
 };
 use tempfile::TempDir;
 
@@ -220,7 +220,7 @@ fn contents_appear_once_they_are_complete() {
     false_info.nar_hash = Hash::of(Algorithm::Sha256, b"");
     let (reader, mut writer) = io::pipe().unwrap();
     thread::scope(|scope| {
-        let adding = scope.spawn(|| store.add(&false_info, reader));
+        let adding = scope.spawn(|| store.add(&false_info, Signatures::Ignored, reader));
         writer.write_all(&archive[..archive.len() - 8]).unwrap();
         thread::sleep(Duration::from_millis(300));
         assert!(!store.real_path(&path).exists(), "the contents are there before their hash");

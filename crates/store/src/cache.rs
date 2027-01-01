@@ -12,7 +12,7 @@ use liblzma::stream::{CONCATENATED, Stream};
 use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::{
-    Compression, Error, Event, LocalStore, NarInfo, PublicKey, Result, Store as _, StorePath,
+    Compression, Error, Event, LocalStore, NarInfo, Result, Signatures, Store as _, StorePath,
 };
 
 /// The number of requests at a time.
@@ -27,7 +27,6 @@ const XZ_MEMORY: u64 = 256 << 20;
 #[derive(Clone, Debug)]
 pub struct BinaryCache {
     url: String,
-    keys: Vec<PublicKey>,
     agent: ureq::Agent,
     is_optional: bool,
     /// Whether a request about a path has failed and was tolerated.
@@ -37,13 +36,11 @@ pub struct BinaryCache {
 }
 
 impl BinaryCache {
-    /// The cache at `url`. Of its paths, only those with a signature by one of `keys` or a content
-    /// address are copied.
+    /// The cache at `url`.
     #[must_use]
-    pub fn new(url: &str, keys: Vec<PublicKey>) -> Self {
+    pub fn new(url: &str) -> Self {
         Self {
             url: url.trim_end_matches('/').to_owned(),
-            keys,
             agent: agent(Duration::from_secs(15)),
             is_optional: false,
             has_failed: Arc::default(),
@@ -175,8 +172,8 @@ impl Substitutes {
 impl LocalStore {
     /// Makes `paths` valid with their closures, as far as `caches` have them.
     ///
-    /// Each path comes from the first cache that has it with a trusted signature, and `log` is
-    /// called with it, from several threads. Returns those of
+    /// Each path comes from the first cache that has it with a content address or a signature by a
+    /// key of this store, and `log` is called with it, from several threads. Returns those of
     /// `paths` that are not valid, because no cache has them or a path that they need.
     ///
     /// # Errors
@@ -228,7 +225,7 @@ impl LocalStore {
                         continue;
                     }
                     match cache.info(path) {
-                        Ok(Some(info)) if info.info.is_trusted(&cache.keys) => {
+                        Ok(Some(info)) if self.trusts(&info.info) => {
                             return Ok(Some((i, info)));
                         }
                         Ok(_) => {}
@@ -321,7 +318,8 @@ impl LocalStore {
                 let path = &info.info.path;
                 log(Event::Copying(path));
                 let cache = &caches[*cache];
-                let result = retry(|| self.add(&info.info, cache.archive(info)?));
+                let result =
+                    retry(|| self.add(&info.info, Signatures::Checked, cache.archive(info)?));
                 log(Event::Done(path));
                 state = progress.lock().unwrap_or_else(PoisonError::into_inner);
                 match result {
