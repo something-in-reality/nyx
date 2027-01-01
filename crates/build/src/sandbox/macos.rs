@@ -10,8 +10,9 @@ use std::fmt::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, chown};
 use std::path::{Path, PathBuf};
-use std::process::Child;
-use std::{fs, io, ptr};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use std::{fs, io, ptr, thread};
 
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -332,15 +333,45 @@ pub(super) fn end(confinement: &Confinement, builder: &Child) -> io::Result<()> 
     }
 }
 
-/// Kills all processes that this one may signal, apart from this one.
+/// Kills all processes that this one may signal, apart from this one, until there are none.
 ///
 /// `kill` of the C library asks the system to include the caller, as POSIX says.
 #[expect(unsafe_code, reason = "no crate has the system call with its last argument")]
 pub(super) fn kill_others() -> io::Result<()> {
     // `SYS_kill` of `sys/syscall.h`.
     const KILL: c_int = 37;
+    const LIMIT: Duration = Duration::from_secs(10);
     let (all, is_posix): (c_int, c_int) = (-1, 0);
-    // SAFETY: the call takes three integers, and no memory.
-    let status = unsafe { libc::syscall(KILL, all, libc::SIGKILL, is_posix) };
-    if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    let start = Instant::now();
+    loop {
+        // SAFETY: the call takes three integers, and no memory.
+        if unsafe { libc::syscall(KILL, all, libc::SIGKILL, is_posix) } != 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(libc::ESRCH) { Ok(()) } else { Err(error) };
+        }
+        // One that was starting another process may have left that.
+        if start.elapsed() > LIMIT {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Removes the shared memory, the semaphores and the message queues of System V that the user of this process has made,
+/// which stay when its processes end.
+pub(super) fn remove_shared_memory() -> io::Result<()> {
+    let list = Command::new("/usr/bin/ipcs").output()?.stdout;
+    let mut command = Command::new("/usr/bin/ipcrm");
+    for line in String::from_utf8_lossy(&list).lines() {
+        // Such as `m  65536 0x00000000 --rw------- _nixbld1   nixbld`.
+        let mut words = line.split_ascii_whitespace();
+        if let (Some(kind @ ("m" | "q" | "s")), Some(id)) = (words.next(), words.next()) {
+            command.args([format!("-{kind}"), id.to_owned()]);
+        }
+    }
+    if command.get_args().len() > 0 {
+        // It also fails because of those of other users, which it cannot remove.
+        command.stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+    }
+    Ok(())
 }

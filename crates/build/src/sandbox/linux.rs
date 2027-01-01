@@ -346,7 +346,16 @@ pub(super) fn end(_: &Confinement, builder: &Child) -> io::Result<()> {
 /// Kills all processes that this one may signal, apart from this one.
 pub(super) fn kill_others() -> io::Result<()> {
     let all = nix::unistd::Pid::from_raw(-1);
-    nix::sys::signal::kill(all, nix::sys::signal::Signal::SIGKILL).map_err(Into::into)
+    match nix::sys::signal::kill(all, nix::sys::signal::Signal::SIGKILL) {
+        Ok(()) | Err(nix::Error::ESRCH) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Does nothing, as the shared memory of a builder ends with its namespace.
+#[expect(clippy::unnecessary_wraps, reason = "it can fail on other systems")]
+pub(super) const fn remove_shared_memory() -> io::Result<()> {
+    Ok(())
 }
 
 /// Mounts the file systems of the sandbox and makes them the only ones.

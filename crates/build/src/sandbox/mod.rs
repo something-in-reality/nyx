@@ -321,16 +321,13 @@ pub fn sandbox_main() -> ExitCode {
     }
 }
 
-/// Ends all processes of the user of this one, apart from this one.
+/// Ends all processes of the user of this one, apart from this one, and removes the memory that they have shared.
 fn end_other_processes() -> io::Result<()> {
     if geteuid().is_root() {
         return Err(io::Error::other("those of root are not those of a builder"));
     }
-    match platform::kill_others() {
-        // There is no other process.
-        Err(error) if Errno::from_io_error(&error) == Some(Errno::SRCH) => Ok(()),
-        result => result,
-    }
+    platform::kill_others()?;
+    platform::remove_shared_memory()
 }
 
 /// Starts the program in a sandbox, ends it when the socket is closed, and answers.
