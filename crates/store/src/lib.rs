@@ -42,4 +42,4 @@ pub use roots::replace_link;
 pub use store::{
     Build, DerivingPath, Event, Log, Missing, Signatures, Store, WriteArchive, copy, with_archives,
 };
-pub use tree::{canonicalize, remove};
+pub use tree::{canonicalize, find_foreign, remove};

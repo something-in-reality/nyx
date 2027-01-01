@@ -5,7 +5,6 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::thread;
 
 use store::{
     Algorithm, ContentAddress, Derivation, Hash, Hasher, LocalStore, Method, Outputs, PathInfo,
@@ -41,15 +40,12 @@ pub(crate) fn collect(
     let mut all_checks = Vec::new();
     for (name, output) in &paths {
         let checks = attributes.checks(name)?;
-        let mut files = sandbox.take_output(output)?;
-        check_files(output, &files)?;
-        let mut address = None;
-        if let Outputs::Fixed(expected) = &derivation.outputs {
-            let copy = sandbox.private_file();
-            copy_files(&files, &copy)?;
-            files = copy;
-            address = Some(*expected);
-        }
+        check_files(output, &sandbox.output(output))?;
+        let files = sandbox.take_output(output)?;
+        let address = match derivation.outputs {
+            Outputs::Fixed(address) => Some(address),
+            Outputs::InputAddressed(_) => None,
+        };
         canonicalize(&files)?;
         let mut hasher = Hasher::new(Algorithm::Sha256);
         let mut scanner = Scanner::new(inputs.iter().chain(paths.values()));
@@ -119,25 +115,6 @@ fn check_files(output: &StorePath, files: &Path) -> Result<()> {
         return Err(invalid(output, "its group or everyone may write to it"));
     }
     Ok(())
-}
-
-/// Copies the files of a fixed output.
-///
-/// Its builder has shared the network with other processes, and may have given them open files.
-fn copy_files(files: &Path, copy: &Path) -> Result<()> {
-    let (reader, writer) = io::pipe().at("pipe")?;
-    let (dumped, restored) = thread::scope(|scope| {
-        let dump = scope.spawn(|| nar::dump(files, writer));
-        let restored = nar::restore(reader, copy);
-        (dump.join().expect("writing an archive does not panic"), restored)
-    });
-    match dumped {
-        // The other side has failed.
-        Err(store::Error::Io { source, .. } | store::Error::Stream(source))
-            if source.kind() == io::ErrorKind::BrokenPipe => {}
-        dumped => dumped?,
-    }
-    Ok(restored?)
 }
 
 /// Checks that a fixed output has the contents that its derivation says.

@@ -153,6 +153,20 @@ impl Stop {
 }
 
 impl Sandbox {
+    /// Checks that all files of the output `path`, which are at `files`, belong to the user of the builder. Another one
+    /// would be a hard link to a file that the builder may not be able to read.
+    fn check_owner(&self, path: &StorePath, files: &Path) -> Result<()> {
+        if let Some(user) = self.user()
+            && let Some(file) = store::find_foreign(files, user.user)?
+        {
+            return Err(Error::InvalidOutput {
+                output: path.clone(),
+                reason: format!("{} belongs to another user", file.display()),
+            });
+        }
+        Ok(())
+    }
+
     /// Runs `program` until its output ends, which goes to `log`, or until `stop` or one of `limits`
     /// ends it.
     ///

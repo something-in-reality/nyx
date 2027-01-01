@@ -8,7 +8,7 @@ use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, chown, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::{env, io};
+use std::{env, io, thread};
 
 use nix::sched::{CloneFlags, unshare};
 use nix::sys::personality::{self, Persona};
@@ -29,7 +29,7 @@ use rustix::thread::{
     set_capabilities,
 };
 use serde::{Deserialize, Serialize};
-use store::{LocalStore, STORE_DIR, StorePath};
+use store::{LocalStore, STORE_DIR, StorePath, nar};
 
 use super::seccomp;
 use crate::error::IoContext as _;
@@ -218,20 +218,22 @@ impl Sandbox {
         chown(&path, self.user.map(|ids| ids.user), self.user.map(|ids| ids.group)).at(&path)
     }
 
-    /// Returns where the files are that the builder has created at `path`, if there are any. The
-    /// builder has ended.
-    #[expect(clippy::unnecessary_wraps, reason = "it can fail on other systems")]
-    pub(crate) fn take_output(&mut self, path: &StorePath) -> Result<PathBuf> {
-        Ok(self.output(path))
-    }
-
-    fn output(&self, path: &StorePath) -> PathBuf {
+    /// The place at which the builder creates the output `path`.
+    pub(crate) fn output(&self, path: &StorePath) -> PathBuf {
         self.directory.join("store").join(path.base_name())
     }
 
-    /// A place for a file that no process of the builder can have opened.
-    pub(crate) fn private_file(&self) -> PathBuf {
-        self.directory.join("copy")
+    /// Returns the place of the files of the output `path`, which nobody has open. The builder has ended.
+    pub(crate) fn take_output(&mut self, path: &StorePath) -> Result<PathBuf> {
+        let files = self.output(path);
+        self.check_owner(path, &files)?;
+        if !self.confinement.has_network {
+            return Ok(files);
+        }
+        // The builder has shared the network with other processes, and may have given them open files.
+        let copy = self.directory.join("copy");
+        copy_files(&files, &copy)?;
+        Ok(copy)
     }
 
     pub(super) fn user(&self) -> Option<Ids> {
@@ -256,6 +258,23 @@ impl Drop for Sandbox {
         // The garbage collector or the next build of the derivation removes what remains.
         let _ = store::remove(&self.directory);
     }
+}
+
+/// Copies an object to `copy`.
+fn copy_files(files: &Path, copy: &Path) -> Result<()> {
+    let (reader, writer) = io::pipe().at("pipe")?;
+    let (dumped, restored) = thread::scope(|scope| {
+        let dump = scope.spawn(|| nar::dump(files, writer));
+        let restored = nar::restore(reader, copy);
+        (dump.join().expect("writing an archive does not panic"), restored)
+    });
+    match dumped {
+        // The other side has failed.
+        Err(store::Error::Io { source, .. } | store::Error::Stream(source))
+            if source.kind() == io::ErrorKind::BrokenPipe => {}
+        dumped => dumped?,
+    }
+    Ok(restored?)
 }
 
 fn create_mount_point(path: &Path, is_directory: bool) -> Result<()> {

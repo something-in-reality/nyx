@@ -50,6 +50,32 @@ pub fn canonicalize(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Returns a file of the object at `path` that does not belong to `user`, if there is one.
+///
+/// No link is followed.
+///
+/// # Errors
+///
+/// If reading the metadata of a file or a directory fails.
+pub fn find_foreign(path: &Path, user: u32) -> Result<Option<PathBuf>> {
+    let mut tree = Tree::new(path)?;
+    while let Some(step) = tree.next() {
+        if step == Step::End {
+            continue;
+        }
+        let object = tree.object();
+        let stat = object.stat()?;
+        if stat.st_uid != user {
+            return Ok(Some(object.path.to_owned()));
+        }
+        if kind(&stat) == Kind::Directory {
+            let Contents { file, entries } = object.open_directory()?;
+            tree.enter(file, entries.into_iter().map(|(name, _)| name).collect())?;
+        }
+    }
+    Ok(None)
+}
+
 fn canonicalize_one(object: &Object<'_>) -> Result<Kind> {
     let (user, group) = (geteuid(), getegid());
     let stat = object.stat()?;

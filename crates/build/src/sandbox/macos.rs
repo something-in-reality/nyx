@@ -7,11 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::fmt::Write as _;
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, chown};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, chown};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::fs::{self, Permissions};
-use std::{io, ptr};
+use std::{fs, io, ptr};
 
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -165,10 +165,14 @@ impl Sandbox {
         // All builders pass through this one.
         let builds = store.state_dir().join("builds");
         fs::create_dir_all(&builds).at(&builds)?;
-        for path in [&sandbox.directory, &sandbox.confinement.build_directory] {
-            fs::DirBuilder::new().mode(0o700).create(path).at(path)?;
-            chown(path, user.map(|ids| ids.user), user.map(|ids| ids.group)).at(path)?;
-        }
+        // The builder cannot change the directory itself, in which are the copies of its outputs.
+        let mode = if user.is_some() { 0o710 } else { 0o700 };
+        let (directory, build_directory) = (&sandbox.directory, sandbox.build_directory());
+        fs::DirBuilder::new().mode(mode).create(directory).at(directory)?;
+        chown(directory, None, user.map(|ids| ids.group)).at(directory)?;
+        fs::DirBuilder::new().mode(0o700).create(build_directory).at(build_directory)?;
+        chown(build_directory, user.map(|ids| ids.user), user.map(|ids| ids.group))
+            .at(build_directory)?;
         Ok(sandbox)
     }
 
@@ -184,28 +188,22 @@ impl Sandbox {
         chown(&path, self.user.map(|ids| ids.user), self.user.map(|ids| ids.group)).at(&path)
     }
 
-    /// Moves the files that the builder has created at `path` out of the store, if there are any, and returns their
-    /// place. From then on, what is at `path` is not of this build. The builder has ended.
-    pub(crate) fn take_output(&mut self, path: &StorePath) -> Result<PathBuf> {
-        let place = self.directory.join(path.base_name());
-        let output = &self.outputs[path];
-        let metadata = match output.symlink_metadata() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(place),
-            metadata => metadata.at(output)?,
-        };
-        if metadata.is_dir() {
-            // Only a directory that is writable can move to another one.
-            let mode = metadata.permissions().mode() | 0o700;
-            fs::set_permissions(output, Permissions::from_mode(mode)).at(output)?;
-        }
-        fs::rename(output, &place).at(&place)?;
-        self.outputs.remove(path);
-        Ok(place)
+    /// The place at which the builder creates the output `path`.
+    pub(crate) fn output(&self, path: &StorePath) -> PathBuf {
+        self.outputs[path].clone()
     }
 
-    /// A place for a file that no process of the builder can have opened.
-    pub(crate) fn private_file(&self) -> PathBuf {
-        self.directory.join("copy")
+    /// Moves the output `path` out of the store, and returns the place of its files, which nobody has open. After that,
+    /// what is at `path` is not of this build. The builder has ended.
+    pub(crate) fn take_output(&mut self, path: &StorePath) -> Result<PathBuf> {
+        let output = &self.outputs[path];
+        let place = self.directory.join(path.base_name());
+        clone(output, &place).at(output)?;
+        // Nobody can add a file to the copy.
+        self.check_owner(path, &place)?;
+        store::remove(output)?;
+        self.outputs.remove(path);
+        Ok(place)
     }
 
     pub(super) fn user(&self) -> Option<Ids> {
@@ -274,6 +272,19 @@ pub(super) fn confine(confinement: &Confinement) -> Result<()> {
     let directory = &confinement.build_directory;
     std::env::set_current_dir(directory).at(directory)?;
     apply(&confinement.profile).at("profile")
+}
+
+/// Copies the object at `path` to `copy` with its owners, modes and flags, but without access control lists and hard links.
+/// Both share their blocks on the disk until one changes, so this takes little time.
+#[expect(unsafe_code, reason = "the crates that have the system call take regular files only")]
+fn clone(path: &Path, copy: &Path) -> io::Result<()> {
+    // `CLONE_NOFOLLOW` of `sys/clonefile.h`.
+    const FLAGS: u32 = 1;
+    let (path, copy) =
+        (CString::new(path.as_os_str().as_bytes())?, CString::new(copy.as_os_str().as_bytes())?);
+    // SAFETY: both are strings that end with a zero, and live until the call returns.
+    let status = unsafe { libc::clonefile(path.as_ptr(), copy.as_ptr(), FLAGS) };
+    if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// Applies `profile` to this process and those that it starts, for good.
