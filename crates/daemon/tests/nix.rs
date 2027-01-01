@@ -87,7 +87,7 @@ fn recorder() -> (Arc<Mutex<Vec<String>>>, Log) {
 /// Builds in the store of a daemon what is described in another store, and copies it back.
 fn build_elsewhere(root: &Path, remote: &Daemon, events: &Mutex<Vec<String>>) {
     let local = LocalStore::open(root.join("local")).unwrap();
-    let (derivation, path) = add_derivation(&local, "echo log; echo $source > $out");
+    let (derivation, path) = add_derivation(&local, "echo log; echo -n end; echo $source > $out");
     let derivations = BTreeSet::from([derivation.clone()]);
     copy(&local, remote, &derivations, Signatures::Checked, &|_| {}).unwrap();
     assert_eq!(remote.closure(&derivations).unwrap(), local.closure(&derivations).unwrap());
@@ -95,7 +95,9 @@ fn build_elsewhere(root: &Path, remote: &Daemon, events: &Mutex<Vec<String>>) {
     assert_eq!(remote.info(&path).unwrap(), None);
 
     remote.realise(&output(&derivation)).unwrap();
-    assert!(events.lock().unwrap().contains(&format!("{derivation}: log\n")));
+    for line in ["log", "end"] {
+        assert!(events.lock().unwrap().contains(&format!("{derivation}: {line}")));
+    }
     let paths = BTreeSet::from([path.clone()]);
     // The output has no signature.
     assert!(copy(remote, &local, &paths, Signatures::Checked, &|_| {}).is_err());
@@ -171,7 +173,7 @@ fn socket_of_a_daemon() {
     let daemon = Daemon::connect(socket(&remote), &remote, log).unwrap();
     build_elsewhere(root.path(), &daemon, &events);
 
-    let (_, path) = add_derivation(&daemon, "echo log; echo $source > $out");
+    let (_, path) = add_derivation(&daemon, "echo log; echo -n end; echo $source > $out");
     let link = root.path().join("result");
     daemon.add_root(&link, &path).unwrap();
     assert_eq!(std::fs::read_link(link).unwrap().to_str().unwrap(), path.to_string());

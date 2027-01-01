@@ -16,7 +16,7 @@ use store::{
 
 use crate::attributes::Attributes;
 use crate::environment::{Environment, resolve_placeholders};
-use crate::log::LogFile;
+use crate::log::BuildLog;
 use crate::outputs::{self, Output};
 use crate::sandbox::{Access, Limits, Program, Sandbox, Stop};
 use crate::users::User;
@@ -581,13 +581,12 @@ impl Builder {
             arguments: derivation.arguments.clone(),
             environment: environment.variables.into_iter().collect(),
         };
-        let mut file = LogFile::create(&self.store, path)?;
+        let report = |line: &[u8]| (self.log)(Event::Output(path, line));
+        let mut log = BuildLog::create(&self.store, path, report)?;
         let limits = Limits { total: self.options.timeout, silence: self.options.max_silent_time };
-        let status = sandbox.run(&self.options.sandbox, program, stop, limits, |output| {
-            (self.log)(Event::Output(path, output));
-            file.write(output)
-        });
-        let end = file.finish(self.options.log_lines)?;
+        let status =
+            sandbox.run(&self.options.sandbox, program, stop, limits, |output| log.write(output));
+        let end = log.finish(self.options.log_lines)?;
         let status = status?;
         if !status.success() {
             return Err(Error::Builder { derivation: path.clone(), status, end });

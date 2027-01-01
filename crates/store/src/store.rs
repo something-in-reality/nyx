@@ -355,7 +355,7 @@ pub enum Event<'a> {
     Copying(&'a StorePath),
     /// The builder of a derivation starts.
     Building(&'a StorePath),
-    /// The builder of a derivation has written this.
+    /// The builder of a derivation has written this line, which is without its end.
     Output(&'a StorePath, &'a [u8]),
     /// The copy or the builder has ended. Stores on other machines and daemons do not report this.
     Done(&'a StorePath),
@@ -369,8 +369,8 @@ impl fmt::Display for Event<'_> {
         match self {
             Self::Copying(path) => write!(f, "copying {}", name(path)),
             Self::Building(path) => write!(f, "building {}", name(path)),
-            Self::Output(path, output) => {
-                write!(f, "{}> {}", name(path), String::from_utf8_lossy(output).trim_end())
+            Self::Output(path, line) => {
+                write!(f, "{}> {}", name(path), String::from_utf8_lossy(line))
             }
             Self::Done(path) => write!(f, "done with {}", name(path)),
             Self::Message(message) => f.write_str(message),

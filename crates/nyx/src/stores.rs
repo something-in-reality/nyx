@@ -1,10 +1,9 @@
 //! Opening the stores that URLs name.
 
-use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use anstream::eprintln;
 use anyhow::{Context as _, Result, bail, ensure};
@@ -169,33 +168,15 @@ fn ssh(url: &str) -> Result<Command> {
 
 /// Prints what happens to the standard error stream.
 fn log(prints_output: bool) -> Log {
-    // The last line of each builder, as far as it is there.
-    let lines = Mutex::new(HashMap::<StorePath, Vec<u8>>::new());
     Box::new(move |event| match event {
         Event::Copying(path) => eprintln!("copying path '{path}'..."),
         Event::Building(path) => eprintln!("building '{path}'..."),
         Event::Message(message) => eprintln!("{message}"),
-        Event::Output(path, output) if prints_output => {
-            let mut lines = lines.lock().unwrap_or_else(PoisonError::into_inner);
-            let line = lines.entry(path.clone()).or_default();
-            line.extend(output);
-            if let Some(end) = line.iter().rposition(|&byte| byte == b'\n') {
-                let name = path.derivation_name().unwrap_or_default();
-                for line in String::from_utf8_lossy(&line[..end]).split('\n') {
-                    eprintln!("{name}> {line}");
-                }
-                line.drain(..=end);
-            }
+        Event::Output(path, line) if prints_output => {
+            let name = path.derivation_name().unwrap_or_default();
+            eprintln!("{name}> {}", String::from_utf8_lossy(line));
         }
-        // The builder has not ended its last line.
-        Event::Done(path) => {
-            let line = lines.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
-            if let Some(line) = line.filter(|line| !line.is_empty()) {
-                let name = path.derivation_name().unwrap_or_default();
-                eprintln!("{name}> {}", String::from_utf8_lossy(&line));
-            }
-        }
-        Event::Output(..) => {}
+        Event::Output(..) | Event::Done(_) => {}
     })
 }
 

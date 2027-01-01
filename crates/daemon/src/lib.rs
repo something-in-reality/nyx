@@ -258,7 +258,7 @@ impl Daemon {
                     if let Some(path) = builds.get(&result.id)
                         && let Some(Field::String(line)) = result.fields.first()
                     {
-                        (self.log)(Event::Output(path, &[line, &b"\n"[..]].concat()));
+                        (self.log)(Event::Output(path, line));
                     }
                 }
                 LogMessage::Result(_) | LogMessage::StopActivity(_) => {}
