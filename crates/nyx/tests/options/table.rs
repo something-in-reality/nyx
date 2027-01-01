@@ -191,6 +191,14 @@ const SETTINGS: &[(&str, Shown)] = &[
         "experimental-features",
         Fails("nix config show", "--experimental-features a", "has to be some of"),
     ),
+    (
+        "extra-platforms",
+        Without(
+            "nix build --store ../to .#foreign",
+            "--extra-platforms a-b",
+            "needs the system `a-b`",
+        ),
+    ),
     ("fallback", In("settings_of_builds_and_collections")),
     ("keep-derivations", In("settings_of_builds_and_collections")),
     ("keep-going", In("settings_of_builds_and_collections")),
@@ -206,6 +214,7 @@ const SETTINGS: &[(&str, Shown)] = &[
     ("sandbox-paths", In("settings_of_builds_and_collections")),
     ("substitute", In("caches_of_the_other_store")),
     ("substituters", In("caches_of_the_other_store")),
+    ("system", By("nix eval --impure --expr builtins.currentSystem", "--system a-b", "\"a-b\"")),
     (
         "system-features",
         Without(
@@ -222,6 +231,10 @@ const SETTINGS: &[(&str, Shown)] = &[
     ),
     ("trusted-substituters", Fails("nix config show", "--trusted-substituters a", "has to be ''")),
     ("trusted-users", By("nix config show", "--trusted-users a", "trusted-users = a")),
+    (
+        "use-xdg-base-directories",
+        By("nix config show", "--use-xdg-base-directories", "use-xdg-base-directories = true"),
+    ),
     ("warn-dirty", By("nix config show", "--no-warn-dirty", "warn-dirty = false")),
 ];
 

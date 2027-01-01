@@ -24,7 +24,9 @@ mod tree;
 
 pub use cache::{BinaryCache, Substitutes};
 pub use database::Relation;
-pub use derivation::{Derivation, HashModulo, Outputs, placeholder, system_features};
+pub use derivation::{
+    Derivation, HashModulo, Outputs, extra_platforms, placeholder, system, system_features,
+};
 pub use error::{Error, Result};
 pub use export::{export, import};
 pub use garbage::{Dead, Garbage, GarbageOptions, with_unit};

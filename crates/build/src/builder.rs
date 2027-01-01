@@ -63,13 +63,6 @@ impl Options {
     /// process.
     #[must_use]
     pub fn new(sandbox: impl Into<PathBuf>) -> Self {
-        let systems: &[&str] = match (env::consts::ARCH, env::consts::OS) {
-            ("x86_64", "linux") => &["x86_64-linux", "i686-linux"],
-            ("aarch64", "linux") => &["aarch64-linux"],
-            ("x86_64", "macos") => &["x86_64-darwin"],
-            ("aarch64", "macos") => &["aarch64-darwin"],
-            _ => &[],
-        };
         Self {
             sandbox: sandbox.into(),
             caches: Vec::new(),
@@ -79,7 +72,7 @@ impl Options {
             timeout: None,
             max_silent_time: None,
             cores: thread::available_parallelism().map_or(1, Into::into),
-            systems: systems.iter().map(ToString::to_string).collect(),
+            systems: store::extra_platforms().into_iter().chain([store::system()]).collect(),
             features: store::system_features(),
             paths: BTreeMap::new(),
             environment: env::vars_os().collect(),

@@ -23,6 +23,7 @@ const FIXED: &[(&str, &str)] = &[
 const OF_DAEMONS: &[&str] = &[
     "connect-timeout",
     "cores",
+    "extra-platforms",
     "fallback",
     "keep-derivations",
     "keep-going",
@@ -35,6 +36,7 @@ const OF_DAEMONS: &[&str] = &[
     "sandbox-paths",
     "substitute",
     "substituters",
+    "system",
     "system-features",
     "timeout",
     "trusted-public-keys",
@@ -93,6 +95,10 @@ pub struct Settings {
     pub timeout: Duration,
     /// `max-silent-time`, where 0 stands for no limit.
     pub max_silent_time: Duration,
+    /// `system`: that of evaluations, for which this machine builds.
+    pub system: String,
+    /// `extra-platforms`: the other systems for which this machine builds.
+    pub extra_platforms: BTreeSet<String>,
     /// `system-features`
     pub system_features: BTreeSet<String>,
     /// `sandbox-paths`: what builders see, by its path in the sandbox.
@@ -123,6 +129,8 @@ pub struct Settings {
     pub tarball_ttl: Duration,
     /// `warn-dirty`
     pub warn_dirty: bool,
+    /// `use-xdg-base-directories`, on which nothing depends here.
+    pub use_xdg_base_directories: bool,
 }
 
 impl Default for Settings {
@@ -138,6 +146,8 @@ impl Default for Settings {
             log_lines: 25,
             timeout: Duration::ZERO,
             max_silent_time: Duration::ZERO,
+            system: store::system(),
+            extra_platforms: store::extra_platforms(),
             system_features: store::system_features(),
             sandbox_paths,
             substitute: true,
@@ -155,6 +165,7 @@ impl Default for Settings {
             access_tokens: BTreeMap::new(),
             tarball_ttl: Duration::from_hours(1),
             warn_dirty: true,
+            use_xdg_base_directories: false,
         }
     }
 }
@@ -191,12 +202,15 @@ impl Settings {
             }
         });
         let tokens = self.access_tokens.keys().map(|host| format!("{host}=…"));
-        let features: Vec<_> = self.system_features.iter().map(String::as_str).collect();
+        let join = |words: &BTreeSet<String>| {
+            words.iter().map(String::as_str).collect::<Vec<_>>().join(" ")
+        };
         let mut values = BTreeMap::from([
             ("access-tokens", tokens.collect::<Vec<_>>().join(" ")),
             ("connect-timeout", self.connect_timeout.as_secs().to_string()),
             ("cores", self.cores.to_string()),
             ("experimental-features", FEATURES.join(" ")),
+            ("extra-platforms", join(&self.extra_platforms)),
             ("fallback", self.fallback.to_string()),
             ("keep-derivations", self.keep_derivations.to_string()),
             ("keep-going", self.keep_going.to_string()),
@@ -209,11 +223,13 @@ impl Settings {
             ("sandbox-paths", paths.collect::<Vec<_>>().join(" ")),
             ("substitute", self.substitute.to_string()),
             ("substituters", self.substituters.join(" ")),
-            ("system-features", features.join(" ")),
+            ("system", self.system.clone()),
+            ("system-features", join(&self.system_features)),
             ("tarball-ttl", self.tarball_ttl.as_secs().to_string()),
             ("timeout", self.timeout.as_secs().to_string()),
             ("trusted-public-keys", self.trusted_public_keys.join(" ")),
             ("trusted-users", self.trusted_users.join(" ")),
+            ("use-xdg-base-directories", self.use_xdg_base_directories.to_string()),
             ("warn-dirty", self.warn_dirty.to_string()),
         ]);
         values.extend(FIXED.iter().map(|(name, value)| (*name, (*value).to_owned())));
@@ -238,14 +254,23 @@ impl Settings {
         OF_DAEMONS.contains(&name)
     }
 
-    /// Sets the setting `name`, or adds to it if the name starts with `extra-`.
+    /// The setting that `name` stands for, and whether its value is added to the present one, which `extra-` before the
+    /// setting means.
+    #[must_use]
+    pub fn resolve(name: &str) -> (&str, bool) {
+        match name.strip_prefix("extra-") {
+            Some(setting) if name != "extra-platforms" => (setting, true),
+            _ => (name, false),
+        }
+    }
+
+    /// Sets the setting `name`, or adds to it; see [`Settings::resolve`].
     ///
     /// # Errors
     ///
     /// If the setting is unknown, or cannot have this value.
     pub fn set(&mut self, name: &str, value: &str) -> Result<()> {
-        let (setting, extra) =
-            name.strip_prefix("extra-").map_or((name, false), |setting| (setting, true));
+        let (setting, extra) = Self::resolve(name);
         let wrong = |expected: &str| SettingsError::Value {
             name: name.to_owned(),
             value: value.to_owned(),
@@ -259,18 +284,21 @@ impl Settings {
             }
             list.extend(words());
         };
+        let extend_set = |set: &mut BTreeSet<String>| {
+            if !extra {
+                set.clear();
+            }
+            set.extend(words());
+        };
         match setting {
             "max-jobs" if value == "auto" => self.max_jobs = processors(),
             "max-jobs" => self.max_jobs = number(value).ok_or_else(|| wrong("a number or auto"))?,
             "cores" => self.cores = number(value).ok_or_else(|| wrong("a number"))?,
             "keep-going" => self.keep_going = boolean()?,
             "log-lines" => self.log_lines = number(value).ok_or_else(|| wrong("a number"))?,
-            "system-features" => {
-                if !extra {
-                    self.system_features.clear();
-                }
-                self.system_features.extend(words());
-            }
+            "system" => value.clone_into(&mut self.system),
+            "extra-platforms" => extend_set(&mut self.extra_platforms),
+            "system-features" => extend_set(&mut self.system_features),
             "sandbox-paths" => {
                 if !extra {
                     self.sandbox_paths.clear();
@@ -316,7 +344,7 @@ impl Settings {
                 self.tarball_ttl = seconds(value).ok_or_else(|| wrong("a number of seconds"))?;
             }
             "warn-dirty" => self.warn_dirty = boolean()?,
-            "use-xdg-base-directories" => _ = boolean()?,
+            "use-xdg-base-directories" => self.use_xdg_base_directories = boolean()?,
             "experimental-features" => {
                 if !value.split_whitespace().all(|word| FEATURES.contains(&word)) {
                     return Err(wrong(&format!("some of '{}'", FEATURES.join(" "))));
@@ -463,6 +491,10 @@ mod tests {
         let mut settings = Settings { keep_outputs: true, ..Settings::default() };
         settings.set("sandbox-paths", "/a=/b /c").unwrap();
         settings.set("system-features", "kvm").unwrap();
+        settings.set("system", "a-b").unwrap();
+        settings.set("extra-platforms", "c-d").unwrap();
+        settings.set("extra-extra-platforms", "e-f").unwrap();
+        assert_eq!(settings.values()["extra-platforms"], "c-d e-f");
         let mut others = Settings { cores: 7, ..Settings::default() };
         for (name, value) in settings.values() {
             others.set(name, &value).unwrap_or_else(|error| panic!("{error}"));

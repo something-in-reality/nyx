@@ -1,6 +1,7 @@
 //! Derivations, their `.drv` format and the hash modulo that gives their outputs' paths.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::env::consts;
 use std::path::Path;
 
 use bstr::{BString, ByteSlice as _};
@@ -479,6 +480,18 @@ impl HashModulo {
         let inputs = inputs.iter().map(|(hash, names)| (hash.clone(), names));
         Hash::of(Algorithm::Sha256, derivation.print(outputs, inputs, environment))
     }
+}
+
+/// The system of this machine, such as `x86_64-linux`.
+#[must_use]
+pub fn system() -> String {
+    format!("{}-{}", consts::ARCH, consts::OS.replace("macos", "darwin"))
+}
+
+/// The other systems whose programs every machine of this system can run.
+#[must_use]
+pub fn extra_platforms() -> BTreeSet<String> {
+    if system() == "x86_64-linux" { ["i686-linux".to_owned()].into() } else { BTreeSet::new() }
 }
 
 /// The features that this machine has for the attribute `requiredSystemFeatures` of derivations, unless its settings name

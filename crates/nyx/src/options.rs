@@ -114,8 +114,7 @@ impl StoreOptions {
 /// short forms `-j` and `-k`. What follows `--`, `-c` or `--command` is for another program.
 pub(crate) fn with_settings(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     let names = Settings::default().values();
-    let kind =
-        |name: &str| names.get(name.strip_prefix("extra-").unwrap_or(name)).map(String::as_str);
+    let kind = |name: &str| names.get(Settings::resolve(name).0).map(String::as_str);
     let is_flag = |name: &str| matches!(kind(name), Some("true" | "false"));
     let mut replaced = Vec::new();
     let mut arguments = arguments.into_iter();

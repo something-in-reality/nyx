@@ -683,6 +683,11 @@ fn a_setting_that_is_given_twice_is_sent_with_all_of_it() {
     features.insert("special".to_owned());
     let features = features.into_iter().collect::<Vec<_>>().join(" ");
     assert!(sent.windows(features.len()).any(|part| part == features.as_bytes()));
+
+    // The name of this one starts with `extra-`.
+    let sent = self::sent(&root, &["--extra-platforms", "a-b"]);
+    let is_sent = |text: &[u8]| sent.windows(text.len()).any(|part| part == text);
+    assert!(is_sent(b"extra-platforms") && is_sent(b"a-b"));
 }
 
 /// A daemon may be on another machine, and gets what is about builds only.

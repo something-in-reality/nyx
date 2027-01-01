@@ -1,7 +1,7 @@
 //! Evaluating flakes, files and expressions.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env::{self, consts};
+use std::env;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -78,11 +78,6 @@ pub(crate) enum Value {
     Outputs(StorePath, OutputNames),
 }
 
-/// The system of this machine, such as `x86_64-linux`.
-pub(crate) fn system() -> String {
-    format!("{}-{}", consts::ARCH, consts::OS.replace("macos", "darwin"))
-}
-
 /// The registry of this machine.
 fn registry() -> Result<Registry> {
     let directory = env::var_os("NIX_CONF_DIR").map_or("/etc/nix".into(), PathBuf::from);
@@ -126,7 +121,7 @@ pub(crate) fn evaluate<T>(
     let flakes = flakes.with_tokens(settings.access_tokens.clone());
     let flakes = flakes.with_max_age(settings.tarball_ttl);
     let flakes = Rc::new(if configuration.is_offline { flakes.offline() } else { flakes });
-    let system = system();
+    let system = settings.system.clone();
     let evaluator_settings = Settings {
         system: system.clone(),
         search_path,

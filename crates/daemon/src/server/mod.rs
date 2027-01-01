@@ -221,6 +221,8 @@ pub fn open_store(
     if settings.cores > 0 {
         options.cores = settings.cores;
     }
+    options.systems.clone_from(&settings.extra_platforms);
+    options.systems.insert(settings.system.clone());
     options.features.clone_from(&settings.system_features);
     options.paths.clone_from(&settings.sandbox_paths);
     options.environment.retain(|name, _| {

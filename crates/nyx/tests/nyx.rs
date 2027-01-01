@@ -7,6 +7,7 @@
 #[path = "../../../tests/cpp_nix.rs"]
 mod cpp_nix;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -292,6 +293,19 @@ fn output_is_that_of_nix() {
             "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
         ],
         &["config", "show", "max-jobs"],
+        &["config", "show", "system"],
+        &["config", "show", "system", "--system", "a-b"],
+        &["config", "show", "extra-platforms", "--extra-platforms", "b a"],
+        &[
+            "eval",
+            "--impure",
+            "--raw",
+            "--expr",
+            "builtins.currentSystem",
+            "--option",
+            "system",
+            "a-b",
+        ],
     ];
     let failing = [
         "nix eval --json .#missing",
@@ -306,6 +320,25 @@ fn output_is_that_of_nix() {
     let link = |name: &str| fs::read_link(files.path(name)).unwrap();
     assert_eq!(link("result"), link("link"));
     assert_eq!(link("result-dev"), link("link-1-dev"));
+}
+
+/// A setting of Nix is one here, or the last paragraph about settings in the README names it.
+#[test]
+#[ignore = "runs nix"]
+fn settings_are_those_of_nix() {
+    let files = Files::new();
+    let output = files.run("nix", &["config", "show", "--json"]);
+    let theirs: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let theirs: BTreeSet<_> = theirs.as_object().unwrap().keys().map(String::as_str).collect();
+    let ours = files.nyx(&["config", "show"]);
+    let ours: BTreeSet<_> = ours.lines().map(|line| line.split_once(" = ").unwrap().0).collect();
+    let text = include_str!("../../../README.md");
+    let (_, text) = text.split_once("\n## Settings\n").unwrap();
+    let (text, _) = text.split_once("\n\n## ").unwrap();
+    let (_, text) = text.rsplit_once("\n\n").unwrap();
+    let missing: BTreeSet<_> = text.split('`').skip(1).step_by(2).collect();
+    assert_eq!(missing, theirs.difference(&ours).copied().collect());
+    assert_eq!(ours.difference(&theirs).count(), 0, "{ours:?}");
 }
 
 /// The calls that NixOS, nix-darwin and other machines make.
@@ -515,6 +548,12 @@ const FLAKE: &str = r#"{
       builder = "/run/current-system/sw/bin/bash";
       args = [ "-c" "echo > $out" ];
       requiredSystemFeatures = [ "special" ];
+    };
+    foreign = derivation {
+      name = "foreign";
+      system = "a-b";
+      builder = "/run/current-system/sw/bin/bash";
+      args = [ "-c" "echo > $out" ];
     };
     failing = make "failing" "echo a line; echo another; exit 1";
     needing = make "needing" "echo ${drv} > $out";
