@@ -270,6 +270,8 @@ impl Query {
             return print_paths(store.sort(&found)?.into_iter().map(|info| info.path));
         }
         if self.roots {
+            // Before the questions below, which make temporary roots.
+            let mut roots = store.roots()?;
             let mut keeping = BTreeSet::new();
             let mut next = paths.to_vec();
             while let Some(path) = next.pop() {
@@ -279,7 +281,6 @@ impl Query {
                     }
                 }
             }
-            let mut roots = store.roots()?;
             roots.retain(|(path, _)| keeping.contains(path));
             return roots.iter().try_for_each(|(path, source)| print_root(path, source));
         }
