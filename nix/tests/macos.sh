@@ -166,7 +166,7 @@ set_up() {
 $settings
 substitute = false
 max-jobs = 2
-extra-sandbox-paths = /bin/mkdir /bin/ln /bin/chmod /bin/dd /usr/bin/nc /usr/bin/ditto ${paths:-} $(tr '\n' ' ' < "$INPUTS")
+extra-sandbox-paths = /bin/mkdir /bin/ln /bin/chmod /bin/dd /usr/bin/nc ${paths:-} $(tr '\n' ' ' < "$INPUTS")
 EOF
   made processes
   if [ "$IS_ROOT" ]; then
@@ -304,7 +304,7 @@ test_flags() {
 test_compressed() {
   local path
   path=$(build compressed)
-  [ "$(wc -l < "$path")" -eq 20000 ] || fail "$(ls -lO@ "$path")"
+  [ "$(wc -l < "$path")" -eq 10000 ] || fail "$(ls -lO@ "$path")"
 }
 
 test_linked() {

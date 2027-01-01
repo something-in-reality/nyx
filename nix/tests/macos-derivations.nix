@@ -126,14 +126,22 @@ rec {
     os.chflags(out + "/tree", stat.UF_IMMUTABLE)
     os.chflags(out, stat.UF_IMMUTABLE)
   '';
-  # A file that the system has compressed, whose contents are then in its attributes.
+  # A compressed file, as the system makes them: an attribute has the contents, and the flag `UF_COMPRESSED` says so. In the
+  # sandbox, `ditto` does not compress.
   compressed = script "compressed" ''
-    import os, subprocess
-    with open("file", "w") as file:
-        file.write("text\n" * 20000)
+    import ctypes, os, struct, zlib
+    libc = ctypes.CDLL(None, use_errno=True)
+    text = b"text\n" * 10000
+    # The header has the kind, which is that of contents in the attribute itself, and their size.
+    value = struct.pack("<4sIQ", b"fpmc", 3, len(text)) + zlib.compress(text)
     out = os.environ["out"]
-    subprocess.run(["/usr/bin/ditto", "--noclone", "--hfsCompression", "file", out], check=True)
-    assert os.lstat(out).st_flags & 0x20, "it is not compressed"
+    open(out, "w").close()
+    size, show_compression = ctypes.c_size_t(len(value)), 0x20
+    if libc.setxattr(out.encode(), b"com.apple.decmpfs", value, size, 0, show_compression):
+        raise OSError(ctypes.get_errno(), "setxattr")
+    os.chflags(out, 0x20)
+    with open(out, "rb") as file:
+        assert file.read() == text, "the system does not read it"
   '';
   # An input belongs to root.
   linked = build "linked" { input = builtins.toFile "input" "text"; } ''
