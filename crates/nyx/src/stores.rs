@@ -70,7 +70,8 @@ impl StoreOptions {
                 let root = local(url)?;
                 let log = Arc::new(self.log());
                 let log = move |event: Event<'_>| log(event);
-                let (store, builder) = open_store(root, &settings, &sandbox()?, log)?;
+                let (store, builder) =
+                    open_store(root, &settings, &sandbox()?, log.clone(), Box::new(log))?;
                 return Ok(Opened { store, builder, garbage });
             }
         };

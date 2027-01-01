@@ -48,6 +48,8 @@ Every user may connect, at most 1,000 times at once. A builder with a fixed outp
 
 A collection ends with an error if it cannot read a root of the system, wherever that leads. A root of a user that cannot be read, such as a link `result` on a disk that is away for a moment, keeps nothing, and the collection names it, as `--print-dead` does.
 
+The log of the daemon has a line for the start of each collection, with what started it and for which user, and one for its end, with the number of paths and bytes.
+
 As root, builders run as the members of the group that `build-users-group` names, `nixbld` by default, on Linux and on macOS. Without this group, or if it has no members, root can't build. NixOS, nix-darwin and the installer of Nix create it. Before and after a build, all processes of its user end. So nobody else builds as root with these users meanwhile: neither `nixos-install` nor a build with `--store <directory>` while the daemon builds.
 
 It does not optimise, verify or repair a store, and does not build on other machines by itself. Channels need the builder `builtin:unpack-channel`, which it does not have.

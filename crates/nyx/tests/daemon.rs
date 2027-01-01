@@ -880,6 +880,11 @@ fn little_space() {
         message.contains("collecting garbage before") && message.contains("freed"),
         "{message}"
     );
+    root.ask(&daemon, "nix", &["store", "gc"]);
+    // The daemon has its own log of both collections.
+    let log = fs::read_to_string(&daemon.log).unwrap();
+    let count = |text| log.lines().filter(|line| line.contains(text)).count();
+    assert_eq!((count("collecting garbage"), count(" freed (for the user ")), (2, 2), "{log}");
 }
 
 /// A client that sends nothing keeps nobody else waiting, and what is no client is refused.

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::future::{Future, ready};
-use std::io::Read as _;
+use std::io::{self, Read as _, Write as _};
 use std::num::NonZeroI64;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
@@ -47,8 +47,8 @@ use harmonia_store_derivation::realisation::UnkeyedRealisation;
 use harmonia_utils_signature::Signature;
 use rustix::io::ioctl_fionbio;
 use store::{
-    BinaryCache, Build as _, DerivingPath, Error, Event, GarbageOptions, LocalStore, Manage as _,
-    Method, Relation, Result, STORE_DIR, Store as _, StorePath,
+    BinaryCache, Build as _, DerivingPath, Error, Event, GarbageOptions, LocalStore, Log,
+    Manage as _, Method, Relation, Result, STORE_DIR, Store as _, StorePath,
 };
 use tokio::io::AsyncBufRead;
 use tokio::net::unix::pipe;
@@ -60,6 +60,7 @@ use tokio::{runtime, select};
 use crate::convert;
 use crate::settings::Settings;
 use events::Events;
+use peer::Peer;
 use transfer::{Parts, send_data, send_objects, written_by};
 
 /// A local store that is served to one client, in the protocol of the Nix daemon.
@@ -90,26 +91,26 @@ impl Server {
     /// If the client has another protocol, the store cannot be opened, or the connection fails.
     pub fn serve(self, input: OwnedFd, output: OwnedFd) -> Result<()> {
         let trusted = self.settings.trusted_users.clone();
-        self.serve_client(input, output, |input| peer::is_trusted(input, &trusted))
+        self.serve_client(input, output, |input| peer::identify(input, &trusted))
     }
 
     fn serve_client(
         self,
         input: OwnedFd,
         output: OwnedFd,
-        is_trusted: impl FnOnce(BorrowedFd<'_>) -> std::io::Result<bool>,
+        identify: impl FnOnce(BorrowedFd<'_>) -> io::Result<Peer>,
     ) -> Result<()> {
         let runtime = runtime::Builder::new_current_thread().enable_all().build();
         runtime.map_err(Error::Stream)?.block_on(async {
             for connection in [&input, &output] {
                 ioctl_fionbio(connection, true).map_err(|error| Error::Stream(error.into()))?;
             }
-            let is_trusted = is_trusted(input.as_fd()).map_err(Error::Stream)?;
+            let peer = identify(input.as_fd()).map_err(Error::Stream)?;
             // These also read and write sockets.
             let reader = pipe::Receiver::from_owned_fd_unchecked(input).map_err(Error::Stream)?;
             let writer = pipe::Sender::from_owned_fd_unchecked(output).map_err(Error::Stream)?;
             let (greeted, greeting) = oneshot::channel();
-            let client = Client { server: self, is_trusted, greeted };
+            let client = Client { server: self, peer, greeted };
             let builder = server::Builder::new().set_store_dir(convert::store_dir()?);
             let mut serving = pin!(builder.serve_connection(reader, writer, client));
             let result = select! {
@@ -147,7 +148,7 @@ const GREETING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 #[derive(Debug)]
 struct Client {
     server: Server,
-    is_trusted: bool,
+    peer: Peer,
     /// Learns that the client has the right protocol.
     greeted: oneshot::Sender<()>,
 }
@@ -156,10 +157,10 @@ impl HandshakeDaemonStore for Client {
     type Store = Session;
 
     fn handshake(self) -> impl ResultLog<Output = DaemonResult<Session>> + Send {
-        let Self { server, is_trusted, greeted } = self;
+        let Self { server, peer, greeted } = self;
         // The other side is gone only if the connection is, too.
         let _ = greeted.send(());
-        let session = spawn_blocking(move || Session::open(server, is_trusted));
+        let session = spawn_blocking(move || Session::open(server, peer));
         async { session.await.map_err(answer)?.map_err(answer) }.empty_logs()
     }
 }
@@ -171,13 +172,14 @@ struct Session(Arc<Inner>);
 #[derive(Debug)]
 struct Inner {
     server: Server,
-    is_trusted: bool,
+    peer: Peer,
     /// What the operations use, which the client can change.
     tools: Mutex<Tools>,
     events: Arc<Events>,
 }
 
-/// Opens the store below `root`, and returns it with what builds in it. Both have these settings, and report to `log`.
+/// Opens the store below `root`, and returns it with what builds in it. Both have these settings, and report to `log`, or
+/// to `collection_log` about the collections that the store starts by itself.
 /// `sandbox` is the program `nyx-sandbox`. Of the environment of this process, builders with a fixed output can see the
 /// variables for proxies and certificates.
 ///
@@ -188,7 +190,8 @@ pub fn open_store(
     root: &Path,
     settings: &Settings,
     sandbox: &Path,
-    log: impl Fn(Event<'_>) + Clone + Send + Sync + 'static,
+    log: impl Fn(Event<'_>) + Send + Sync + 'static,
+    collection_log: Log,
 ) -> Result<(Arc<LocalStore>, Arc<Builder>)> {
     let keys = settings.trusted_public_keys.iter().map(|key| key.parse());
     let keys = keys.collect::<Result<Vec<_>>>()?;
@@ -200,7 +203,7 @@ pub fn open_store(
     let store = LocalStore::open(root)?.with_keys(keys.clone()).with_free_space(
         settings.min_free..settings.max_free,
         garbage,
-        Box::new(log.clone()),
+        collection_log,
     );
     let store = Arc::new(store);
     let mut options = build::Options::new(sandbox);
@@ -234,6 +237,12 @@ pub fn open_store(
     Ok((store, builder))
 }
 
+/// Writes to the log of the daemon what the store does for a client.
+fn record(peer: Peer, what: impl fmt::Display) {
+    // Nobody may read it any more.
+    let _ = writeln!(io::stderr(), "{what} (for the user {})", peer.user);
+}
+
 /// A store and its builder with the settings of a client.
 #[derive(Clone, Debug)]
 struct Tools {
@@ -243,10 +252,20 @@ struct Tools {
 }
 
 impl Tools {
-    fn new(server: &Server, settings: Settings, events: &Arc<Events>) -> Result<Self> {
-        let events = events.clone();
-        let log = move |event: Event<'_>| events.report(event);
-        let (store, builder) = open_store(&server.root, &settings, &server.sandbox, log)?;
+    fn new(server: &Server, settings: Settings, peer: Peer, events: &Arc<Events>) -> Result<Self> {
+        let log = {
+            let events = events.clone();
+            move |event: Event<'_>| events.report(event)
+        };
+        let collection_log = {
+            let events = events.clone();
+            move |event: Event<'_>| {
+                record(peer, event);
+                events.report(event);
+            }
+        };
+        let (store, builder) =
+            open_store(&server.root, &settings, &server.sandbox, log, Box::new(collection_log))?;
         Ok(Self { settings, store, builder })
     }
 
@@ -401,10 +420,10 @@ fn result_of(outcome: &Outcome, outputs: Outputs) -> Option<BuildResult> {
 }
 
 impl Session {
-    fn open(server: Server, is_trusted: bool) -> Result<Self> {
+    fn open(server: Server, peer: Peer) -> Result<Self> {
         let events = Arc::default();
-        let tools = Tools::new(&server, server.settings.clone(), &events)?;
-        Ok(Self(Arc::new(Inner { server, is_trusted, tools: Mutex::new(tools), events })))
+        let tools = Tools::new(&server, server.settings.clone(), peer, &events)?;
+        Ok(Self(Arc::new(Inner { server, peer, tools: Mutex::new(tools), events })))
     }
 
     fn tools(&self) -> MutexGuard<'_, Tools> {
@@ -459,7 +478,7 @@ impl Session {
             let mut changed = settings.clone();
             match changed.set(name, &value) {
                 Ok(()) if changed == settings => {}
-                Ok(()) if self.0.is_trusted || OF_EVERYBODY.contains(&&**name) => {
+                Ok(()) if self.0.peer.is_trusted || OF_EVERYBODY.contains(&&**name) => {
                     settings = changed;
                 }
                 Ok(()) => warnings.push(format!(
@@ -487,13 +506,13 @@ impl Session {
             self.0.events.report(Event::Message(&format!("warning: {warning}")));
         }
         if settings != self.tools().settings {
-            *self.tools() = Tools::new(&self.0.server, settings, &self.0.events)?;
+            *self.tools() = Tools::new(&self.0.server, settings, self.0.peer, &self.0.events)?;
         }
         Ok(())
     }
 
     fn check_trusted(&self, operation: &str) -> Result<()> {
-        if self.0.is_trusted {
+        if self.0.peer.is_trusted {
             return Ok(());
         }
         Err(refused(&format!("you are not a trusted user, and may not {operation}")))
@@ -507,8 +526,8 @@ impl Session {
         while let Some(object) = parts.next_object().map_err(Error::Stream)? {
             let ValidPathInfo { path, info } = object;
             let mut info = convert::info_from(convert::path_from(&path)?, info)?;
-            info.is_built_here &= mode.keeps_origin && self.0.is_trusted;
-            let is_vouched_for = mode.is_vouched_for && self.0.is_trusted;
+            info.is_built_here &= mode.keeps_origin && self.0.peer.is_trusted;
+            let is_vouched_for = mode.is_vouched_for && self.0.peer.is_trusted;
             // Also for a valid path, which a collection may remove at any time.
             if !is_vouched_for && !tools.store.trusts(&info) {
                 return Err(Error::Untrusted(info.path));
@@ -564,7 +583,7 @@ fn path_of(path: &DaemonPath) -> PathBuf {
 /// The operations that nothing uses fail as not implemented.
 impl DaemonStore for Session {
     fn trust_level(&self) -> Option<TrustLevel> {
-        Some(if self.0.is_trusted { TrustLevel::Trusted } else { TrustLevel::NotTrusted })
+        Some(if self.0.peer.is_trusted { TrustLevel::Trusted } else { TrustLevel::NotTrusted })
     }
 
     fn set_options<'a>(
@@ -865,7 +884,7 @@ impl DaemonStore for Session {
         self.run(|session, tools| {
             let state = tools.store.state_dir();
             let root = |(path, source): (StorePath, PathBuf)| {
-                let is_public = session.0.is_trusted
+                let is_public = session.0.peer.is_trusted
                     || !source.starts_with("/proc") && !source.starts_with(state.join("temproots"));
                 let source = if is_public { &source } else { Path::new("{censored}") };
                 let source = source.as_os_str().as_bytes().to_vec();
@@ -910,11 +929,15 @@ impl DaemonStore for Session {
                     return Err(refused("nyx deletes either all garbage or certain paths"));
                 }
                 GCAction::DeleteDead | GCAction::DeleteSpecific => {
+                    let peer = session.0.peer;
                     let garbage = if action == GCAction::DeleteDead {
+                        record(peer, "collecting garbage");
                         tools.store.collect_garbage(options)?
                     } else {
+                        record(peer, format_args!("deleting {} paths", asked.len()));
                         tools.store.delete(&asked)?
                     };
+                    record(peer, &garbage);
                     (files(garbage.paths), garbage.failures, garbage.freed)
                 }
             };
@@ -949,7 +972,6 @@ impl DaemonStore for Session {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::thread;
@@ -968,7 +990,7 @@ mod tests {
         let server = Server { root, settings, sandbox: PathBuf::new() };
         thread::spawn(|| {
             let input = OwnedFd::from(theirs.try_clone().unwrap());
-            server.serve_client(input, theirs.into(), |_| Ok(false))
+            server.serve_client(input, theirs.into(), |_| Ok(Peer { user: 1, is_trusted: false }))
         });
         Daemon::new(ours, None, None, Box::new(|_| {})).unwrap()
     }
@@ -1009,7 +1031,11 @@ mod tests {
             let (sender, ended) = std::sync::mpsc::channel();
             thread::spawn(move || {
                 let input = OwnedFd::from(theirs.try_clone().unwrap());
-                sender.send(server.serve_client(input, theirs.into(), |_| Ok(false))).unwrap();
+                sender
+                    .send(server.serve_client(input, theirs.into(), |_| {
+                        Ok(Peer { user: 1, is_trusted: false })
+                    }))
+                    .unwrap();
             });
             assert!(ended.recv_timeout(Duration::from_secs(5)).expect("it ends").is_err());
         }

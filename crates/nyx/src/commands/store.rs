@@ -408,8 +408,7 @@ pub(crate) fn print_failures(failures: &[String]) {
 
 pub(crate) fn print_garbage(garbage: &::store::Garbage) -> Result<()> {
     print_failures(&garbage.failures);
-    let freed = with_unit(garbage.freed);
-    print(&format!("{} store paths deleted, {} freed", garbage.paths.len(), freed))
+    print(&garbage.to_string())
 }
 
 impl Hash {

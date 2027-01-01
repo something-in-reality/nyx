@@ -71,6 +71,13 @@ pub struct Garbage {
     pub failures: Vec<String>,
 }
 
+impl fmt::Display for Garbage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (count, freed) = (self.paths.len(), with_unit(self.freed));
+        write!(f, "{count} store paths deleted, {freed} freed")
+    }
+}
+
 /// What [`Manage::collect_garbage`] would remove.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Dead {
@@ -291,11 +298,7 @@ impl LocalStore {
         let max_freed = limits.end.saturating_sub(free);
         let garbage = self.collect(&lock, GarbageOptions { max_freed, ..*options })?;
         *last = self.free_bytes()?;
-        log(Event::Message(&format!(
-            "the collection has deleted {} paths and freed {}",
-            garbage.paths.len(),
-            with_unit(garbage.freed)
-        )));
+        log(Event::Message(&garbage.to_string()));
         for failure in &garbage.failures {
             log(Event::Message(&format!("warning: {failure}")));
         }
