@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use clap::Args;
 use serde_json::Value as Json;
 
-use super::{Installables, Target, build, prepare, print};
+use super::{Installables, Target, print};
 use crate::options::Options;
 use crate::stores::Opened;
 
@@ -39,14 +39,14 @@ pub(super) struct Build {
 
 impl Build {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let configuration = options.configuration()?;
-        let (opened, evaluation) = options.open_both()?;
-        let targets = self.installables.resolve(&configuration, &evaluation, &*opened.store)?;
+        let context = options.context()?;
+        let opened = &context.opened;
+        let targets = context.resolve(&self.installables)?;
         if self.dry_run {
-            let missing = prepare(&targets, &evaluation, &opened)?;
+            let missing = context.prepare(&targets)?;
             print_missing(&opened.builder.missing(&missing)?);
         } else {
-            build(&targets, &evaluation, &opened)?;
+            context.build(&targets)?;
         }
         if let Some(link) = &self.out_link
             && opened.store.directory().is_none()
@@ -70,7 +70,7 @@ impl Build {
             }
         }
         if let Some(profile) = self.profile.as_ref().filter(|_| !self.dry_run) {
-            set_profile(&opened, profile, &targets)?;
+            set_profile(opened, profile, &targets)?;
         }
         if self.json {
             print(&Json::from_iter(targets.iter().map(Target::json)).to_string())?;

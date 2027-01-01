@@ -14,12 +14,12 @@ use anyhow::{Context as _, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value as Json, json};
 
-use crate::evaluation::{Evaluation, EvaluationOptions, Value, evaluate};
+use crate::evaluation::{Evaluation, EvaluationOptions, Value};
 use crate::installable::{Installable, OutputNames, Purpose};
 use crate::listen::listen;
-use crate::options::{Configuration, Options};
+use crate::options::Options;
 use crate::serve::{belongs_to_another, serve};
-use crate::stores::Opened;
+use crate::stores::Context;
 
 /// Evaluates and builds flakes, and manages the store
 #[derive(Debug, Parser)]
@@ -171,76 +171,93 @@ impl Installables {
     fn of(text: &str) -> Self {
         Self { installables: vec![text.to_owned()], evaluation: EvaluationOptions::default() }
     }
+}
 
-    /// The store paths of the installables. Derivations are in the store of the evaluation or in `store`.
-    fn resolve(
+impl Context {
+    /// The store paths of installables. Derivations are in the store of the evaluation or in that for builds.
+    fn resolve(&self, installables: &Installables) -> Result<Vec<Target>> {
+        let Installables { installables, evaluation } = installables;
+        let texts = or_default(installables, evaluation);
+        let (targets, ()) = self.resolve_all(&texts, evaluation, Purpose::Package, |_| Ok(()))?;
+        Ok(targets)
+    }
+
+    /// The store paths of installables, and the result of `also` in the same evaluation.
+    fn resolve_all<T: Default>(
         &self,
-        configuration: &Configuration,
-        evaluation: &Opened,
-        store: &dyn Store,
-    ) -> Result<Vec<Target>> {
-        let texts = or_default(&self.installables, &self.evaluation);
-        let nothing = |_: &mut Evaluation<'_>| Ok(());
-        resolve_all(
-            &texts,
-            &self.evaluation,
-            Purpose::Package,
-            configuration,
-            evaluation,
-            store,
-            nothing,
-        )
-        .map(|(targets, ())| targets)
-    }
-}
-
-/// The store paths of installables, and the result of `also` in the same evaluation.
-fn resolve_all<T: Default>(
-    texts: &[&str],
-    options: &EvaluationOptions,
-    purpose: Purpose,
-    configuration: &Configuration,
-    evaluation: &Opened,
-    store: &dyn Store,
-    also: impl FnOnce(&mut Evaluation<'_>) -> Result<T>,
-) -> Result<(Vec<Target>, T)> {
-    let mut installables = Vec::new();
-    let mut attributes = Vec::new();
-    for text in texts {
-        match Installable::parse(text, options.has_expression())? {
-            Installable::Path(path, OutputNames::Default) => {
-                installables.push(Some(Value::Path(path)));
-            }
-            Installable::Path(path, names) => {
-                installables.push(Some(Value::Outputs(path, names)));
-            }
-            Installable::Attribute(attribute, names) => {
-                installables.push(None);
-                attributes.push((attribute, names));
+        texts: &[&str],
+        options: &EvaluationOptions,
+        purpose: Purpose,
+        also: impl FnOnce(&mut Evaluation<'_>) -> Result<T>,
+    ) -> Result<(Vec<Target>, T)> {
+        let mut installables = Vec::new();
+        let mut attributes = Vec::new();
+        for text in texts {
+            match Installable::parse(text, options.has_expression())? {
+                Installable::Path(path, OutputNames::Default) => {
+                    installables.push(Some(Value::Path(path)));
+                }
+                Installable::Path(path, names) => {
+                    installables.push(Some(Value::Outputs(path, names)));
+                }
+                Installable::Attribute(attribute, names) => {
+                    installables.push(None);
+                    attributes.push((attribute, names));
+                }
             }
         }
-    }
-    let (mut values, mut result) = (Vec::new(), T::default());
-    if !attributes.is_empty() {
-        (values, result) = evaluate(evaluation, configuration, options, |evaluation| {
-            let value = |(attribute, names)| evaluation.value(&attribute, purpose, names);
-            let values = attributes.into_iter().map(value).collect::<Result<_>>()?;
-            Ok((values, also(evaluation)?))
-        })?;
-    }
-    let mut values = values.into_iter();
-    let values = installables.into_iter().filter_map(|value| value.or_else(|| values.next()));
-    let target = |value| match value {
-        Value::Path(path) => Ok(Target::Path(path)),
-        Value::Outputs(path, names) => {
-            let is_evaluated = evaluation.store.is_valid(&path)?;
-            let store: &dyn Store = if is_evaluated { &*evaluation.store } else { store };
-            Target::outputs(store, path, names)
+        let (mut values, mut result) = (Vec::new(), T::default());
+        if !attributes.is_empty() {
+            (values, result) = self.evaluate(options, |evaluation| {
+                let value = |(attribute, names)| evaluation.value(&attribute, purpose, names);
+                let values = attributes.into_iter().map(value).collect::<Result<_>>()?;
+                Ok((values, also(evaluation)?))
+            })?;
         }
-    };
-    Ok((values.map(target).collect::<Result<_>>()?, result))
-}
+        let mut values = values.into_iter();
+        let values = installables.into_iter().filter_map(|value| value.or_else(|| values.next()));
+        let target = |value| match value {
+            Value::Path(path) => Ok(Target::Path(path)),
+            Value::Outputs(path, names) => {
+                let is_evaluated = self.evaluation.store.is_valid(&path)?;
+                let opened = if is_evaluated { &self.evaluation } else { &self.opened };
+                Target::outputs(&*opened.store, path, names)
+            }
+        };
+        Ok((values.map(target).collect::<Result<_>>()?, result))
+    }
 
+    /// Copies those of `paths` that the store of the evaluation has to that for builds.
+    fn copy_evaluated(&self, paths: &BTreeSet<StorePath>) -> Result<()> {
+        let (from, to) = (&*self.evaluation.store, &*self.opened.store);
+        Ok(copy(from, to, &from.valid(paths)?, Signatures::Checked, &|_| {})?)
+    }
+
+    /// What is not valid of `targets`. Their derivations are copied from the store of the evaluation.
+    fn prepare(&self, targets: &[Target]) -> Result<BTreeSet<DerivingPath>> {
+        let paths = targets.iter().flat_map(Target::paths).map(|(_, path)| path.clone()).collect();
+        let valid = self.opened.store.valid(&paths)?;
+        let missing: BTreeSet<_> = targets
+            .iter()
+            .flat_map(|target| target.deriving_paths(|path| !valid.contains(path)))
+            .collect();
+        let derivations = missing.iter().filter_map(|path| match path {
+            DerivingPath::Output { derivation, .. } => Some(derivation.clone()),
+            DerivingPath::Constant(_) => None,
+        });
+        self.copy_evaluated(&derivations.collect())?;
+        Ok(missing)
+    }
+
+    /// Builds what is not valid of `targets`, whose derivations may be in the store of the evaluation only.
+    fn build(&self, targets: &[Target]) -> Result<()> {
+        let missing = self.prepare(targets)?;
+        if !missing.is_empty() {
+            self.opened.builder.realise(&missing)?;
+        }
+        Ok(())
+    }
+}
 impl Target {
     fn outputs(store: &dyn Store, derivation: StorePath, names: OutputNames) -> Result<Self> {
         let contents = store.derivation(&derivation)?;
@@ -302,36 +319,6 @@ impl Target {
             }
         }
     }
-}
-
-/// What is not valid of `targets`. Their derivations are copied from the store of the evaluation.
-fn prepare(
-    targets: &[Target],
-    evaluation: &Opened,
-    opened: &Opened,
-) -> Result<BTreeSet<DerivingPath>> {
-    let paths = targets.iter().flat_map(Target::paths).map(|(_, path)| path.clone()).collect();
-    let valid = opened.store.valid(&paths)?;
-    let missing: BTreeSet<_> = targets
-        .iter()
-        .flat_map(|target| target.deriving_paths(|path| !valid.contains(path)))
-        .collect();
-    let derivations = missing.iter().filter_map(|path| match path {
-        DerivingPath::Output { derivation, .. } => Some(derivation.clone()),
-        DerivingPath::Constant(_) => None,
-    });
-    let derivations = evaluation.store.valid(&derivations.collect())?;
-    copy(&*evaluation.store, &*opened.store, &derivations, Signatures::Checked, &|_| {})?;
-    Ok(missing)
-}
-
-/// Builds what is not valid of `targets`, whose derivations may be in the store of the evaluation only.
-fn build(targets: &[Target], evaluation: &Opened, opened: &Opened) -> Result<()> {
-    let missing = prepare(targets, evaluation, opened)?;
-    if !missing.is_empty() {
-        opened.builder.realise(&missing)?;
-    }
-    Ok(())
 }
 
 /// Prints a line, or returns an error if the output is closed.

@@ -23,17 +23,28 @@ pub(crate) struct Opened {
     pub(crate) garbage: GarbageOptions,
 }
 
+/// What a command works with.
+#[derive(Clone, Debug)]
+pub(crate) struct Context {
+    pub(crate) configuration: Configuration,
+    /// The store for builds.
+    pub(crate) opened: Opened,
+    /// That for the evaluation, which may be the same.
+    pub(crate) evaluation: Opened,
+}
+
 impl Options {
-    /// Opens the store for builds and that for the evaluation, which may be the same.
-    pub(crate) fn open_both(&self) -> Result<(Opened, Opened)> {
-        let store = self.common.open(&self.common.store)?;
+    /// Reads the settings and opens the stores.
+    pub(crate) fn context(&self) -> Result<Context> {
+        let configuration = self.configuration()?;
+        let opened = self.common.open(&self.common.store)?;
         let evaluation = match &self.eval_store {
             Some(url) if normalize(url) != normalize(&self.common.store) => {
                 self.common.open(url)?
             }
-            _ => store.clone(),
+            _ => opened.clone(),
         };
-        Ok((store, evaluation))
+        Ok(Context { configuration, opened, evaluation })
     }
 }
 

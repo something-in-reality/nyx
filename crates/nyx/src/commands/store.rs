@@ -14,9 +14,9 @@ use anyhow::{Context as _, Result};
 use clap::{ArgAction, Args, Subcommand};
 use serde_json::{Map, Value as Json, json};
 
-use super::{Installables, Target, build, print};
+use super::{Installables, Target, print};
 use crate::options::Options;
-use crate::stores::store_path;
+use crate::stores::{Context, store_path};
 
 #[derive(Debug, Args)]
 #[expect(clippy::struct_excessive_bools, reason = "each one is an option")]
@@ -137,14 +137,13 @@ pub(super) enum Hash {
 
 impl PathInfo {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let configuration = options.configuration()?;
-        let (opened, evaluation) = options.open_both()?;
-        let store = &*opened.store;
+        let context = options.context()?;
+        let store = &*context.opened.store;
         let mut paths = BTreeSet::new();
         if self.all {
-            paths = opened.store.paths()?;
+            paths = store.paths()?;
         } else {
-            let targets = self.installables.resolve(&configuration, &evaluation, store)?;
+            let targets = context.resolve(&self.installables)?;
             for target in &targets {
                 if self.derivation {
                     paths.insert(target.derivation(store)?);
@@ -248,32 +247,31 @@ impl PathInfo {
 
 impl Copy {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let configuration = options.configuration()?;
-        let (opened, evaluation) = options.open_both()?;
+        let context = options.context()?;
         let open = |url: &Option<String>| match url {
             Some(url) => options.common.open(url),
-            None => Ok(opened.clone()),
+            None => Ok(context.opened.clone()),
         };
         let (from, to) = (open(&self.from)?, open(&self.to)?);
-        let targets = self.installables.resolve(&configuration, &evaluation, &*from.store)?;
+        let from = Context { opened: from, ..context };
+        let targets = from.resolve(&self.installables)?;
         let paths = if self.derivation {
-            let derivations = targets.iter().map(|target| target.derivation(&*from.store));
+            let derivations = targets.iter().map(|target| target.derivation(&*from.opened.store));
             let derivations = derivations.collect::<Result<_>>()?;
-            let evaluated = evaluation.store.valid(&derivations)?;
-            copy(&*evaluation.store, &*from.store, &evaluated, Signatures::Checked, &|_| {})?;
+            from.copy_evaluated(&derivations)?;
             derivations
         } else {
-            build(&targets, &evaluation, &from)?;
+            from.build(&targets)?;
             targets.iter().flat_map(Target::paths).map(|(_, path)| path.clone()).collect()
         };
         if self.substitute_on_destination {
-            let closure = from.store.closure(&paths)?;
+            let closure = from.opened.store.closure(&paths)?;
             let closure = closure.into_iter().map(|info| DerivingPath::Constant(info.path));
             let copies = to.builder.missing(&closure.collect())?.copies;
             to.builder.realise(&copies.into_iter().map(DerivingPath::Constant).collect())?;
         }
         let signatures = if self.no_check_sigs { Signatures::Ignored } else { Signatures::Checked };
-        copy(&*from.store, &*to.store, &paths, signatures, &options.common.log())?;
+        copy(&*from.opened.store, &*to.store, &paths, signatures, &options.common.log())?;
         Ok(())
     }
 }
@@ -281,9 +279,9 @@ impl Copy {
 impl Derivation {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
         let Self::Show { installables, recursive } = self;
-        let configuration = options.configuration()?;
-        let (opened, evaluation) = options.open_both()?;
-        let targets = installables.resolve(&configuration, &evaluation, &*opened.store)?;
+        let context = options.context()?;
+        let Context { opened, evaluation, .. } = &context;
+        let targets = context.resolve(installables)?;
         let mut next = Vec::new();
         for target in &targets {
             next.push(target.derivation(&*opened.store)?);
@@ -293,7 +291,7 @@ impl Derivation {
             if derivations.contains_key(path.base_name()) {
                 continue;
             }
-            let store = if evaluation.store.is_valid(&path)? { &evaluation } else { &opened };
+            let store = if evaluation.store.is_valid(&path)? { evaluation } else { opened };
             let derivation = store.store.derivation(&path)?;
             if *recursive {
                 next.extend(derivation.input_derivations.keys().cloned());
@@ -353,12 +351,12 @@ fn show(derivation: &::store::Derivation) -> Result<Json> {
 
 impl Log {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let configuration = options.configuration()?;
-        let (opened, evaluation) = options.open_both()?;
-        let targets = self.installables.resolve(&configuration, &evaluation, &*opened.store)?;
+        let context = options.context()?;
+        let store = &*context.opened.store;
+        let targets = context.resolve(&self.installables)?;
         for target in &targets {
-            let path = target.derivation(&*opened.store)?;
-            let log = ::build::open_log(&*opened.store, &path);
+            let path = target.derivation(store)?;
+            let log = ::build::open_log(store, &path);
             let mut log = log.with_context(|| format!("there is no log of '{path}'"))?;
             io::copy(&mut log, &mut io::stdout().lock())?;
         }
@@ -368,8 +366,8 @@ impl Log {
 
 impl StoreCommand {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let configuration = options.configuration()?;
-        let (opened, evaluation) = options.open_both()?;
+        let context = options.context()?;
+        let opened = &context.opened;
         let garbage = match self {
             Self::Info => {
                 eprintln!("Store URL: {}", options.common.store);
@@ -377,9 +375,7 @@ impl StoreCommand {
             }
             Self::DiffClosures { before, after } => {
                 let closure = |text: &String| {
-                    let installables = Installables::of(text);
-                    let targets =
-                        installables.resolve(&configuration, &evaluation, &*opened.store)?;
+                    let targets = context.resolve(&Installables::of(text))?;
                     let paths = targets.iter().flat_map(Target::paths);
                     let paths = paths.map(|(_, path)| path.clone()).collect();
                     Ok(Closure::new(opened.store.closure(&paths)?))

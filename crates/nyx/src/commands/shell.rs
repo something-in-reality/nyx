@@ -11,16 +11,15 @@ use std::process::Command;
 
 use ::build::quote;
 use ::shell::Environment;
-use ::store::{DerivingPath, Signatures, StorePath, copy};
+use ::store::{DerivingPath, StorePath};
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
 
 use super::build::set_profile;
-use super::{Installables, OneInstallable, Target, build, or_default, resolve_all};
-use crate::evaluation::{Evaluation, EvaluationOptions, Value, evaluate};
+use super::{Installables, OneInstallable, Target, or_default};
+use crate::evaluation::{Evaluation, EvaluationOptions, Value};
 use crate::installable::{Attribute, Installable, OutputNames, Purpose};
-use crate::options::{Configuration, Options};
-use crate::stores::Opened;
+use crate::options::Options;
 
 #[derive(Debug, Args)]
 pub(super) struct Develop {
@@ -78,43 +77,34 @@ fn environment(
     installable: &OneInstallable,
     profile: Option<&Path>,
     options: &Options,
-    configuration: &Configuration,
     also: impl FnOnce(&mut Evaluation<'_>) -> Result<Option<Target>>,
-) -> Result<(Opened, Environment, StorePath, Option<Target>)> {
-    let (opened, evaluation) = options.open_both()?;
+) -> Result<(Environment, StorePath, Option<Target>)> {
+    let context = options.context()?;
+    let opened = &context.opened;
     let OneInstallable { installable, evaluation: attributes } = installable;
     let texts = or_default(installable.as_slice(), attributes);
-    let (targets, other) = resolve_all(
-        &texts,
-        attributes,
-        Purpose::Shell,
-        configuration,
-        &evaluation,
-        &*opened.store,
-        also,
-    )?;
+    let (targets, other) = context.resolve_all(&texts, attributes, Purpose::Shell, also)?;
     let target = &targets[0];
     // The result of an earlier call may be an argument, too.
     let path = match target {
         Target::Path(path) if path.name().ends_with("-env") => {
-            build(&targets, &evaluation, &opened)?;
+            context.build(&targets)?;
             path.clone()
         }
         _ => {
-            let derivation = target.derivation(&*evaluation.store)?;
-            let derivations = BTreeSet::from([derivation.clone()]);
-            copy(&*evaluation.store, &*opened.store, &derivations, Signatures::Checked, &|_| {})?;
+            let derivation = target.derivation(&*context.evaluation.store)?;
+            context.copy_evaluated(&[derivation.clone()].into())?;
             Environment::build(&*opened.builder, &derivation)?
         }
     };
     if let Some(profile) = profile {
-        set_profile(&opened, profile, &[Target::Path(path.clone())])?;
+        set_profile(opened, profile, &[Target::Path(path.clone())])?;
     }
     if let Some(other) = &other {
-        build(std::slice::from_ref(other), &evaluation, &opened)?;
+        context.build(std::slice::from_ref(other))?;
     }
     let environment = Environment::read(&*opened.store, &path)?;
-    Ok((opened, environment, path, other))
+    Ok((environment, path, other))
 }
 
 /// Where the outputs of the derivation of a shell are for it.
@@ -124,28 +114,24 @@ fn outputs() -> Result<PathBuf> {
 
 impl PrintDevEnv {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let configuration = options.configuration()?;
         let profile = self.profile.as_deref();
-        let (_, environment, ..) =
-            environment(&self.installable, profile, options, &configuration, |_| Ok(None))?;
+        let (environment, ..) = environment(&self.installable, profile, options, |_| Ok(None))?;
         Ok(io::stdout().write_all(environment.to_bash(&outputs()?).as_bytes())?)
     }
 }
 
 impl Develop {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let configuration = options.configuration()?;
         let profile = self.profile.as_deref();
         let flake = match &self.installable.installable {
             Some(text) => text.split('#').next().unwrap_or_default().to_owned(),
             None => ".".to_owned(),
         };
         let has_flake = !self.installable.evaluation.has_expression();
-        let (_, environment, path, bash) = environment(
+        let (environment, path, bash) = environment(
             &self.installable,
             profile,
             options,
-            &configuration,
             // The bash of a build cannot edit a line.
             |evaluation| Ok(evaluation.bash(has_flake.then_some(&*flake))),
         )?;
@@ -186,10 +172,9 @@ impl Develop {
 
 impl Shell {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let configuration = options.configuration()?;
-        let (opened, evaluation) = options.open_both()?;
-        let targets = self.installables.resolve(&configuration, &evaluation, &*opened.store)?;
-        build(&targets, &evaluation, &opened)?;
+        let context = options.context()?;
+        let targets = context.resolve(&self.installables)?;
+        context.build(&targets)?;
         let paths = targets.iter().flat_map(Target::paths);
         let mut next: VecDeque<_> = paths.map(|(_, path)| path.clone()).collect();
         let mut seen = BTreeSet::new();
@@ -239,8 +224,7 @@ fn program(
     purpose: Purpose,
     options: &Options,
 ) -> Result<String> {
-    let configuration = options.configuration()?;
-    let (opened, evaluation) = options.open_both()?;
+    let context = options.context()?;
     let text =
         or_default(&installable.map(str::to_owned).into_iter().collect::<Vec<_>>(), attributes)[0]
             .to_owned();
@@ -250,17 +234,14 @@ fn program(
         bail!("'{text}' does not stand for a program")
     };
     let Program { path, needs } =
-        evaluate(&evaluation, &configuration, attributes, |evaluation| {
-            evaluation.program(&attribute, purpose)
-        })?;
+        context.evaluate(attributes, |evaluation| evaluation.program(&attribute, purpose))?;
     let derivations = needs.iter().map(|path| match path {
         DerivingPath::Output { derivation: path, .. } | DerivingPath::Constant(path) => {
             path.clone()
         }
     });
-    let derivations = evaluation.store.valid(&derivations.collect())?;
-    copy(&*evaluation.store, &*opened.store, &derivations, Signatures::Checked, &|_| {})?;
-    opened.builder.realise(&needs)?;
+    context.copy_evaluated(&derivations.collect())?;
+    context.opened.builder.realise(&needs)?;
     Ok(path)
 }
 

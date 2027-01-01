@@ -14,8 +14,7 @@ use flake::{Flakes, LockOptions, LockedFlake, Reference, Registry};
 use store::{DerivingPath, Manage, StorePath};
 
 use crate::installable::{Attribute, OutputNames, Purpose};
-use crate::options::Configuration;
-use crate::stores::Opened;
+use crate::stores::Context;
 
 /// The options of an evaluation.
 #[derive(Args, Clone, Debug, Default)]
@@ -103,57 +102,59 @@ fn search_path(registry: &Registry) -> Vec<(String, String)> {
     variable.split(':').filter(|text| !text.is_empty()).filter_map(entry).collect()
 }
 
-/// Evaluates something with `evaluate`, and adds the store objects that the evaluation makes to the store.
-pub(crate) fn evaluate<T>(
-    opened: &Opened,
-    configuration: &Configuration,
-    options: &EvaluationOptions,
-    evaluate: impl FnOnce(&mut Evaluation<'_>) -> Result<T>,
-) -> Result<T> {
-    let cache = flake::cache_directory().context("there is no home directory")?;
-    let flakes = Flakes::new(opened.store.clone(), cache);
-    let registry = registry()?;
-    let is_pure = !options.flake.impure && options.file.is_none();
-    let search_path = if is_pure { Vec::new() } else { search_path(&registry) };
-    let flakes = flakes.context("use `--eval-store auto`")?.with_registry(registry);
-    let flakes = flakes.with_builder(opened.builder.clone());
-    let settings = &configuration.settings;
-    let flakes = flakes.with_tokens(settings.access_tokens.clone());
-    let flakes = flakes.with_max_age(settings.tarball_ttl);
-    let flakes = Rc::new(if configuration.is_offline { flakes.offline() } else { flakes });
-    let system = settings.system.clone();
-    let evaluator_settings = Settings {
-        system: system.clone(),
-        search_path,
-        store: Some(opened.store.clone()),
-        builder: Some(opened.builder.clone()),
-        is_pure,
-        sources: Some(flakes.clone()),
-    };
-    let directory = env::current_dir()?;
-    let overrides = options.flake.override_input.as_chunks().0.iter().map(|[input, flake]| {
-        let input = input.split('/').map(str::to_owned).collect();
-        Ok((input, Reference::resolve(flake, &directory)?))
-    });
-    let arena = Arena::new();
-    let mut evaluation = Evaluation {
-        evaluator: Evaluator::new(&arena, evaluator_settings)?,
-        flakes,
-        expression: None,
-        locked: BTreeMap::new(),
-        system,
-        store: opened.store.clone(),
-        overrides: overrides.collect::<Result<_>>()?,
-        directory,
-        writes_lock: !options.flake.no_write_lock_file,
-        warns_dirty: settings.warn_dirty,
-    };
-    let result = evaluation.prepare(options).and_then(|()| evaluate(&mut evaluation));
-    let result = result.and_then(|value| {
-        evaluation.evaluator.write()?;
-        Ok(value)
-    });
-    result.map_err(|error| evaluation.report(error))
+impl Context {
+    /// Evaluates something with `evaluate`, and adds the store objects that the evaluation makes to its store.
+    pub(crate) fn evaluate<T>(
+        &self,
+        options: &EvaluationOptions,
+        evaluate: impl FnOnce(&mut Evaluation<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let Self { configuration, evaluation: opened, .. } = self;
+        let cache = flake::cache_directory().context("there is no home directory")?;
+        let flakes = Flakes::new(opened.store.clone(), cache);
+        let registry = registry()?;
+        let is_pure = !options.flake.impure && options.file.is_none();
+        let search_path = if is_pure { Vec::new() } else { search_path(&registry) };
+        let flakes = flakes.context("use `--eval-store auto`")?.with_registry(registry);
+        let flakes = flakes.with_builder(opened.builder.clone());
+        let settings = &configuration.settings;
+        let flakes = flakes.with_tokens(settings.access_tokens.clone());
+        let flakes = flakes.with_max_age(settings.tarball_ttl);
+        let flakes = Rc::new(if configuration.is_offline { flakes.offline() } else { flakes });
+        let system = settings.system.clone();
+        let evaluator_settings = Settings {
+            system: system.clone(),
+            search_path,
+            store: Some(opened.store.clone()),
+            builder: Some(opened.builder.clone()),
+            is_pure,
+            sources: Some(flakes.clone()),
+        };
+        let directory = env::current_dir()?;
+        let overrides = options.flake.override_input.as_chunks().0.iter().map(|[input, flake]| {
+            let input = input.split('/').map(str::to_owned).collect();
+            Ok((input, Reference::resolve(flake, &directory)?))
+        });
+        let arena = Arena::new();
+        let mut evaluation = Evaluation {
+            evaluator: Evaluator::new(&arena, evaluator_settings)?,
+            flakes,
+            expression: None,
+            locked: BTreeMap::new(),
+            system,
+            store: opened.store.clone(),
+            overrides: overrides.collect::<Result<_>>()?,
+            directory,
+            writes_lock: !options.flake.no_write_lock_file,
+            warns_dirty: settings.warn_dirty,
+        };
+        let result = evaluation.prepare(options).and_then(|()| evaluate(&mut evaluation));
+        let result = result.and_then(|value| {
+            evaluation.evaluator.write()?;
+            Ok(value)
+        });
+        result.map_err(|error| evaluation.report(error))
+    }
 }
 
 impl EvaluationOptions {

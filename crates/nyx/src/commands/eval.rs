@@ -6,7 +6,7 @@ use anyhow::Result;
 use clap::Args;
 
 use super::{OneInstallable, or_default, print};
-use crate::evaluation::{Format, evaluate};
+use crate::evaluation::Format;
 use crate::installable::Installable;
 use crate::options::Options;
 
@@ -28,8 +28,7 @@ pub(super) struct Eval {
 impl Eval {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
         let OneInstallable { installable, evaluation } = &self.installable;
-        let configuration = options.configuration()?;
-        let (_, opened) = options.open_both()?;
+        let context = options.context()?;
         let text = or_default(installable.as_slice(), evaluation)[0];
         let attribute = Installable::attribute(text, evaluation.has_expression())?;
         let format = match (self.json, self.raw) {
@@ -37,7 +36,7 @@ impl Eval {
             (_, true) => Format::Raw,
             _ => Format::Nix,
         };
-        let text = evaluate(&opened, &configuration, evaluation, |evaluation| {
+        let text = context.evaluate(evaluation, |evaluation| {
             evaluation.print(&attribute, self.apply.as_deref(), format)
         })?;
         if self.raw {

@@ -15,8 +15,8 @@ use eval::{Data, Thunk};
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value as Json, json};
 
-use super::{Target, build, print};
-use crate::evaluation::{Evaluation, EvaluationOptions, FlakeOptions, evaluate};
+use super::{Target, print};
+use crate::evaluation::{Evaluation, EvaluationOptions, FlakeOptions};
 use crate::options::Options;
 
 #[derive(Debug, Subcommand)]
@@ -94,21 +94,19 @@ pub(super) struct OneFlake {
 
 impl Flake {
     pub(super) fn run(&self, options: &Options) -> Result<()> {
-        let mut configuration = options.configuration()?;
+        let mut context = options.context()?;
         // What a lock file gets is new.
         if let Self::Update { .. } | Self::Lock(_) = self {
-            configuration.settings.tarball_ttl = Duration::ZERO;
+            context.configuration.settings.tarball_ttl = Duration::ZERO;
         }
-        let (opened, evaluated) = options.open_both()?;
         let with = |flake: &OneFlake, run: &mut dyn FnMut(&mut Evaluation<'_>) -> Result<()>| {
-            evaluate(&evaluated, &configuration, &(&flake.options).into(), run)
+            context.evaluate(&(&flake.options).into(), run)
         };
         match self {
-            Self::Update { inputs, flake } => {
-                evaluate(&evaluated, &configuration, &EvaluationOptions::default(), |evaluation| {
+            Self::Update { inputs, flake } => context
+                .evaluate(&EvaluationOptions::default(), |evaluation| {
                     evaluation.update(flake, inputs)
-                })
-            }
+                }),
             Self::Lock(flake) => with(flake, &mut |evaluation| evaluation.complete(&flake.flake)),
             Self::Metadata { flake, json } => with(flake, &mut |evaluation| {
                 let locked = evaluation.flake(&flake.flake)?;
@@ -127,15 +125,14 @@ impl Flake {
             }),
             Self::Prefetch { reference, json, out_link } => {
                 let options = EvaluationOptions::default();
+                let store = &*context.evaluation.store;
                 let original = Reference::resolve(reference, &env::current_dir()?)?;
-                let (path, locked) =
-                    evaluate(&evaluated, &configuration, &options, |evaluation| {
-                        Ok(evaluation.flakes.fetch(&original)?)
-                    })?;
+                let (path, locked) = context
+                    .evaluate(&options, |evaluation| Ok(evaluation.flakes.fetch(&original)?))?;
                 if let Some(link) = out_link {
-                    evaluated.store.add_root(link, &path)?;
+                    store.add_root(link, &path)?;
                 }
-                let info = evaluated.store.info(&path)?.context("the source was deleted")?;
+                let info = store.info(&path)?.context("the source was deleted")?;
                 let hash = info.nar_hash.encode(Encoding::Sri);
                 if *json {
                     let mut locked = serde_json::to_value(&locked)?;
@@ -177,10 +174,10 @@ impl Flake {
                     eprintln!("running {} flake checks...", checks.len());
                     let target = |path| {
                         let names = crate::installable::OutputNames::All;
-                        Target::outputs(&*evaluated.store, path, names)
+                        Target::outputs(&*context.evaluation.store, path, names)
                     };
                     let targets: Vec<_> = checks.into_iter().map(target).collect::<Result<_>>()?;
-                    build(&targets, &evaluated, &opened)?;
+                    context.build(&targets)?;
                 }
                 eprintln!("all checks passed!");
                 Ok(())
