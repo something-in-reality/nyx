@@ -1,4 +1,6 @@
-# What `macos.sh` builds: a derivation for each script. The builder is bash, whose variable `EUID` is its user.
+# What `macos.sh` builds: a derivation for each script. The builder is bash, whose variable `EUID` is its user. `python` is
+# the path of that program.
+{ python }:
 let
   build =
     name: attributes: text:
@@ -20,6 +22,13 @@ let
     outputHashAlgo = "sha256";
     outputHash = "87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7";
   };
+  # A builder that is a script of Python.
+  script =
+    name: text:
+    build name {
+      inherit text;
+      passAsFile = [ "text" ];
+    } "exec ${python} $textPath";
   # Succeeds if the command fails because of the sandbox.
   denied = name: command: deniedWith { } name command;
   deniedWith =
@@ -80,6 +89,48 @@ rec {
   brief = build "brief" { } "echo started; read -t 8 x <&2; echo > $out";
   # A program that writes other sizes than whole blocks may wait forever on a full disk with APFS, also without nyx.
   large = build "large" { } "/bin/dd if=/dev/zero of=$out bs=1m";
+  # A directory in which the builder cannot change or remove anything, and everyone may write to all.
+  flags = script "flags" ''
+    import os, shutil, stat, subprocess
+    os.mkdir("from")
+    with open("from/file", "w") as file:
+        file.write("text")
+    os.chflags("from/file", stat.UF_IMMUTABLE)
+    out = os.environ["out"]
+    os.mkdir(out)
+    shutil.copy2("from/file", out + "/copy")
+    shutil.copytree("from", out + "/tree")
+    os.symlink("copy", out + "/link")
+    os.chflags(out + "/link", stat.UF_IMMUTABLE, follow_symlinks=False)
+    with open(out + "/open", "w") as file:
+        file.write("text")
+    for path in [out + "/open", out + "/tree", out]:
+        subprocess.run(["/bin/chmod", "+a", "everyone allow write,append", path], check=True)
+    os.chflags(out + "/tree", stat.UF_IMMUTABLE)
+    os.chflags(out, stat.UF_IMMUTABLE)
+  '';
+  # An input belongs to root.
+  linked = build "linked" { input = builtins.toFile "input" "text"; } ''
+    /bin/mkdir $out
+    /bin/ln $input $out/file
+  '';
+  # Each process ends once it has started the next one.
+  successors = build "successors" { } ''
+    next() { [ $1 = 0 ] || next $(($1 - 1)) & }
+    next 30000 > /dev/null 2>&1
+    echo > $out
+  '';
+  shared-memory = script "shared-memory" ''
+    import ctypes, os
+    library = ctypes.CDLL(None)
+    with open(os.environ["out"], "w") as out:
+        for id in [library.shmget(0, 4096, 0o1600), library.semget(0, 1, 0o1600), library.msgget(0, 0o1600)]:
+            assert id != -1
+            print(id, file=out)
+  '';
+  temporary =
+    build "temporary" { }
+      "echo a > /tmp/nyx-test-temporary; read -r x < /tmp/nyx-test-temporary; echo $x > $out";
   rules = build "rules" {
     __sandboxProfile = "(allow file-read* (literal \"/private/etc/hosts\"))";
   } "read -r x < /private/etc/hosts; echo $x > $out";
@@ -87,13 +138,30 @@ rec {
   denied-hosts = denied "hosts" "read -r x < /private/etc/hosts";
   denied-users = denied "users" "read -r x < /Users/.localized";
   denied-program = denied "program" "/usr/bin/id";
-  denied-tmp = denied "tmp" "echo > /private/tmp/nyx-test-denied";
+  denied-data = denied "data" "read -r x < /System/Volumes/Data/Users/.localized";
+  denied-metadata = denied "metadata" "[ -e /private/etc/hosts ] || { echo not permitted >&2; false; }";
   denied-store = denied "store" "echo > ${builtins.storeDir}/denied";
   denied-state = denied "state" "read -r x < ${builtins.storeDir}/../var/nix/db/schema";
-  denied-flags = denied "flags" "echo > file; /usr/bin/chflags uchg file";
+  # It would make links to all files in the directory.
+  builtin = derivation {
+    name = "builtin";
+    system = "builtin";
+    builder = "builtin:buildenv";
+    derivations = "true 1 1 /private/etc";
+    manifest = "/";
+  };
 
   # The network. 192.0.2.1 is the address of no machine.
   fetched = build "fetched" isFixed "${toName} && echo a > $out";
+  downloaded = derivation {
+    name = "downloaded";
+    system = "builtin";
+    builder = "builtin:fetchurl";
+    url = "https://cache.nixos.org/nix-cache-info";
+    outputHashMode = "flat";
+    outputHashAlgo = "sha256";
+    outputHash = "2c9de373ae75a5271637635034445a5cd3a6ae35ac6c306d40c0e06764785897";
+  };
   local = build "local" { __darwinAllowLocalNetworking = true; } ''
     /usr/bin/nc -l 127.0.0.1 30600 > received &
     ${send "echo text > /dev/tcp/127.0.0.1/30600"}

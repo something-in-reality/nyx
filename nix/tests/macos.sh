@@ -1,12 +1,13 @@
 # Tests nyx on a Mac: users, permissions, the sandbox, launchd, connections, and collections.
 #
 # `NYX` is a package of nyx that was built for the prefix `PREFIX`, and `TESTS` the file with what is built.
+# `INPUTS` lists the files of the machine that it needs.
 #
 # If `IS_ROOT` is set, this needs root. The store is then in a disk image that is mounted at the prefix, with a group of
 # its own, and launchd runs the daemon. The builders run as users that exist already, since macOS lets a program delete
 # users only if it has full access to the disk. The tests neither make nor change them. Without them, they print how to
-# make them. Otherwise one ordinary user is the daemon, the client and the builder, and the tests of the sandbox, of
-# launchd and of a full disk are left out.
+# make them. Otherwise one ordinary user is the daemon, the client and the builder, and the tests that need root are left
+# out. The end says which these are.
 #
 # Each test ends after a limit, and so does the whole script. At the end, all that the tests have made is removed, also
 # after a failure, apart from the file with the output if root runs this. A thing that exists already is not touched, and
@@ -39,7 +40,7 @@ fi
 for program in nyx nyx-sandbox; do
   grep -qF "$PREFIX/store" "$NYX/bin/$program" || fail "$program was built for another store than that in $PREFIX"
 done
-[ ! -e "$PREFIX" ] || fail "$PREFIX exists"
+for path in "$PREFIX" /private/tmp/nyx-test-temporary; do [ ! -e "$path" ] || fail "$path exists"; done
 if [ "$IS_ROOT" ]; then
   ! launchctl print "system/$label" > /dev/null 2>&1 || fail "the job $label exists"
   [ -z "$(dscl . -search /Groups PrimaryGroupID $id)" ] || fail "the group $id exists"
@@ -95,6 +96,7 @@ clean() {
         pkill -KILL -f "$NYX/bin/"
         [ ! "$IS_ROOT" ] || pkill -KILL -u "$(IFS=,; echo "${users[*]}")"
         ;;
+      temporary) rm -f /private/tmp/nyx-test-temporary ;;
       group) dscl . -delete "/Groups/$group" ;;
       image) hdiutil detach -quiet -force "$PREFIX" ;;
       directory)
@@ -160,7 +162,7 @@ set_up() {
 $settings
 substitute = false
 max-jobs = 2
-extra-sandbox-paths = /bin/mkdir /bin/ln /bin/chmod /bin/dd /usr/bin/chflags /usr/bin/nc
+extra-sandbox-paths = /bin/mkdir /bin/ln /bin/chmod /bin/dd /usr/bin/nc $(tr '\n' ' ' < "$INPUTS")
 EOF
   made processes
   if [ "$IS_ROOT" ]; then
@@ -249,11 +251,12 @@ test_failing() {
 test_denied() {
   local name failures=
   nc -U "$socket" < /dev/null || fail "this does not reach the daemon either"
-  for name in passwords hosts users program tmp store state flags tcp udp localhost name daemon \
+  for name in passwords hosts users data metadata program store state tcp udp localhost name daemon \
     tcp-with-localhost daemon-with-network; do
     build "denied-$name" > /dev/null || failures+=" $name"
   done
-  [ ! -e /private/tmp/nyx-test-denied ] || { rm /private/tmp/nyx-test-denied; failures+=" (it has written to /private/tmp)"; }
+  ! build builtin 2> "$work/builtin.log" || failures+=" builtin"
+  grep -q "not permitted" "$work/builtin.log" || { cat "$work/builtin.log"; failures+=" builtin"; }
   [ -z "$failures" ] || fail "the sandbox allows, or the test does not work:$failures"
 }
 
@@ -263,10 +266,46 @@ test_local() { [ "$(cat "$(build local)")" = text ]; }
 
 test_fetched() { [ "$(cat "$(build fetched)")" = a ]; }
 
+test_downloaded() { grep -q "^StoreDir" "$(build downloaded)"; }
+
 test_rules() {
-  ! build rules > /dev/null 2> "$work/rules.log" || fail "any user may add rules"
+  ! trusted build --no-link -f "$TESTS" rules 2> "$work/rules.log" || fail "a derivation may add rules"
   grep -q __sandboxProfile "$work/rules.log" || fail "$(cat "$work/rules.log")"
-  trusted build -L --no-link -f "$TESTS" rules
+}
+
+test_temporary() {
+  made temporary
+  [ "$(cat "$(build temporary)")" = a ]
+}
+
+test_flags() {
+  local path files
+  path=$(build flags)
+  files=$(ls -lReO "$path")
+  # Neither a flag nor an access control list.
+  ! grep -e uchg -e " allow " <<< "$files" || fail "$files"
+  [ "$(cat "$path/link" "$path/tree/file" "$path/open")" = texttexttext ] || fail "$files"
+  [ -z "$(ls "$PREFIX/var/nix/builds")" ] || fail "the directory of the build stays"
+  trusted store delete "$path"
+}
+
+test_linked() {
+  ! build linked 2> "$work/linked.log" || fail "the output is valid"
+  # The sandbox may not even allow the link.
+  grep -e "belongs to another user" -e "not permitted" "$work/linked.log" || fail "$(cat "$work/linked.log")"
+}
+
+# What the users of builders have shared.
+shared_memory() { ipcs | grep -F "$group"; }
+
+test_shared_memory() {
+  [ "$(wc -l < "$(build shared-memory)")" -eq 3 ] || fail "the builder has made none"
+  ! shared_memory || fail "it stays"
+}
+
+test_successors() {
+  build successors > /dev/null
+  ! builders || fail "they run on"
 }
 
 test_leaves() {
@@ -359,6 +398,7 @@ state() {
 }
 
 failed=()
+left_out=()
 stopped=
 # A test and the whole script end after these times, in seconds.
 limit=90
@@ -415,6 +455,11 @@ run() {
   limited 20 state >> "$work/report" 2>&1
 }
 
+# The same for a test that needs root.
+run_as_root() {
+  if [ "$IS_ROOT" ]; then run "$@"; else left_out+=("$1 (this needs root)"); fi
+}
+
 set +e
 : > "$work/daemon.log"
 trap 'stopped=1' HUP INT TERM PIPE
@@ -433,16 +478,24 @@ if [ ${#failed[@]} = 0 ]; then
   run "a builder ends with its client" test_ends_with_its_client
   run "a builder ends after its time" test_ends_after_its_time
   run "the sockets in the directory of a build" test_sockets
+  run "the directory for temporary files of all users" test_temporary
+  run "an output loses its flags and its access control lists" test_flags
   run "the network of this machine" test_local
   run "a fixed output has the network" test_fetched
+  run "a download" test_downloaded
   run "a process with pipes passes a connection on to the daemon" test_relay
-  if [ "$IS_ROOT" ]; then
-    run "the sandbox denies what a builder does not need" test_denied
-    run "only a trusted user adds rules to the sandbox" test_rules
-    run "the daemon is replaced while something is built" test_daemon_is_replaced
-    [ ! "$nix" ] || run "the client of the C++ Nix" test_client_of_nix
-    run "a full disk" test_full_disk
+  run "a derivation adds no rules to the sandbox" test_rules
+  run_as_root "the sandbox denies what a builder does not need" test_denied
+  run_as_root "an output has no file of another user" test_linked
+  run_as_root "nothing stays of the memory that a builder has shared" test_shared_memory
+  run_as_root "nothing runs on of processes that start each other" test_successors
+  run_as_root "the daemon is replaced while something is built" test_daemon_is_replaced
+  if [ "$nix" ] || [ ! "$IS_ROOT" ]; then
+    run_as_root "the client of the C++ Nix" test_client_of_nix
+  else
+    left_out+=("the client of the C++ Nix (there is no \`nix\` in \`PATH\`)")
   fi
+  run_as_root "a full disk" test_full_disk
   run "a collection" test_collection
 fi
 # Nor does this end if the terminal is gone.
@@ -455,9 +508,10 @@ if [ "$stopped" ] || [ ${#failed[@]} != 0 ]; then
   for name in "${failed[@]}"; do echo "FAILED: $name"; done
   status=1
 else
-  echo "all tests have passed"
+  echo "all tests that ran have passed"
   status=0
 fi
+for name in "${left_out[@]}"; do echo "LEFT OUT: $name"; done
 # Time for what is left to read.
 sleep 1
 kill $reader 2> /dev/null
