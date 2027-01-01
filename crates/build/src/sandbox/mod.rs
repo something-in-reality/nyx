@@ -33,7 +33,7 @@ use bstr::BString;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Mode, OFlags};
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
-use rustix::process::{Resource, Rlimit, geteuid, getrlimit, setrlimit, setsid, umask};
+use rustix::process::{Resource, Rlimit, geteuid, getrlimit, getuid, setrlimit, setsid, umask};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::stdio::{dup2_stderr, dup2_stdin, dup2_stdout};
 use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
@@ -54,7 +54,7 @@ pub(crate) use platform::Sandbox;
 /// The argument with which the supervisor executes itself in the sandbox.
 const INSIDE: &str = "inside";
 
-/// The argument with which the program ends all processes of its user.
+/// The argument with which the program ends all other processes of its user, whose number is the next one.
 const END: &str = "end";
 
 /// A program with its arguments and its environment.
@@ -275,7 +275,8 @@ fn wait_for(output: &File, socket: &UnixStream, end: Option<Instant>) -> Result<
 /// A process can end all processes of a user at once only if it is one of them, so `helper` does it.
 pub(crate) fn end_processes(helper: &Path, ids: Ids) -> Result<()> {
     let mut command = Command::new(helper);
-    command.arg(END).env_clear().stdin(Stdio::null()).stdout(Stdio::null());
+    command.arg(END).arg(ids.user.to_string());
+    command.env_clear().stdin(Stdio::null()).stdout(Stdio::null());
     ids.apply(&mut command);
     let status = command.status().at(helper)?;
     if status.success() {
@@ -307,10 +308,13 @@ fn open_terminal(user: Option<Ids>) -> Result<(File, File)> {
 ///
 /// It is for this crate only, and reads what to do from its standard input.
 pub fn sandbox_main() -> ExitCode {
-    let argument = env::args_os().nth(1);
-    let run = || match argument.as_deref().map(OsStr::as_bytes) {
+    let arguments: Vec<_> = env::args_os().skip(1).collect();
+    let run = || match arguments.first().map(|it| it.as_bytes()) {
         Some(it) if it == INSIDE.as_bytes() => run_inside(),
-        Some(it) if it == END.as_bytes() => end_other_processes().at("processes"),
+        Some(it) if it == END.as_bytes() => {
+            let user = arguments.get(1).and_then(|user| user.to_str()?.parse().ok());
+            end_other_processes(user.unwrap_or_default()).at("processes")
+        }
         _ => supervise(),
     };
     match take_group().and_then(|()| run()) {
@@ -330,12 +334,13 @@ fn take_group() -> Result<()> {
     nix::unistd::setgid(nix::unistd::getgid()).map_err(io::Error::from).at("group")
 }
 
-/// Ends all processes of the user of this one, apart from this one, and removes the memory that they have shared.
-fn end_other_processes() -> io::Result<()> {
-    if geteuid().is_root() {
-        return Err(io::Error::other("those of root are not those of a builder"));
+/// Ends all processes of `user` apart from this one, which has to be one of them, and removes the memory that they have
+/// shared.
+fn end_other_processes(user: u32) -> io::Result<()> {
+    if user == 0 || getuid().as_raw() != user || geteuid().as_raw() != user {
+        return Err(io::Error::other("this is not a process of the user of a builder"));
     }
-    platform::kill_others()?;
+    platform::kill_others(user)?;
     platform::remove_shared_memory()
 }
 
@@ -349,8 +354,7 @@ fn supervise() -> Result<()> {
     let answer = match start(&request) {
         Ok((mut child, confinement)) => {
             socket.read_to_end(&mut Vec::new()).at("socket")?;
-            platform::end(&confinement, &child).at("builder")?;
-            Answer::Ended(child.wait().at("builder")?.into_raw())
+            Answer::Ended(platform::end(&confinement, &mut child).at("builder")?.into_raw())
         }
         Err(error) => Answer::Failed(error.to_string()),
     };

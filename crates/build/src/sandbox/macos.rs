@@ -10,9 +10,9 @@ use std::fmt::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, chown};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
-use std::{fs, io, ptr, thread};
+use std::{fs, io, ptr};
 
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getegid, geteuid};
@@ -95,8 +95,8 @@ pub(crate) struct Sandbox {
 pub(crate) struct Confinement {
     profile: String,
     build_directory: PathBuf,
-    /// Whether the user runs nothing but this builder.
-    has_own_user: bool,
+    /// The user, if it runs nothing but this builder.
+    own_user: Option<u32>,
 }
 
 impl Sandbox {
@@ -160,8 +160,8 @@ impl Sandbox {
         }
         profile.push_str("(deny file-write-setugid)\n");
 
-        let has_own_user = user.is_some();
-        let confinement = Confinement { profile, build_directory, has_own_user };
+        let own_user = user.map(|ids| ids.user);
+        let confinement = Confinement { profile, build_directory, own_user };
         let sandbox = Self { derivation: path.clone(), directory, outputs, user, confinement };
         // All builders pass through this one.
         let builds = store.state_dir().join("builds");
@@ -338,40 +338,62 @@ fn apply(profile: &str) -> io::Result<()> {
 }
 
 /// Ends the builder and the processes that it has started.
-pub(super) fn end(confinement: &Confinement, builder: &Child) -> io::Result<()> {
-    if confinement.has_own_user {
-        return super::end_other_processes();
+pub(super) fn end(confinement: &Confinement, builder: &mut Child) -> io::Result<ExitStatus> {
+    if let Some(user) = confinement.own_user {
+        builder.kill()?;
+        // Until this has waited for it, it is a process of the user that nothing can end.
+        let status = builder.wait()?;
+        super::end_other_processes(user)?;
+        return Ok(status);
     }
     // The processes of its session that are in its group.
     match kill(Pid::from_raw(-builder.id().cast_signed()), Signal::SIGKILL) {
         // There are none.
-        Ok(()) | Err(nix::Error::ESRCH | nix::Error::EPERM) => Ok(()),
+        Ok(()) | Err(nix::Error::ESRCH | nix::Error::EPERM) => builder.wait(),
         Err(error) => Err(error.into()),
     }
 }
 
-/// Kills all processes that this one may signal, apart from this one, until there are none.
-///
-/// `kill` of the C library asks the system to include the caller, as POSIX says.
-#[expect(unsafe_code, reason = "no crate has the system call with its last argument")]
-pub(super) fn kill_others() -> io::Result<()> {
-    // `SYS_kill` of `sys/syscall.h`.
-    const KILL: c_int = 37;
+/// Kills all processes of `user` apart from this one, until there are none.
+pub(super) fn kill_others(user: u32) -> io::Result<()> {
     const LIMIT: Duration = Duration::from_secs(10);
-    let (all, is_posix): (c_int, c_int) = (-1, 0);
     let start = Instant::now();
     loop {
-        // SAFETY: the call takes three integers, and no memory.
-        if unsafe { libc::syscall(KILL, all, libc::SIGKILL, is_posix) } != 0 {
-            let error = io::Error::last_os_error();
-            return if error.raw_os_error() == Some(libc::ESRCH) { Ok(()) } else { Err(error) };
+        let mut others = processes(user)?;
+        others.retain(|process| *process != Pid::this());
+        if others.is_empty() {
+            return Ok(());
         }
-        // One that was starting another process may have left that.
         if start.elapsed() > LIMIT {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        thread::sleep(Duration::from_millis(1));
+        for process in others {
+            match kill(process, Signal::SIGKILL) {
+                // It has ended, and its number may be that of another user's process.
+                Ok(()) | Err(nix::Error::ESRCH | nix::Error::EPERM) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
+}
+
+/// The processes that `user` has started, with those that have ended and that nobody has waited for.
+#[expect(unsafe_code, reason = "the crates with this function need a C compiler to build")]
+fn processes(user: u32) -> io::Result<Vec<Pid>> {
+    // `PROC_RUID_ONLY` of `sys/proc_info.h`. A program with another effective user keeps the real one.
+    const OF_REAL_USER: u32 = 5;
+    // SAFETY: without a buffer, the function returns the size that it needs.
+    let size = unsafe { libc::proc_listpids(OF_REAL_USER, user, ptr::null_mut(), 0) };
+    let mut processes = vec![0_i32; usize::try_from(size).unwrap_or_default() / size_of::<i32>()];
+    // SAFETY: the buffer has this size, and every number is a valid `i32`.
+    let size =
+        unsafe { libc::proc_listpids(OF_REAL_USER, user, processes.as_mut_ptr().cast(), size) };
+    // This process is one of them.
+    if size <= 0 {
+        return Err(io::Error::last_os_error());
+    }
+    processes.truncate(usize::try_from(size).unwrap_or_default() / size_of::<i32>());
+    Ok(processes.into_iter().map(Pid::from_raw).collect())
 }
 
 /// Removes the shared memory, the semaphores and the message queues of System V that the user of this process has made,

@@ -7,7 +7,7 @@
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, chown, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 use std::{env, io, thread};
 
 use nix::sched::{CloneFlags, unshare};
@@ -20,9 +20,7 @@ use rustix::mount::{
 use rustix::net::{
     AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, recv, send, socket_with,
 };
-use rustix::process::{
-    Pid, Signal, getegid, geteuid, kill_process, pivot_root, set_parent_process_death_signal,
-};
+use rustix::process::{Signal, getegid, geteuid, pivot_root, set_parent_process_death_signal};
 use rustix::system::{setdomainname, sethostname};
 use rustix::thread::{
     CapabilitySet, CapabilitySets, capabilities, configure_capability_in_ambient_set,
@@ -339,12 +337,13 @@ pub(super) fn confine(confinement: &Confinement) -> Result<()> {
 }
 
 /// Ends the builder, and with it all processes in its namespace.
-pub(super) fn end(_: &Confinement, builder: &Child) -> io::Result<()> {
-    kill_process(Pid::from_child(builder), Signal::KILL).map_err(Into::into)
+pub(super) fn end(_: &Confinement, builder: &mut Child) -> io::Result<ExitStatus> {
+    builder.kill()?;
+    builder.wait()
 }
 
 /// Kills all processes that this one may signal, apart from this one.
-pub(super) fn kill_others() -> io::Result<()> {
+pub(super) fn kill_others(_user: u32) -> io::Result<()> {
     let all = nix::unistd::Pid::from_raw(-1);
     match nix::sys::signal::kill(all, nix::sys::signal::Signal::SIGKILL) {
         Ok(()) | Err(nix::Error::ESRCH) => Ok(()),
