@@ -159,7 +159,8 @@ fn remote_archive(root: &Path, limit: Option<usize>) -> store::Result<Vec<u8>> {
 fn socket_of_a_daemon() {
     let root = tempfile::tempdir().unwrap();
     let remote = root.path().join("remote");
-    std::fs::create_dir(&remote).unwrap();
+    // Two processes of Nix that create a store at once can fail.
+    LocalStore::open(&remote).unwrap();
     let _process = Process(nix_daemon(&remote).spawn().unwrap());
     while UnixStream::connect(socket(&remote)).is_err() {
         thread::sleep(Duration::from_millis(10));
