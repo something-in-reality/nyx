@@ -413,6 +413,24 @@ fn both_daemons_at_once() {
     root.check();
 }
 
+/// A client gets what a builder prints whose outputs are only compared.
+#[test]
+#[ignore = "runs nix"]
+fn output_of_another_build() {
+    let [theirs, ours] = [Kind::Nix, Kind::Nyx].map(|kind| {
+        let root = Root::new();
+        let daemon = root.serve(kind, None);
+        root.ask(&daemon, "nix", &["build", "--no-link", "-f", ".", "chain"]);
+        let arguments = ["build", "--no-link", "--rebuild", "-L", "-f", ".", "chain"];
+        let output = root.client(&daemon, "nix", &arguments).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let messages = String::from_utf8(output.stderr).unwrap();
+        messages.lines().filter(|line| line.contains("> ")).map(str::to_owned).collect::<Vec<_>>()
+    });
+    assert_eq!(theirs.len(), 9);
+    assert_eq!(ours, theirs);
+}
+
 /// The client or the daemon is killed at a random time in each operation. Then nothing of the
 /// operation runs, the store is right, and the operation succeeds.
 #[test]

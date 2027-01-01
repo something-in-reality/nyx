@@ -509,11 +509,7 @@ impl Builder {
             return Err(Error::Disabled(path.clone()));
         }
         self.store.make_space(format_args!("building {path}"))?;
-        (self.log)(Event::Building(path));
-        let result = self
-            .run(path, &mut derivation, stop, |outputs| outputs::register(&self.store, outputs));
-        (self.log)(Event::Done(path));
-        result
+        self.run(path, &mut derivation, stop, |outputs| outputs::register(&self.store, outputs))
     }
 
     /// Locks the outputs of a derivation, in the same order as every other process.
@@ -523,8 +519,21 @@ impl Builder {
     }
 
     /// Runs the builder of a derivation, whose inputs are valid and whose outputs are locked, and
-    /// calls `take` with the outputs.
+    /// calls `take` with the outputs. The log gets its start, its output and its end.
     fn run(
+        &self,
+        path: &StorePath,
+        derivation: &mut Derivation,
+        stop: &Stop,
+        take: impl FnOnce(BTreeMap<StorePath, Output>) -> Result<()>,
+    ) -> Result<()> {
+        (self.log)(Event::Building(path));
+        let result = self.run_builder(path, derivation, stop, take);
+        (self.log)(Event::Done(path));
+        result
+    }
+
+    fn run_builder(
         &self,
         path: &StorePath,
         derivation: &mut Derivation,
