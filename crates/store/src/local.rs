@@ -312,10 +312,12 @@ impl LocalStore {
     ///
     /// # Errors
     ///
-    /// If the files do not have the content address of `info`, a reference is not valid, or the
+    /// If there are no files, they do not have the content address of `info`, a reference is not valid, or the
     /// path is a derivation and an output does not have the right path.
     pub fn register(&self, info: &PathInfo) -> Result<()> {
-        let outputs = self.check(info, &self.real_path(&info.path))?;
+        let files = self.real_path(&info.path);
+        files.symlink_metadata().at(&files)?;
+        let outputs = self.check(info, &files)?;
         self.database().register(info, &outputs)
     }
 

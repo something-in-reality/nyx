@@ -486,6 +486,10 @@ fn registrations_make_files_valid() {
     let last = registration.trim_end().rfind('\n').unwrap();
     assert!(matches!(to.load(&registration.as_bytes()[..=last]), Err(Error::Registration(_))));
     assert_eq!(to.paths().unwrap(), BTreeSet::new());
+    // Nor is a path valid without its files.
+    let empty = LocalStore::open(directory.path().join("empty")).unwrap();
+    empty.load(registration.as_bytes()).unwrap_err();
+    assert_eq!(empty.paths().unwrap(), BTreeSet::new());
     to.load(registration.as_bytes()).unwrap();
     assert_eq!(to.paths().unwrap(), paths);
     check(&to);
