@@ -48,7 +48,7 @@ Every user may connect, at most 1,000 times at once. A builder with a fixed outp
 
 A collection ends with an error if it cannot read a root of the system, wherever that leads. A root of a user that cannot be read, such as a link `result` on a disk that is away for a moment, keeps nothing, and the collection names it, as `--print-dead` does.
 
-As root, builders run as the members of the group that `build-users-group` names, `nixbld` by default. Before and after a build, all processes of its user end. So nobody else builds as root with these users meanwhile: neither `nixos-install` nor a build with `--store <directory>` while the daemon builds.
+As root, builders run as the members of the group that `build-users-group` names, `nixbld` by default, on Linux and on macOS. Without this group, or if it has no members, root can't build. NixOS, nix-darwin and the installer of Nix create it. Before and after a build, all processes of its user end. So nobody else builds as root with these users meanwhile: neither `nixos-install` nor a build with `--store <directory>` while the daemon builds.
 
 It does not optimise, verify or repair a store, and does not build on other machines by itself. Channels need the builder `builtin:unpack-channel`, which it does not have.
 
@@ -94,7 +94,7 @@ Nix has these settings on Linux, and nyx does not. In a file or as an option, su
 ## What does not work yet
 
 - The client needs the daemon of nyx, or that of Nix 2.20 or later, whose protocol is 1.37 or later. Lix has an older protocol.
-- On macOS, the program builds, but its sandbox and its daemon have never run.
+- On macOS, no machine has nyx as its daemon yet, and there is no module for nix-darwin. What has run is the test of the flake, `test-macos`, as root on one Mac: it has a store of its own, and covers the sandbox and the daemon under launchd. The setting `sandbox` has to be `true`, and a derivation with `__sandboxProfile` is an error, as with Nix.
 - Content-addressed and impure derivations are an error.
 - Flakes have no submodules, LFS or Mercurial.
 - There is no `nix profile`, `nix repl`, `nix search`, `nix-build`, `nix-shell` or `nix-instantiate`, and there are no channels.
