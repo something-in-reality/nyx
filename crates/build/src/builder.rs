@@ -564,6 +564,7 @@ impl Builder {
             inputs: &inputs,
             paths: &paths,
             has_network: matches!(derivation.outputs, Outputs::Fixed(_)),
+            has_local_network: attributes.flag("__darwinAllowLocalNetworking")?.unwrap_or(false),
             is_32_bit: platform.starts_with(b"i686-") || platform.starts_with(b"armv"),
             rules,
         };

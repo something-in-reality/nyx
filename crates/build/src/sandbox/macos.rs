@@ -27,7 +27,9 @@ use crate::{Error, Result};
 /// What every program needs. Later rules take precedence over earlier ones.
 const PROFILE: &str = r#"(version 1)
 (deny default)
-(allow process-fork process-info* sysctl-read mach-lookup ipc-posix* ipc-sysv* system-socket)
+(allow process-fork sysctl-read ipc-posix* ipc-sysv* system-socket)
+; The names of users. Other services would act outside of the sandbox, such as on the network.
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
 (allow signal (target same-sandbox))
 (allow file-read-metadata)
 (allow file-read* (literal "/"))
@@ -43,13 +45,24 @@ const PROFILE: &str = r#"(version 1)
     (subpath "/private/var/select"))
 "#;
 
-/// The rules for a builder with a fixed output.
-const NETWORK: &str = r#"(allow network*)
-(allow file-read* (subpath "/private/etc") (subpath "/private/var/run"))
+/// The rules for a builder with a fixed output, as Nix has them. They allow no sockets of this machine but that for names.
+const NETWORK: &str = r#"(allow network* (local ip) (remote ip))
+(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+(allow mach-lookup (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+    (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))
+(allow file-read* (literal "/private/var/run/resolv.conf") (literal "/private/etc/resolv.conf")
+    (literal "/private/etc/hosts") (literal "/private/etc/services")
+    (literal "/private/etc/protocols") (subpath "/private/etc/ssl"))
 "#;
 
-/// The rules for other builders.
-const LOOPBACK: &str = r#"(allow network* (local ip "localhost:*") (remote ip "localhost:*"))
+/// The rules for a builder that may use `localhost`, which belongs to the machine, as Nix has them.
+///
+/// The filters of a rule are alternatives. That for a local address also applies to a connection to another machine, so
+/// it is only for incoming ones.
+const LOCAL_NETWORK: &str = r#"(allow network* (remote ip "localhost:*"))
+(allow network-inbound (local ip "*:*"))
+(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+(allow file-read* (literal "/private/var/run/resolv.conf") (literal "/private/etc/hosts"))
 "#;
 
 /// The directory of a build, which is removed with this value.
@@ -115,10 +128,16 @@ impl Sandbox {
         for path in access.paths.values() {
             allow("file* process-exec", path);
         }
-        for path in outputs.values().chain([&build_directory]) {
+        for path in outputs.values() {
             allow("file* process-exec", path);
         }
-        profile.push_str(if access.has_network { NETWORK } else { LOOPBACK });
+        // The network is that of the sockets in this directory.
+        allow("file* process-exec network-outbound network-inbound", &build_directory);
+        if access.has_network {
+            profile.push_str(NETWORK);
+        } else if access.has_local_network {
+            profile.push_str(LOCAL_NETWORK);
+        }
         profile.extend([&*access.rules, "\n"]);
         // A file with flags such as `uchg` could not be changed or removed any more.
         profile.push_str("(deny file-write-setugid file-write-flags)\n");

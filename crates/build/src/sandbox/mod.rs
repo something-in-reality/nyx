@@ -73,6 +73,9 @@ pub(crate) struct Access<'a> {
     /// Files of this machine, by their path in the sandbox.
     pub(crate) paths: &'a BTreeMap<PathBuf, PathBuf>,
     pub(crate) has_network: bool,
+    /// Whether it may use `localhost`. On Linux, every builder has one of its own.
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only macOS shares it"))]
+    pub(crate) has_local_network: bool,
     /// Whether its programs are for processors with 32 bits, which only Linux runs.
     #[cfg_attr(target_os = "macos", expect(dead_code, reason = "macOS has no such programs"))]
     pub(crate) is_32_bit: bool,
