@@ -206,6 +206,12 @@ test_users() {
   has_line "$(client path-info -r "$path")" "$input" || fail "the reference is not registered"
 }
 
+test_groups() {
+  local group_of_builders
+  if [ "$IS_ROOT" ]; then group_of_builders=$id; else group_of_builders=$(id -g); fi
+  [ "$(cat "$(build groups)")" = "$group_of_builders $group_of_builders" ] || fail "they are $(cat "$(build groups)")"
+}
+
 test_directory() { [ "$(cat "$(build directory)")" = a ]; }
 
 test_tree() {
@@ -376,13 +382,17 @@ test_client_of_nix() {
 }
 
 # What helps to find out why a test has failed.
+# shellcheck disable=SC2012 # It is for people.
 state() {
-  echo "-- the store directory"
-  ls -leO@ "$PREFIX/store"
-  echo "-- the valid paths, with their size and whether they were built here"
-  sqlite3 -readonly "$PREFIX/var/nix/db/db.sqlite" 'select id, path, narSize, ultimate from ValidPaths order by id'
-  echo "-- the directories of builds"
-  ls -lReO@ "$PREFIX/var/nix/builds"
+  echo "-- the newest files of the store"
+  ls -lteO@ "$PREFIX/store" | head -n 40
+  echo "-- the last valid paths, with their size and whether they were built here"
+  sqlite3 -readonly "$PREFIX/var/nix/db/db.sqlite" \
+    'select id, path, narSize, ultimate from ValidPaths order by id desc limit 20'
+  echo "-- what is left in the directory of builds"
+  ls -lReO@ "$PREFIX/var/nix/builds" | head -n 40
+  echo "-- the owners and the modes of the directories"
+  ls -lden / "$PREFIX" "$PREFIX/store" "$PREFIX/var" "$PREFIX/var/nix" "$PREFIX/var/nix/builds"
   echo "-- the processes of builders"
   builders
   local file
@@ -400,6 +410,9 @@ state() {
 failed=()
 left_out=()
 stopped=
+incomplete=
+last_error=
+times=0
 # A test and the whole script end after these times, in seconds.
 limit=90
 limit_of_all=420
@@ -440,19 +453,34 @@ strictly() {
 # Runs a function in a process of its own, so that the next ones and the clean-up run whatever it does. In a condition,
 # the function would go on after an error.
 run() {
-  local status
+  local status before error
   [ ! "$stopped" ] || return
   if [ $SECONDS -ge $limit_of_all ]; then
-    failed+=("$1 (no time was left)")
+    left_out+=("$1 (it has not run)")
+    incomplete=1
     return
   fi
   echo "== $1"
+  before=$(stat -f %z "$output")
   limited $limit strictly "$2"
   status=$?
   [ $status != 0 ] || return
   failed+=("$1")
+  error=$(error_after "$before")
+  if [ "$error" ] && [ "$error" = "$last_error" ]; then times=$((times + 1)); else times=1; fi
+  last_error=$error
+  if [ $times = 3 ]; then
+    echo "the last three tests have failed with the same error, so the rest is left out"
+    limit_of_all=0
+  fi
+  [ $times = 1 ] || return
   printf '\n== after the failure of: %s\n' "$1" >> "$work/report"
   limited 20 state >> "$work/report" 2>&1
+}
+
+# The first error in the output after this many bytes, without the names of paths.
+error_after() {
+  tail -c "+$(($1 + 1))" "$output" | sed -nE '/error:|FAILED:/ { s/[0-9a-z]{32}[^ :,]*/…/g; s/^[^ ]*> //; p; q; }'
 }
 
 # The same for a test that needs root.
@@ -466,6 +494,7 @@ trap 'stopped=1' HUP INT TERM PIPE
 run "setting up $PREFIX" set_up
 if [ ${#failed[@]} = 0 ]; then
   run "a builder is a user of the group, and its output belongs to the store" test_users
+  run "a builder has the group of builders, and no other" test_groups
   run "a builder uses its directory" test_directory
   run "a tree gets the metadata of the store" test_tree
   run "a derivation has several outputs" test_several
@@ -503,7 +532,7 @@ trap '' HUP INT TERM PIPE
 [ ${#failed[@]} = 0 ] || cat "$work/report"
 clean
 rm -r "$work"
-if [ "$stopped" ] || [ ${#failed[@]} != 0 ]; then
+if [ "$stopped" ] || [ "$incomplete" ] || [ ${#failed[@]} != 0 ]; then
   echo "the tests have not passed${stopped:+: they were stopped}"
   for name in "${failed[@]}"; do echo "FAILED: $name"; done
   status=1

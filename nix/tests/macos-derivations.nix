@@ -54,6 +54,14 @@ let
 in
 rec {
   user = build "user" { } "echo $EUID > $out";
+  # The groups with which a process accesses files and its real one. The shell would make the first the second.
+  groups = build "groups" {
+    builder = python;
+    args = [
+      "-c"
+      "import os; print(os.getegid(), os.getgid(), file=open(os.environ['out'], 'w'))"
+    ];
+  } "";
   needs = build "needs" { inherit user; } "read -r x < $user; echo $x $user > $out";
   directory = build "directory" { } "cd $TMPDIR; echo a > file; read -r x < file; echo $x > $out";
   tree = build "tree" { } ''
