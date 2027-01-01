@@ -6,7 +6,7 @@ use crate::{
     context::Element,
     error::{Error, ErrorKind, Result, bail},
     eval::{Evaluator, PATH_TEXT},
-    files::{FETCHURL, Kind, Object, Place, store_path},
+    files::{FETCHURL, Object, Place, store_path},
     path::{as_path, normalize},
     source::Pos,
     symbol::sym,
@@ -15,7 +15,7 @@ use crate::{
 use rustc_hash::FxHashSet;
 use std::{collections::BTreeSet, os::unix::ffi::OsStrExt, path::Path};
 use store::{
-    Algorithm, ContentAddress, DerivingPath, Hash, Hasher, Method, PathInfo, StorePath, nar,
+    Algorithm, ContentAddress, DerivingPath, Hash, Hasher, Kind, Method, PathInfo, StorePath, nar,
 };
 
 pub(super) const BUILTINS: &[Builtin] = &[
@@ -237,7 +237,7 @@ impl<'e> Evaluator<'e> {
         let (path, object) = if let Some(files) = files {
             let mut excluded = FxHashSet::default();
             let mut archive = Hasher::new(Algorithm::Sha256);
-            let filter = |file: &Path, file_type| -> Result<bool> {
+            let filter = |file: &Path, kind: Kind| -> Result<bool> {
                 let inner = file.strip_prefix(&files).unwrap_or(file).as_os_str().as_bytes();
                 if matches!(self.files.place(&[&*source, b"/", inner].concat())?, Place::Nowhere) {
                     excluded.insert(file.to_owned());
@@ -246,7 +246,7 @@ impl<'e> Evaluator<'e> {
                 let Some(filter) = copy.filter else { return Ok(true) };
                 // The filter sees the path as it was given.
                 let seen = self.slot(self.str(&[copy.source, b"/", inner].concat()));
-                let kind = self.slot(self.str(Kind::from(file_type).name().as_bytes()));
+                let kind = self.slot(self.str(kind.name().as_bytes()));
                 let keep = self.test(filter, &[seen, kind], pos)?;
                 if !keep {
                     excluded.insert(file.to_owned());

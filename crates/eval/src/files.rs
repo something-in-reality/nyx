@@ -14,13 +14,13 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::{
     borrow::Cow,
     collections::BTreeSet,
-    fs::{self, FileType},
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     ptr,
     sync::Arc,
 };
-use store::{Derivation, PathInfo, STORE_DIR, Signatures, Store, StorePath, nar};
+use store::{Derivation, Kind, PathInfo, STORE_DIR, Signatures, Store, StorePath, nar};
 
 /// The path of `<nix/fetchurl.nix>`, which no file can have.
 pub(crate) const FETCHURL: &[u8] = b"/<nix>/fetchurl.nix";
@@ -42,51 +42,6 @@ pub(crate) enum Object {
     },
     /// An object that is in the store.
     Stored,
-}
-
-/// The type of a file, as `readFileType` returns it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Regular,
-    Directory,
-    Symlink,
-    Unknown,
-}
-
-impl Kind {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Regular => "regular",
-            Self::Directory => "directory",
-            Self::Symlink => "symlink",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-impl From<store::Kind> for Kind {
-    fn from(kind: store::Kind) -> Self {
-        match kind {
-            store::Kind::File => Self::Regular,
-            store::Kind::Directory => Self::Directory,
-            store::Kind::Symlink => Self::Symlink,
-            store::Kind::Other => Self::Unknown,
-        }
-    }
-}
-
-impl From<FileType> for Kind {
-    fn from(file_type: FileType) -> Self {
-        if file_type.is_file() {
-            Self::Regular
-        } else if file_type.is_dir() {
-            Self::Directory
-        } else if file_type.is_symlink() {
-            Self::Symlink
-        } else {
-            Self::Unknown
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -315,7 +270,7 @@ impl Files {
     /// The type of the file at `path`, without following a symbolic link there.
     pub(crate) fn kind(&self, path: &[u8]) -> Result<Option<Kind>> {
         match self.place(path)? {
-            Place::Memory(_) => Ok(Some(Kind::Regular)),
+            Place::Memory(_) => Ok(Some(Kind::File)),
             Place::Disk(file) => match fs::symlink_metadata(&file) {
                 Ok(metadata) => Ok(Some(metadata.file_type().into())),
                 Err(error)

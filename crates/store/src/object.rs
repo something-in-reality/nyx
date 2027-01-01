@@ -4,7 +4,7 @@
 //! and not a path, and nothing here follows a link at that name.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{self, File};
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,33 @@ pub enum Kind {
     Symlink,
     /// Something that the store cannot have, such as a device.
     Other,
+}
+
+impl Kind {
+    /// The name that `readFileType` has for the type.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Directory => "directory",
+            Self::File => "regular",
+            Self::Symlink => "symlink",
+            Self::Other => "unknown",
+        }
+    }
+}
+
+impl From<fs::FileType> for Kind {
+    fn from(kind: fs::FileType) -> Self {
+        if kind.is_file() {
+            Self::File
+        } else if kind.is_dir() {
+            Self::Directory
+        } else if kind.is_symlink() {
+            Self::Symlink
+        } else {
+            Self::Other
+        }
+    }
 }
 
 impl From<FileType> for Kind {
