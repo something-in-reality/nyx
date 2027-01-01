@@ -54,12 +54,21 @@ let
 in
 rec {
   user = build "user" { } "echo $EUID > $out";
-  # The groups with which a process accesses files and its real one. The shell would make the first the second.
+  # The group with which a process accesses files, its real one, and the error for a file that only root and the group
+  # `wheel` may read. A shell would make the first group the second.
   groups = build "groups" {
     builder = python;
     args = [
       "-c"
-      "import os; print(os.getegid(), os.getgid(), file=open(os.environ['out'], 'w'))"
+      ''
+        import os
+        error = 0
+        try:
+            open("${dirOf builtins.storeDir}/wheel").close()
+        except OSError as it:
+            error = it.errno
+        print(os.getegid(), os.getgid(), error, file=open(os.environ["out"], "w"))
+      ''
     ];
   } "";
   needs = build "needs" { inherit user; } "read -r x < $user; echo $x $user > $out";

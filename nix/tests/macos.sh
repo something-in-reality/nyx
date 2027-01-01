@@ -156,13 +156,17 @@ set_up() {
     chown "root:$group" "$PREFIX/store"
     chmod 1775 "$PREFIX/store"
     chown nobody "$work/home"
+    echo text > "$PREFIX/wheel"
+    chown root:wheel "$PREFIX/wheel"
+    chmod 640 "$PREFIX/wheel"
+    paths=$PREFIX/wheel
     settings="build-users-group = $group"
   fi
   cat > "$work/conf/nix.conf" << EOF
 $settings
 substitute = false
 max-jobs = 2
-extra-sandbox-paths = /bin/mkdir /bin/ln /bin/chmod /bin/dd /usr/bin/nc /usr/bin/ditto $(tr '\n' ' ' < "$INPUTS")
+extra-sandbox-paths = /bin/mkdir /bin/ln /bin/chmod /bin/dd /usr/bin/nc /usr/bin/ditto ${paths:-} $(tr '\n' ' ' < "$INPUTS")
 EOF
   made processes
   if [ "$IS_ROOT" ]; then
@@ -207,9 +211,11 @@ test_users() {
 }
 
 test_groups() {
-  local group_of_builders
-  if [ "$IS_ROOT" ]; then group_of_builders=$id; else group_of_builders=$(id -g); fi
-  [ "$(cat "$(build groups)")" = "$group_of_builders $group_of_builders" ] || fail "they are $(cat "$(build groups)")"
+  local found expected
+  found=$(cat "$(build groups)")
+  # The errors are those for a file that the builder may not read, and for one that does not exist.
+  if [ "$IS_ROOT" ]; then expected="$id $id 13"; else expected="$(id -g) $(id -g) 2"; fi
+  [ "$found" = "$expected" ] || fail "they are $found"
 }
 
 test_directory() { [ "$(cat "$(build directory)")" = a ]; }
