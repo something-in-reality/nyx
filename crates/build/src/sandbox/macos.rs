@@ -120,7 +120,8 @@ impl Sandbox {
         }
         profile.push_str(if access.has_network { NETWORK } else { LOOPBACK });
         profile.extend([&*access.rules, "\n"]);
-        profile.push_str("(deny file-write-setugid)\n");
+        // A file with flags such as `uchg` could not be changed or removed any more.
+        profile.push_str("(deny file-write-setugid file-write-flags)\n");
 
         let has_own_user = user.is_some();
         let confinement = Confinement { profile, build_directory, has_own_user };
