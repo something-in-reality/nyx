@@ -89,6 +89,7 @@ A flake reference such as `nixpkgs` stands for what `/etc/nix/registry.json` say
 - `path-info --json` has no `registrationTime`, and `flake metadata` no fingerprint.
 - `nix-collect-garbage --delete-older-than` deletes generations in the directories of the user who calls it only. For root, it warns about each directory of another user, whose old generations the C++ Nix would delete.
 - `nix-store -r` says by its exit code which kind of failure there was (100, 101, 102 or 104), but only with a store that it opens itself. Through a daemon the exit code is 1, as with Nix.
+- A question whether a path is valid also keeps the path, until the connection ends. So it waits for the answer of a collection that is running, and can fail on a full disk. With the C++ Nix, it only reads.
 
 The documentation of `eval` and `flake` lists the smaller differences.
 
