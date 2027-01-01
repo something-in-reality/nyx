@@ -80,7 +80,7 @@ impl From<Error> for store::Error {
 /// The store of a Nix daemon.
 ///
 /// It is one connection, on which one operation runs at a time. The daemon keeps the paths that an
-/// operation has added or built from garbage collection while the connection is open.
+/// operation has added, built or found valid from garbage collection while the connection is open.
 ///
 /// The daemon uses its own settings, such as the number of builders that run at a time.
 pub struct Daemon {
@@ -328,9 +328,14 @@ impl Store for Daemon {
     }
 
     fn valid(&self, paths: &BTreeSet<StorePath>) -> store::Result<BTreeSet<StorePath>> {
-        let paths = paths.iter().map(convert::path).collect::<store::Result<_>>()?;
-        let valid =
-            self.call(async |client| self.follow(client.query_valid_paths(&paths, false)).await)?;
+        let paths: BTreeSet<_> = paths.iter().map(convert::path).collect::<store::Result<_>>()?;
+        let valid = self.call(async |client| {
+            // Before the question, as a path can be deleted after it.
+            for path in &paths {
+                self.follow(client.add_temp_root(path)).await?;
+            }
+            self.follow(client.query_valid_paths(&paths, false)).await
+        })?;
         valid.iter().map(convert::path_from).collect()
     }
 

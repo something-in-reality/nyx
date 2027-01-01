@@ -18,8 +18,8 @@ use std::time::Duration;
 use cpp_nix::cpp_nix;
 use daemon::Daemon;
 use store::{
-    Build as _, Derivation, DerivingPath, Event, HashModulo, LocalStore, Log, Manage as _, Outputs,
-    PathInfo, Relation, Signatures, Store, StorePath, copy,
+    Build as _, Derivation, DerivingPath, Event, GarbageOptions, HashModulo, LocalStore, Log,
+    Manage as _, Outputs, PathInfo, Relation, Signatures, Store, StorePath, copy,
 };
 
 fn nix_daemon(root: &Path) -> Command {
@@ -188,6 +188,29 @@ fn socket_of_a_daemon() {
     }
     println!("{count} related paths");
     assert!(count > 10);
+}
+
+/// An evaluation finds most of its derivations valid, and a build needs them later.
+#[test]
+#[ignore = "runs nix"]
+fn paths_that_are_found_valid_stay_while_the_connection_is_open() {
+    let root = tempfile::tempdir().unwrap();
+    let connect = || {
+        let mut command = nix_daemon(root.path());
+        command.arg("--stdio");
+        Daemon::spawn(command, Box::new(|_| {})).unwrap()
+    };
+    let (derivation, _) = add_derivation(&connect(), "echo > $out");
+    let paths = BTreeSet::from([derivation.clone()]);
+
+    let daemon = connect();
+    assert!(daemon.is_valid(&derivation).unwrap());
+    connect().collect_garbage(GarbageOptions::default()).unwrap();
+    daemon.realise(&output(&derivation)).unwrap();
+
+    drop(daemon);
+    connect().collect_garbage(GarbageOptions::default()).unwrap();
+    assert!(connect().valid(&paths).unwrap().is_empty());
 }
 
 #[test]
