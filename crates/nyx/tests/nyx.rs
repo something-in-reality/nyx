@@ -1098,3 +1098,34 @@ fn settings_of_builds_and_collections() {
     assert_eq!(collect(&["--keep-outputs"]), (true, true));
     assert_eq!(collect(&[]), (true, false));
 }
+
+/// The last line may have no end, also if the builder fails.
+#[test]
+#[ignore = "builds"]
+fn each_line_of_a_builder_is_printed() {
+    let files = Files::new();
+    let store = files.path("store");
+    for (end, status) in [("echo > $out", true), ("exit 1", false)] {
+        let expression = format!(
+            "derivation {{ name = \"test\"; system = builtins.currentSystem; builder = \"/bin/sh\";
+             args = [ \"-c\" \"echo first; echo; echo -n second; read -t 1 x <&2; echo -n ' last'; {end}\" ]; }}"
+        );
+        let output = files.run(
+            env!("CARGO_BIN_EXE_nyx"),
+            &[
+                "--store",
+                store.to_str().unwrap(),
+                "build",
+                "--impure",
+                "--no-link",
+                "--print-build-logs",
+                "--expr",
+                &expression,
+            ],
+        );
+        assert_eq!(output.status.success(), status, "{output:?}");
+        let messages = String::from_utf8(output.stderr).unwrap();
+        let lines: Vec<_> = messages.lines().filter_map(|it| it.strip_prefix("test> ")).collect();
+        assert_eq!(lines, ["first", "", "second last"], "{messages}");
+    }
+}

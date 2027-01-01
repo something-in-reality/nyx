@@ -187,7 +187,15 @@ fn log(prints_output: bool) -> Log {
                 line.drain(..=end);
             }
         }
-        Event::Output(..) | Event::Done(_) => {}
+        // The builder has not ended its last line.
+        Event::Done(path) => {
+            let line = lines.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
+            if let Some(line) = line.filter(|line| !line.is_empty()) {
+                let name = path.derivation_name().unwrap_or_default();
+                eprintln!("{name}> {}", String::from_utf8_lossy(&line));
+            }
+        }
+        Event::Output(..) => {}
     })
 }
 
