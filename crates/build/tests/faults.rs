@@ -10,21 +10,21 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::Path;
 use std::process::Command;
 use std::slice;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use build::{Error, Options, Outcome};
+use build::{Builder, Error, Options, Outcome};
 use common::{RESULT, Root, add_derivation, build_command, options, outputs_of, silent_builder};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use rustix::process::{Pid, Signal, kill_process};
 use store::{
-    Algorithm, Build as _, ContentAddress, Hash, LocalStore, Manage as _, Method, Outputs,
+    Algorithm, Build as _, ContentAddress, Event, Hash, LocalStore, Manage as _, Method, Outputs,
     Store as _, StorePath, nar,
 };
 
@@ -351,6 +351,43 @@ fn limits() {
             Ok(()) => assert_eq!(reason, "", "it has no end"),
             Err(error) => assert!(!reason.is_empty() && error.to_string().ends_with(reason)),
         }
+        check(root.path());
+    }
+}
+
+/// What a builder has written before it is ended is in its output, also if nobody has read it by then.
+#[test]
+#[ignore = "runs builders"]
+fn output_of_a_builder_that_is_ended() {
+    for timeout in [Some(Duration::from_secs(2)), None] {
+        let root = Root::new();
+        let store = Arc::new(LocalStore::open(root.path()).unwrap());
+        let script = "echo first; read -t 1 x <&2; echo second; echo -n last; read -t 60 x <&2";
+        let path = add_script(&store, script, BTreeSet::new());
+        let mut paths = outputs_of(&store, &path);
+        if timeout.is_none() {
+            let failing = add_script(&store, "read -t 2 x <&2; exit 1", BTreeSet::new());
+            paths.extend(outputs_of(&store, &failing));
+        }
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let log = {
+            let lines = lines.clone();
+            move |event: Event<'_>| {
+                let Event::Output(_, line) = event else { return };
+                lines.lock().unwrap().push(String::from_utf8(line.to_owned()).unwrap());
+                if line == b"first" {
+                    // The builder is ended meanwhile.
+                    thread::sleep(Duration::from_secs(4));
+                }
+            }
+        };
+        let options = Options { jobs: 2, timeout, ..options() };
+        Builder::new(store.clone(), options, Box::new(log)).realise(&paths).unwrap_err();
+        let expected = ["first", "second", "last"];
+        assert_eq!(*lines.lock().unwrap(), expected, "{timeout:?}");
+        let mut log = String::new();
+        build::open_log(&*store, &path).unwrap().read_to_string(&mut log).unwrap();
+        assert_eq!(log, expected.join("\n"));
         check(root.path());
     }
 }

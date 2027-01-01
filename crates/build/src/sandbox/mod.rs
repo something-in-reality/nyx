@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use bstr::BString;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Mode, OFlags};
-use rustix::io::{Errno, FdFlags, fcntl_setfd};
+use rustix::io::{Errno, FdFlags, fcntl_setfd, ioctl_fionbio};
 use rustix::process::{Resource, Rlimit, geteuid, getrlimit, getuid, setrlimit, setsid, umask};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::stdio::{dup2_stderr, dup2_stdin, dup2_stdout};
@@ -201,9 +201,9 @@ impl Sandbox {
             .map_err(io::Error::from)
             .at("request")?;
         request.push(b'\n');
+        let mut buffer = [0; 1 << 14];
         let mut copy = || -> Result<()> {
             socket.write_all(&request).at("socket")?;
-            let mut buffer = [0; 1 << 14];
             // There is no limit that is later than what the clock can show.
             let end = |start: Instant, limit: Option<Duration>| start.checked_add(limit?);
             let end_of_all = end(Instant::now(), limits.total);
@@ -242,6 +242,11 @@ impl Sandbox {
         supervisor.wait().at(helper)?;
         if let Some(user) = self.user() {
             end_processes(helper, user)?;
+        }
+        // What the builder had written when it was ended.
+        ioctl_fionbio(&output, true).at("terminal")?;
+        while let Ok(length @ 1..) = output.read(&mut buffer) {
+            log(&buffer[..length])?;
         }
         copied?;
         answered.at("socket")?;
