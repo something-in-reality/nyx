@@ -79,6 +79,8 @@ fn nix(root: &Path, arguments: &[&str]) -> (String, String) {
         .args(["--store", root.to_str().unwrap()])
         .args(["--option", "sandbox-paths", &format!("/bin/sh={}", shell().display())])
         .args(["--option", "system-features", "big-parallel", "--cores", "3", "--max-jobs", "1"])
+        // That of the machine would make it collect what no link keeps here.
+        .args(["--option", "min-free", "0"])
         .env("NIX_CONFIG", "extra-experimental-features = nix-command flakes")
         .output()
         .unwrap();
