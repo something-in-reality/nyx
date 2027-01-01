@@ -162,7 +162,7 @@ set_up() {
 $settings
 substitute = false
 max-jobs = 2
-extra-sandbox-paths = /bin/mkdir /bin/ln /bin/chmod /bin/dd /usr/bin/nc $(tr '\n' ' ' < "$INPUTS")
+extra-sandbox-paths = /bin/mkdir /bin/ln /bin/chmod /bin/dd /usr/bin/nc /usr/bin/ditto $(tr '\n' ' ' < "$INPUTS")
 EOF
   made processes
   if [ "$IS_ROOT" ]; then
@@ -293,6 +293,12 @@ test_flags() {
   [ "$(cat "$path/link" "$path/tree/file" "$path/open")" = texttexttext ] || fail "$files"
   [ -z "$(ls "$PREFIX/var/nix/builds")" ] || fail "the directory of the build stays"
   trusted store delete "$path"
+}
+
+test_compressed() {
+  local path
+  path=$(build compressed)
+  [ "$(wc -l < "$path")" -eq 20000 ] || fail "$(ls -lO@ "$path")"
 }
 
 test_linked() {
@@ -509,6 +515,7 @@ if [ ${#failed[@]} = 0 ]; then
   run "the sockets in the directory of a build" test_sockets
   run "the directory for temporary files of all users" test_temporary
   run "an output loses its flags and its access control lists" test_flags
+  run "a file that the system has compressed keeps its contents" test_compressed
   run "the network of this machine" test_local
   run "a fixed output has the network" test_fetched
   run "a download" test_downloaded

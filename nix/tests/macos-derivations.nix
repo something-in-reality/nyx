@@ -117,6 +117,15 @@ rec {
     os.chflags(out + "/tree", stat.UF_IMMUTABLE)
     os.chflags(out, stat.UF_IMMUTABLE)
   '';
+  # A file that the system has compressed, whose contents are then in its attributes.
+  compressed = script "compressed" ''
+    import os, subprocess
+    with open("file", "w") as file:
+        file.write("text\n" * 20000)
+    out = os.environ["out"]
+    subprocess.run(["/usr/bin/ditto", "--noclone", "--hfsCompression", "file", out], check=True)
+    assert os.lstat(out).st_flags & 0x20, "it is not compressed"
+  '';
   # An input belongs to root.
   linked = build "linked" { input = builtins.toFile "input" "text"; } ''
     /bin/mkdir $out

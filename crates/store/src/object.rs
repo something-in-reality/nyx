@@ -146,7 +146,9 @@ impl Object<'_> {
         use std::ffi::CString;
         use std::os::fd::AsRawFd as _;
 
-        if stat.st_flags & libc::UF_SETTABLE == 0 {
+        // The contents of a file that the system has compressed are in its attributes, and this flag says so.
+        let mut flags = stat.st_flags & (!libc::UF_SETTABLE | libc::UF_COMPRESSED);
+        if flags == stat.st_flags {
             return Ok(());
         }
         let name = CString::new(self.name.as_bytes()).map_err(io::Error::from).at(self.path)?;
@@ -159,7 +161,6 @@ impl Object<'_> {
             fileattr: 0,
             forkattr: 0,
         };
-        let mut flags = stat.st_flags & !libc::UF_SETTABLE;
         // SAFETY: the name ends with a zero, `flags` has the size and the type of the one attribute in the list, and all
         // live until the call returns.
         let status = unsafe {
