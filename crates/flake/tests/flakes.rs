@@ -1,9 +1,10 @@
 //! Locks and evaluates flakes, whose lock files and hashes are those of Nix.
 
+#[path = "../../../tests/http.rs"]
+mod http;
+
 use eval::{Arena, Evaluator, Settings};
 use flake::{Flakes, LocalFlake, LockFile, LockOptions, Reference};
-use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::TcpListener;
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
@@ -404,30 +405,21 @@ fn a_new_lock_file_belongs_to_the_source() {
 /// Serves an archive with the file `flake.nix`, whose output is the number of the request.
 #[expect(clippy::unwrap_used, reason = "a failure is a panic")]
 fn serve_archives() -> (String, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/a.tar", listener.local_addr().unwrap());
     let count = Arc::new(AtomicUsize::new(0));
     let requests = count.clone();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
-            lines.map_while(std::result::Result::ok).take_while(|line| !line.is_empty()).count();
-            let text = format!("{{ outputs = _: {{ n = {}; }}; }}", requests.fetch_add(1, Relaxed));
-            let mut archive = tar::Builder::new(Vec::new());
-            let mut header = tar::Header::new_gnu();
-            header.set_size(text.len() as u64);
-            header.set_mode(0o644);
-            archive.append_data(&mut header, "a/flake.nix", text.as_bytes()).unwrap();
-            let archive = archive.into_inner().unwrap();
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                archive.len()
-            );
-            stream.write_all(&[head.as_bytes(), &archive].concat()).unwrap();
+    let address = http::serve(move |path| {
+        if path != "/a.tar" {
+            return Err(http::NOT_FOUND);
         }
+        let text = format!("{{ outputs = _: {{ n = {}; }}; }}", requests.fetch_add(1, Relaxed));
+        let mut archive = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(text.len() as u64);
+        header.set_mode(0o644);
+        archive.append_data(&mut header, "a/flake.nix", text.as_bytes()).unwrap();
+        Ok(archive.into_inner().unwrap())
     });
-    (url, count)
+    (format!("{address}/a.tar"), count)
 }
 
 /// A source without a hash stays the same for the given time, and without the network for ever.

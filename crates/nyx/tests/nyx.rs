@@ -6,6 +6,8 @@
 
 #[path = "../../../tests/cpp_nix.rs"]
 mod cpp_nix;
+#[path = "../../../tests/process.rs"]
+mod process;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -14,12 +16,13 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use cpp_nix::cpp_nix;
+use process::Process;
 use table::Shown;
 use tempfile::TempDir;
 
@@ -161,16 +164,6 @@ impl Files {
         let socket = self.path(&format!("{store}-socket"));
         wait_for(|| UnixStream::connect(&socket).is_ok());
         (process, format!("unix://{}?root={}", socket.display(), self.path(store).display()))
-    }
-}
-
-/// Ends the process when it is dropped.
-struct Process(Child);
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        self.0.kill().unwrap();
-        self.0.wait().unwrap();
     }
 }
 

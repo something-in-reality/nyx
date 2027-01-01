@@ -8,6 +8,8 @@
 
 #[path = "../../../tests/cpp_nix.rs"]
 mod cpp_nix;
+#[path = "../../../tests/process.rs"]
+mod process;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -16,12 +18,13 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cpp_nix::cpp_nix;
+use process::Process;
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use rusqlite::{Connection, OpenFlags, types::Value};
@@ -195,16 +198,6 @@ struct Daemon {
     /// What the daemon prints.
     log: PathBuf,
     process: Process,
-}
-
-/// Ends the process when it is dropped.
-struct Process(Child);
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        self.0.kill().unwrap();
-        self.0.wait().unwrap();
-    }
 }
 
 /// The processes whose arguments contain `text`.

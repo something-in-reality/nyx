@@ -3,11 +3,11 @@
 #![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 
 mod common;
+#[path = "../../../tests/http.rs"]
+mod http;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -277,30 +277,15 @@ fn copies_have_their_closure_and_their_signatures() {
 }
 
 /// Serves the files in `directory` over HTTP until `fails` says that a request does.
-fn serve(directory: &Path, fails: impl Fn(&str) -> bool + Send + 'static) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+fn serve(directory: &Path, fails: impl Fn(&str) -> bool + Send + Sync + 'static) -> String {
     let directory = directory.to_owned();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let mut line = String::new();
-            BufReader::new(&stream).read_line(&mut line).unwrap();
-            let name = line.split(' ').nth(1).unwrap().trim_start_matches('/').to_owned();
-            let (status, contents) = match fs::read(directory.join(&name)) {
-                _ if fails(&name) => ("503 Service Unavailable", Vec::new()),
-                Ok(contents) => ("200 OK", contents),
-                Err(_) => ("404 Not Found", Vec::new()),
-            };
-            let head = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                contents.len()
-            );
-            // The client may leave.
-            let _ = stream.write_all(&[head.as_bytes(), &contents].concat());
+    http::serve(move |path| {
+        let name = path.trim_start_matches('/');
+        if fails(name) {
+            return Err("503 Service Unavailable");
         }
-    });
-    url
+        fs::read(directory.join(name)).map_err(|_| http::NOT_FOUND)
+    })
 }
 
 /// Writes the closure of `path` as a binary cache without compression.

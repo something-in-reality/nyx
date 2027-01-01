@@ -6,12 +6,14 @@
 
 #[path = "../../../tests/cpp_nix.rs"]
 mod cpp_nix;
+#[path = "../../../tests/process.rs"]
+mod process;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -19,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use cpp_nix::cpp_nix;
 use daemon::Daemon;
+use process::Process;
 use store::{
     Build as _, Derivation, DerivingPath, Event, GarbageOptions, HashModulo, LocalStore, Log,
     Manage as _, Outputs, PathInfo, Relation, Signatures, Store, StorePath, copy,
@@ -34,16 +37,6 @@ fn nix_daemon(root: &Path) -> Command {
 
 fn socket(root: &Path) -> std::path::PathBuf {
     root.join("socket")
-}
-
-/// Ends the process when it is dropped.
-struct Process(Child);
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        self.0.kill().unwrap();
-        self.0.wait().unwrap();
-    }
 }
 
 /// Adds a derivation with one output, which refers to its source, and returns both paths.

@@ -8,11 +8,12 @@
 #![expect(clippy::unwrap_used, reason = "a failure of these tests is a panic")]
 
 mod common;
+#[path = "../../../tests/http.rs"]
+mod http;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::net::TcpListener;
+use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -326,28 +327,9 @@ fn environments() {
     assert_eq!(different, 0);
 }
 
-/// Answers requests for files with their contents, until the process ends. Returns the address.
+/// Serves files over HTTP, and returns the address.
 fn serve(files: BTreeMap<&'static str, Vec<u8>>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    thread::spawn(move || {
-        for connection in listener.incoming() {
-            let mut connection = connection.unwrap();
-            let lines = BufReader::new(&connection).lines().map_while(Result::ok);
-            let head: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
-            let name = head[0].split(' ').nth(1).unwrap();
-            let (status, body) =
-                files.get(name).map_or(("404 Not Found", &[][..]), |file| ("200 OK", file));
-            write!(
-                connection,
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            )
-            .unwrap();
-            connection.write_all(body).unwrap();
-        }
-    });
-    address
+    http::serve(move |path| files.get(path).cloned().ok_or(http::NOT_FOUND))
 }
 
 #[test]

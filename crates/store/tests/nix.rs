@@ -9,11 +9,12 @@
 mod common;
 #[path = "../../../tests/cpp_nix.rs"]
 mod cpp_nix;
+#[path = "../../../tests/http.rs"]
+mod http;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::TcpListener;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -269,35 +270,6 @@ fn copies() {
     println!("copies: {} paths and {files} files compared, 0 differ", paths.len());
 }
 
-/// Serves the files in `directory` over HTTP until the process ends, and returns the address.
-fn serve(directory: PathBuf) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let (mut stream, directory) = (stream.unwrap(), directory.clone());
-            thread::spawn(move || {
-                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                let request = lines.next().unwrap().unwrap();
-                while !lines.next().unwrap().unwrap().is_empty() {}
-                let file = request.split(' ').nth(1).unwrap().trim_start_matches('/');
-                let (status, body) = match fs::read(directory.join(file)) {
-                    Ok(body) => ("200 OK", body),
-                    Err(_) => ("404 Not Found", Vec::new()),
-                };
-                let length = body.len();
-                let head = format!(
-                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n"
-                );
-                stream.write_all(head.as_bytes()).unwrap();
-                // The client may not want the whole body.
-                let _ = stream.write_all(&body);
-            });
-        }
-    });
-    address
-}
-
 #[test]
 #[ignore = "runs nix"]
 fn binary_cache() {
@@ -329,7 +301,10 @@ fn binary_cache() {
             );
         }
 
-        let url = serve(cache.clone());
+        let files = cache.clone();
+        let url = http::serve(move |path| {
+            fs::read(files.join(path.trim_start_matches('/'))).map_err(|_| http::NOT_FOUND)
+        });
         let store = directory.path().join(format!("store-{compression}"));
         let to = LocalStore::open(&store).unwrap();
         let cached = BinaryCache::new(&url);
