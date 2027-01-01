@@ -572,9 +572,8 @@ fn variables_of_the_daemon() {
 #[ignore = "runs nix"]
 fn connections_of_a_user() {
     let root = Root::new();
-    let daemon = root.serve(Kind::Nyx, None);
-    let socket = daemon.log.with_extension("");
-    drop(daemon);
+    drop(root.store());
+    let socket = root.path("socket");
     let mut listener = Command::new(env!("CARGO_BIN_EXE_nyx"));
     listener.arg("--store").arg(root.path("store")).args(["daemon", "--max-connections", "5"]);
     listener.env("NIX_DAEMON_SOCKET_PATH", &socket).env("NIX_CONF_DIR", root.path("settings"));
