@@ -6,41 +6,6 @@ use std::str::FromStr;
 use std::time::Duration;
 use std::{env, fs, io, thread};
 
-/// The settings that have one value here, which may be written.
-const FIXED: &[(&str, &str)] = &[
-    ("allowed-users", "*"),
-    ("auto-optimise-store", "false"),
-    ("builders", ""),
-    ("require-sigs", "true"),
-    ("sandbox", "true"),
-    ("sandbox-fallback", "false"),
-    ("trusted-substituters", ""),
-];
-
-/// The settings about builds and collections, which a daemon does for its client. No other one is sent to it: it may be
-/// on another machine, and the access tokens are among them.
-const OF_DAEMONS: &[&str] = &[
-    "connect-timeout",
-    "cores",
-    "extra-platforms",
-    "fallback",
-    "keep-derivations",
-    "keep-going",
-    "keep-outputs",
-    "log-lines",
-    "max-free",
-    "max-jobs",
-    "max-silent-time",
-    "min-free",
-    "sandbox-paths",
-    "substitute",
-    "substituters",
-    "system",
-    "system-features",
-    "timeout",
-    "trusted-public-keys",
-];
-
 /// The experimental features of Nix that are always on here.
 const FEATURES: &[&str] = &["flakes", "nix-command"];
 
@@ -195,48 +160,59 @@ impl Settings {
     /// The settings by their names, with their values as text. A token shows as `…`.
     #[must_use]
     pub fn values(&self) -> BTreeMap<&'static str, String> {
-        let paths = self.sandbox_paths.iter();
-        let paths = paths.map(|(inside, outside)| {
-            if inside == outside {
-                inside.display().to_string()
-            } else {
-                format!("{}={}", inside.display(), outside.display())
-            }
-        });
-        let tokens = self.access_tokens.keys().map(|host| format!("{host}=…"));
-        let join = |words: &BTreeSet<String>| {
-            words.iter().map(String::as_str).collect::<Vec<_>>().join(" ")
-        };
-        let mut values = BTreeMap::from([
-            ("access-tokens", tokens.collect::<Vec<_>>().join(" ")),
-            ("build-users-group", self.build_users_group.clone()),
-            ("connect-timeout", self.connect_timeout.as_secs().to_string()),
-            ("cores", self.cores.to_string()),
-            ("experimental-features", FEATURES.join(" ")),
-            ("extra-platforms", join(&self.extra_platforms)),
-            ("fallback", self.fallback.to_string()),
-            ("keep-derivations", self.keep_derivations.to_string()),
-            ("keep-going", self.keep_going.to_string()),
-            ("keep-outputs", self.keep_outputs.to_string()),
-            ("log-lines", self.log_lines.to_string()),
-            ("max-free", self.max_free.to_string()),
-            ("max-jobs", self.max_jobs.to_string()),
-            ("max-silent-time", self.max_silent_time.as_secs().to_string()),
-            ("min-free", self.min_free.to_string()),
-            ("sandbox-paths", paths.collect::<Vec<_>>().join(" ")),
-            ("substitute", self.substitute.to_string()),
-            ("substituters", self.substituters.join(" ")),
-            ("system", self.system.clone()),
-            ("system-features", join(&self.system_features)),
-            ("tarball-ttl", self.tarball_ttl.as_secs().to_string()),
-            ("timeout", self.timeout.as_secs().to_string()),
-            ("trusted-public-keys", self.trusted_public_keys.join(" ")),
-            ("trusted-users", self.trusted_users.join(" ")),
-            ("use-xdg-base-directories", self.use_xdg_base_directories.to_string()),
-            ("warn-dirty", self.warn_dirty.to_string()),
-        ]);
-        values.extend(FIXED.iter().map(|(name, value)| (*name, (*value).to_owned())));
-        values
+        let mut settings = self.clone();
+        let (of_daemon, others) = settings.fields();
+        texts(of_daemon.into_iter().chain(others))
+    }
+
+    /// The [values](Settings::values) of the settings about builds and collections, which a daemon does for its client.
+    /// No other one is sent to it: it may be on another machine, and the access tokens are among them.
+    pub(crate) fn values_of_daemon(&self) -> BTreeMap<&'static str, String> {
+        texts(self.clone().fields().0)
+    }
+
+    /// Every setting by its name: first those about builds and collections, then the others.
+    fn fields(
+        &mut self,
+    ) -> (impl IntoIterator<Item = Named<'_>>, impl IntoIterator<Item = Named<'_>>) {
+        let of_daemon = [
+            ("connect-timeout", Field::Seconds(&mut self.connect_timeout)),
+            ("cores", Field::Number(&mut self.cores)),
+            ("extra-platforms", Field::Set(&mut self.extra_platforms)),
+            ("fallback", Field::Flag(&mut self.fallback)),
+            ("keep-derivations", Field::Flag(&mut self.keep_derivations)),
+            ("keep-going", Field::Flag(&mut self.keep_going)),
+            ("keep-outputs", Field::Flag(&mut self.keep_outputs)),
+            ("log-lines", Field::Number(&mut self.log_lines)),
+            ("max-free", Field::Bytes(&mut self.max_free)),
+            ("max-jobs", Field::Jobs(&mut self.max_jobs)),
+            ("max-silent-time", Field::Seconds(&mut self.max_silent_time)),
+            ("min-free", Field::Bytes(&mut self.min_free)),
+            ("sandbox-paths", Field::Paths(&mut self.sandbox_paths)),
+            ("substitute", Field::Flag(&mut self.substitute)),
+            ("substituters", Field::List(&mut self.substituters)),
+            ("system", Field::Text(&mut self.system)),
+            ("system-features", Field::Set(&mut self.system_features)),
+            ("timeout", Field::Seconds(&mut self.timeout)),
+            ("trusted-public-keys", Field::List(&mut self.trusted_public_keys)),
+        ];
+        let others = [
+            ("access-tokens", Field::Tokens(&mut self.access_tokens)),
+            ("allowed-users", Field::Fixed("*")),
+            ("auto-optimise-store", Field::Fixed("false")),
+            ("build-users-group", Field::Group(&mut self.build_users_group)),
+            ("builders", Field::Fixed("")),
+            ("experimental-features", Field::Features),
+            ("require-sigs", Field::Fixed("true")),
+            ("sandbox", Field::Fixed("true")),
+            ("sandbox-fallback", Field::Fixed("false")),
+            ("tarball-ttl", Field::Seconds(&mut self.tarball_ttl)),
+            ("trusted-substituters", Field::Fixed("")),
+            ("trusted-users", Field::List(&mut self.trusted_users)),
+            ("use-xdg-base-directories", Field::Flag(&mut self.use_xdg_base_directories)),
+            ("warn-dirty", Field::Flag(&mut self.warn_dirty)),
+        ];
+        (of_daemon, others)
     }
 
     /// The settings in the variable `NIX_CONFIG` and the files that it includes, in order.
@@ -250,11 +226,6 @@ impl Settings {
             read(&text, Path::new("/"), &mut lines)?;
         }
         Ok(lines)
-    }
-
-    /// Whether the setting `name` is for the daemon that builds for a client.
-    pub(crate) fn is_of_daemon(name: &str) -> bool {
-        OF_DAEMONS.contains(&name)
     }
 
     /// The setting that `name` stands for, and whether its value is added to the present one, which `extra-` before the
@@ -279,87 +250,84 @@ impl Settings {
             value: value.to_owned(),
             expected: expected.to_owned(),
         };
-        let words = || value.split_whitespace().map(str::to_owned);
-        let boolean = || parse_bool(value).ok_or_else(|| wrong("true or false"));
-        let extend = |list: &mut Vec<String>| {
-            if !extra {
-                list.clear();
+        let (of_daemon, others) = self.fields();
+        let field = of_daemon.into_iter().chain(others).find(|(name, _)| *name == setting);
+        let (_, field) = field.ok_or_else(|| SettingsError::Unknown(name.to_owned()))?;
+        field.set(value, extra, wrong)
+    }
+}
+
+/// A setting with its name.
+type Named<'a> = (&'static str, Field<'a>);
+
+/// The value of a setting, by what it can be.
+enum Field<'a> {
+    Flag(&'a mut bool),
+    Number(&'a mut usize),
+    /// A number, or `auto` for that of the processors.
+    Jobs(&'a mut usize),
+    Bytes(&'a mut u64),
+    Seconds(&'a mut Duration),
+    Text(&'a mut String),
+    Group(&'a mut String),
+    List(&'a mut Vec<String>),
+    Set(&'a mut BTreeSet<String>),
+    Paths(&'a mut BTreeMap<PathBuf, PathBuf>),
+    /// Secrets, by the host.
+    Tokens(&'a mut BTreeMap<String, String>),
+    /// Some of [`FEATURES`], which are all on.
+    Features,
+    /// The one value that the setting has here.
+    Fixed(&'static str),
+}
+
+impl Field<'_> {
+    /// Changes the value to `value`, or adds this if it is `extra`. `wrong` is the error for what the value has to be.
+    fn set(self, value: &str, extra: bool, wrong: impl Fn(&str) -> SettingsError) -> Result<()> {
+        let words = value.split_whitespace();
+        match self {
+            Self::Flag(field) => {
+                *field = parse_bool(value).ok_or_else(|| wrong("true or false"))?;
             }
-            list.extend(words());
-        };
-        let extend_set = |set: &mut BTreeSet<String>| {
-            if !extra {
-                set.clear();
+            Self::Number(field) => *field = number(value).ok_or_else(|| wrong("a number"))?,
+            Self::Jobs(field) if value == "auto" => *field = processors(),
+            Self::Jobs(field) => *field = number(value).ok_or_else(|| wrong("a number or auto"))?,
+            Self::Bytes(field) => *field = size(value).ok_or_else(|| wrong("a number of bytes"))?,
+            Self::Seconds(field) => {
+                let seconds = number(value).ok_or_else(|| wrong("a number of seconds"))?;
+                *field = Duration::from_secs(seconds);
             }
-            set.extend(words());
-        };
-        match setting {
-            "max-jobs" if value == "auto" => self.max_jobs = processors(),
-            "max-jobs" => self.max_jobs = number(value).ok_or_else(|| wrong("a number or auto"))?,
-            "cores" => self.cores = number(value).ok_or_else(|| wrong("a number"))?,
-            "build-users-group" if value.is_empty() => return Err(wrong("the name of a group")),
-            "build-users-group" => value.clone_into(&mut self.build_users_group),
-            "keep-going" => self.keep_going = boolean()?,
-            "log-lines" => self.log_lines = number(value).ok_or_else(|| wrong("a number"))?,
-            "system" => value.clone_into(&mut self.system),
-            "extra-platforms" => extend_set(&mut self.extra_platforms),
-            "system-features" => extend_set(&mut self.system_features),
-            "sandbox-paths" => {
-                if !extra {
-                    self.sandbox_paths.clear();
+            Self::Group(_) if value.is_empty() => return Err(wrong("the name of a group")),
+            Self::Text(field) | Self::Group(field) => value.clone_into(field),
+            Self::List(field) => {
+                field.retain(|_| extra);
+                field.extend(words.map(str::to_owned));
+            }
+            Self::Set(field) => {
+                field.retain(|_| extra);
+                field.extend(words.map(str::to_owned));
+            }
+            Self::Paths(field) => {
+                field.retain(|_, _| extra);
+                let paths = words.map(|word| word.split_once('=').unwrap_or((word, word)));
+                field.extend(paths.map(|(inside, outside)| (inside.into(), outside.into())));
+            }
+            Self::Tokens(field) => {
+                field.retain(|_, _| extra);
+                for word in words {
+                    // The value is a secret.
+                    let syntax = || SettingsError::Syntax("access-tokens = …".to_owned());
+                    let (host, token) = word.split_once('=').ok_or_else(syntax)?;
+                    field.insert(host.to_owned(), token.to_owned());
                 }
-                for word in value.split_whitespace() {
-                    let (inside, outside) = word.split_once('=').unwrap_or((word, word));
-                    self.sandbox_paths.insert(inside.into(), outside.into());
-                }
             }
-            "substitute" => self.substitute = boolean()?,
-            "substituters" => extend(&mut self.substituters),
-            "trusted-public-keys" => extend(&mut self.trusted_public_keys),
-            "fallback" => self.fallback = boolean()?,
-            "connect-timeout" => {
-                self.connect_timeout =
-                    seconds(value).ok_or_else(|| wrong("a number of seconds"))?;
-            }
-            "max-silent-time" => {
-                self.max_silent_time =
-                    seconds(value).ok_or_else(|| wrong("a number of seconds"))?;
-            }
-            "timeout" => {
-                self.timeout = seconds(value).ok_or_else(|| wrong("a number of seconds"))?;
-            }
-            "min-free" => self.min_free = size(value).ok_or_else(|| wrong("a number of bytes"))?,
-            "max-free" => self.max_free = size(value).ok_or_else(|| wrong("a number of bytes"))?,
-            "keep-derivations" => self.keep_derivations = boolean()?,
-            "keep-outputs" => self.keep_outputs = boolean()?,
-            "trusted-users" => extend(&mut self.trusted_users),
-            "access-tokens" => {
-                if !extra {
-                    self.access_tokens.clear();
-                }
-                for word in value.split_whitespace() {
-                    let (host, token) = word.split_once('=').ok_or_else(|| {
-                        // The value is a secret.
-                        SettingsError::Syntax("access-tokens = …".to_owned())
-                    })?;
-                    self.access_tokens.insert(host.to_owned(), token.to_owned());
-                }
-            }
-            "tarball-ttl" => {
-                self.tarball_ttl = seconds(value).ok_or_else(|| wrong("a number of seconds"))?;
-            }
-            "warn-dirty" => self.warn_dirty = boolean()?,
-            "use-xdg-base-directories" => self.use_xdg_base_directories = boolean()?,
-            "experimental-features" => {
-                if !value.split_whitespace().all(|word| FEATURES.contains(&word)) {
+            Self::Features => {
+                if !words.into_iter().all(|word| FEATURES.contains(&word)) {
                     return Err(wrong(&format!("some of '{}'", FEATURES.join(" "))));
                 }
             }
-            _ => {
-                let Some((_, fixed)) = FIXED.iter().find(|(name, _)| *name == setting) else {
-                    return Err(SettingsError::Unknown(name.to_owned()));
-                };
-                let is_same = value == *fixed
+            Self::Fixed(fixed) => {
+                let is_same = value == fixed
                     || parse_bool(value).is_some_and(|value| Some(value) == parse_bool(fixed));
                 if !(is_same || extra && value.is_empty()) {
                     return Err(wrong(&format!("'{fixed}'")));
@@ -368,6 +336,34 @@ impl Settings {
         }
         Ok(())
     }
+
+    /// The value as it is written. A token is `…`.
+    fn text(self) -> String {
+        match self {
+            Self::Flag(field) => field.to_string(),
+            Self::Number(field) | Self::Jobs(field) => field.to_string(),
+            Self::Bytes(field) => field.to_string(),
+            Self::Seconds(field) => field.as_secs().to_string(),
+            Self::Text(field) | Self::Group(field) => field.clone(),
+            Self::List(field) => field.join(" "),
+            Self::Set(field) => join(field.iter().cloned()),
+            Self::Paths(field) => join(field.iter().map(|(inside, outside)| {
+                let [inside, outside] = [inside, outside].map(|path| path.display().to_string());
+                if inside == outside { inside } else { format!("{inside}={outside}") }
+            })),
+            Self::Tokens(field) => join(field.keys().map(|host| format!("{host}=…"))),
+            Self::Features => FEATURES.join(" "),
+            Self::Fixed(fixed) => fixed.to_owned(),
+        }
+    }
+}
+
+fn join(words: impl Iterator<Item = String>) -> String {
+    words.collect::<Vec<_>>().join(" ")
+}
+
+fn texts<'a>(fields: impl IntoIterator<Item = Named<'a>>) -> BTreeMap<&'static str, String> {
+    fields.into_iter().map(|(name, field)| (name, field.text())).collect()
 }
 
 /// Adds the settings in the file at `path`.
@@ -422,10 +418,6 @@ fn number<T: FromStr>(value: &str) -> Option<T> {
     value.parse().ok()
 }
 
-fn seconds(value: &str) -> Option<Duration> {
-    number(value).map(Duration::from_secs)
-}
-
 /// A number of bytes, which may have one of the units K, M, G and T.
 fn size(value: &str) -> Option<u64> {
     let shift = match value.bytes().last()?.to_ascii_uppercase() {
@@ -475,12 +467,6 @@ mod tests {
     }
 
     #[test]
-    fn daemons_have_settings_of_this_name() {
-        let settings = Settings::default().values();
-        assert!(OF_DAEMONS.iter().all(|name| settings.contains_key(name)));
-    }
-
-    #[test]
     fn features_are_added_to_those_of_the_machine() {
         let mut settings = Settings::default();
         settings.set("extra-system-features", "special").unwrap();
@@ -508,6 +494,7 @@ mod tests {
         assert_eq!(others, settings);
         settings.set("access-tokens", "github.com=secret").unwrap();
         assert!(!format!("{:?}", settings.values()).contains("secret"));
+        assert!(!settings.values_of_daemon().contains_key("access-tokens"));
     }
 
     #[test]

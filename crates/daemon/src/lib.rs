@@ -158,10 +158,9 @@ impl Daemon {
     /// If the connection fails.
     pub fn configure(&self, settings: &Settings, given: &[(String, String)]) -> store::Result<()> {
         // The protocol has one value for each name, so what was added to one is in its value.
-        let values = settings.values();
+        let values = settings.values_of_daemon();
         let names = given.iter().map(|(name, _)| Settings::resolve(name).0);
         let given: BTreeMap<_, _> = names
-            .filter(|name| Settings::is_of_daemon(name))
             .filter_map(|name| Some((name.to_owned(), values.get(name)?.clone().into())))
             .collect();
         if given.is_empty() {
