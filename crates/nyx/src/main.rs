@@ -31,7 +31,7 @@ fn main() -> ExitCode {
         // Whoever read the output has enough.
         Err(error) if is_closed(&error) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {}", message(&error));
+            eprintln!("error: {error:#}");
             let is_nix_store = env::args_os()
                 .next()
                 .is_some_and(|it| it.as_encoded_bytes().ends_with(b"nix-store"));
@@ -62,19 +62,6 @@ fn run() -> Result<()> {
 fn is_closed(error: &anyhow::Error) -> bool {
     let error = error.downcast_ref::<io::Error>();
     error.is_some_and(|error| error.kind() == ErrorKind::BrokenPipe)
-}
-
-/// The message of an error with those of its causes that it does not contain.
-fn message(error: &anyhow::Error) -> String {
-    error.chain().map(ToString::to_string).fold(String::new(), |message, cause| {
-        if message.is_empty() {
-            cause
-        } else if message.ends_with(&cause) {
-            message
-        } else {
-            format!("{message}: {cause}")
-        }
-    })
 }
 
 #[cfg(test)]

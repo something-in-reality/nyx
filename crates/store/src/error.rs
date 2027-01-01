@@ -6,7 +6,7 @@ use crate::StorePath;
 /// The result of an operation of this crate.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// An error of the store or of one of its formats.
+/// An error of the store or of one of its formats. Its message has those of its causes.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -60,10 +60,10 @@ pub enum Error {
     Schema(String),
     /// The database cannot be read or written.
     #[error("cannot access the database: {0}")]
-    Database(#[from] rusqlite::Error),
+    Database(rusqlite::Error),
     /// A request to a binary cache failed.
     #[error("{0}: {1}")]
-    Cache(String, #[source] ureq::Error),
+    Cache(String, ureq::Error),
     /// A profile lacks a generation.
     #[error("the profile {} has no {missing}", profile.display())]
     Generation {
@@ -79,19 +79,25 @@ pub enum Error {
     #[error("{0} is neither a regular file, a directory nor a symbolic link")]
     FileType(PathBuf),
     /// An operation on a file failed.
-    #[error("{}: {source}", path.display())]
+    #[error("{}: {error}", path.display())]
     Io {
         /// The file.
         path: PathBuf,
         /// The cause.
-        source: io::Error,
+        error: io::Error,
     },
     /// Reading or writing a stream failed.
     #[error("cannot transfer data: {0}")]
-    Stream(#[source] io::Error),
+    Stream(io::Error),
     /// Another implementation of [`Store`](crate::Store) or [`Build`](crate::Build) failed.
     #[error("{0}")]
     Other(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(error)
+    }
 }
 
 /// Names the file of an I/O error.
@@ -101,6 +107,6 @@ pub(crate) trait IoContext<T> {
 
 impl<T> IoContext<T> for io::Result<T> {
     fn at(self, path: &Path) -> Result<T> {
-        self.map_err(|source| Error::Io { path: path.to_owned(), source })
+        self.map_err(|error| Error::Io { path: path.to_owned(), error })
     }
 }

@@ -306,8 +306,8 @@ impl Files {
     pub(crate) fn read(&self, path: &[u8]) -> Result<Vec<u8>> {
         match self.place(path)? {
             Place::Memory(contents) => Ok(contents.into_owned()),
-            Place::Disk(file) => fs::read(&file).map_err(|error| failure(path, &error)),
-            Place::Nowhere => Err(failure(path, &io::ErrorKind::NotFound.into())),
+            Place::Disk(file) => fs::read(&file).map_err(|error| failure(path, error)),
+            Place::Nowhere => Err(failure(path, io::ErrorKind::NotFound.into())),
             Place::Forbidden => Err(forbidden(path)),
         }
     }
@@ -326,7 +326,7 @@ impl Files {
                 {
                     Ok(None)
                 }
-                Err(error) => Err(failure(path, &error)),
+                Err(error) => Err(failure(path, error)),
             },
             Place::Nowhere => Ok(None),
             Place::Forbidden => Err(forbidden(path)),
@@ -342,7 +342,7 @@ impl Files {
         let directory = match self.place(path)? {
             Place::Disk(directory) => directory,
             Place::Forbidden => return Err(forbidden(path)),
-            _ => return Err(failure(path, &io::ErrorKind::NotADirectory.into())),
+            _ => return Err(failure(path, io::ErrorKind::NotADirectory.into())),
         };
         let entries = fs::read_dir(&directory).and_then(|entries| {
             let entry = |entry: io::Result<fs::DirEntry>| {
@@ -351,7 +351,7 @@ impl Files {
             };
             entries.map(entry).collect::<io::Result<Vec<_>>>()
         });
-        let mut entries = entries.map_err(|error| failure(path, &error))?;
+        let mut entries = entries.map_err(|error| failure(path, error))?;
         if self.objects.is_empty()
             || matches!(directory, Cow::Borrowed(file) if file == as_path(path))
         {
@@ -369,10 +369,10 @@ impl Files {
         match self.place(path)? {
             Place::Memory(_) => Ok(path.to_vec()),
             Place::Disk(file) => {
-                let found = fs::canonicalize(&file).map_err(|error| failure(path, &error))?;
+                let found = fs::canonicalize(&file).map_err(|error| failure(path, error))?;
                 Ok(self.in_store(path, &found).into_os_string().into_encoded_bytes())
             }
-            Place::Nowhere => Err(failure(path, &io::ErrorKind::NotFound.into())),
+            Place::Nowhere => Err(failure(path, io::ErrorKind::NotFound.into())),
             Place::Forbidden => Err(forbidden(path)),
         }
     }
@@ -413,12 +413,8 @@ impl Files {
 }
 
 #[cold]
-fn failure(path: &[u8], error: &io::Error) -> Error {
-    let error = store::Error::Io {
-        path: as_path(path).to_owned(),
-        source: io::Error::other(error.to_string()),
-    };
-    error.into()
+fn failure(path: &[u8], error: io::Error) -> Error {
+    store::Error::Io { path: as_path(path).to_owned(), error }.into()
 }
 
 #[cold]

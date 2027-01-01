@@ -244,7 +244,7 @@ pub fn with_archives(
                 break;
             }
             match write(info, &mut writer) {
-                Err(Error::Stream(error) | Error::Io { source: error, .. })
+                Err(Error::Stream(error) | Error::Io { error, .. })
                     if error.kind() == io::ErrorKind::BrokenPipe => {}
                 result => result?,
             }

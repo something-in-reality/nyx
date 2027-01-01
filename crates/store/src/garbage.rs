@@ -417,8 +417,8 @@ impl LocalStore {
         let Some(Unused { path, lock }) = self.unused(name, live)? else { return Ok(0) };
         match tree::remove(&path) {
             // The process that made it has removed it before it was locked here.
-            Err(Error::Io { source, .. })
-                if lock.is_some() && source.kind() == io::ErrorKind::NotFound =>
+            Err(Error::Io { error, .. })
+                if lock.is_some() && error.kind() == io::ErrorKind::NotFound =>
             {
                 Ok(0)
             }

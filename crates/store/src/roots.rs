@@ -245,8 +245,8 @@ fn find_links(
     while let Some(directory) = directories.pop() {
         let entries = match fs::read_dir(&directory) {
             Err(error) if is_missing(&error) => continue,
-            Err(source) => {
-                let error = Error::Io { path: directory.clone(), source };
+            Err(error) => {
+                let error = Error::Io { path: directory.clone(), error };
                 report(error, &directory, state.is_of_user(&directory))?;
                 continue;
             }
@@ -446,7 +446,7 @@ pub(crate) fn add_indirect(state: &Path, link: &Path) -> Result<()> {
 /// If something other than a link is at `link`, or writing fails.
 pub fn replace_link(target: &Path, link: &Path) -> Result<()> {
     if link.symlink_metadata().is_ok_and(|metadata| !metadata.is_symlink()) {
-        return Err(Error::Io { path: link.to_owned(), source: ErrorKind::AlreadyExists.into() });
+        return Err(Error::Io { path: link.to_owned(), error: ErrorKind::AlreadyExists.into() });
     }
     let mut new = link.as_os_str().to_owned();
     new.push(format!(".{}", process::id()));

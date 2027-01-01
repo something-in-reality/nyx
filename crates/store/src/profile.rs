@@ -25,7 +25,7 @@ pub struct Generation {
 /// The directory of a profile, and its name in it.
 fn split(profile: &Path) -> Result<(&Path, &str)> {
     profile.parent().zip(profile.file_name().and_then(|name| name.to_str())).ok_or_else(|| {
-        Error::Io { path: profile.to_owned(), source: io::ErrorKind::InvalidFilename.into() }
+        Error::Io { path: profile.to_owned(), error: io::ErrorKind::InvalidFilename.into() }
     })
 }
 

@@ -268,8 +268,8 @@ fn copy_files(files: &Path, copy: &Path) -> Result<()> {
     });
     match dumped {
         // The other side has failed.
-        Err(store::Error::Io { source, .. } | store::Error::Stream(source))
-            if source.kind() == io::ErrorKind::BrokenPipe => {}
+        Err(store::Error::Io { error, .. } | store::Error::Stream(error))
+            if error.kind() == io::ErrorKind::BrokenPipe => {}
         dumped => dumped?,
     }
     Ok(restored?)

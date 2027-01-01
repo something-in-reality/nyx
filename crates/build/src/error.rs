@@ -11,7 +11,7 @@ use store::{Encoding, Hash, StorePath};
 /// The result of an operation of this crate.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// An error of a build.
+/// An error of a build. Its message has those of its causes.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -141,12 +141,12 @@ pub enum Error {
     #[error(transparent)]
     Shared(Arc<Error>),
     /// An operation on a file failed.
-    #[error("{}: {source}", path.display())]
+    #[error("{}: {error}", path.display())]
     Io {
         /// The file.
         path: PathBuf,
         /// The cause.
-        source: io::Error,
+        error: io::Error,
     },
 }
 
@@ -180,6 +180,6 @@ pub(crate) trait IoContext<T> {
 
 impl<T, E: Into<io::Error>> IoContext<T> for Result<T, E> {
     fn at(self, path: impl AsRef<Path>) -> Result<T> {
-        self.map_err(|source| Error::Io { path: path.as_ref().to_owned(), source: source.into() })
+        self.map_err(|error| Error::Io { path: path.as_ref().to_owned(), error: error.into() })
     }
 }

@@ -30,12 +30,12 @@ pub enum SettingsError {
     #[error("syntax error in the configuration line '{0}'")]
     Syntax(String),
     /// A file cannot be read.
-    #[error("{}: {source}", path.display())]
+    #[error("{}: {error}", path.display())]
     Io {
         /// The file.
         path: PathBuf,
         /// The cause.
-        source: io::Error,
+        error: io::Error,
     },
 }
 
@@ -371,7 +371,7 @@ fn include(path: &Path, is_required: bool, lines: &mut Vec<(String, String)>) ->
     match fs::read_to_string(path) {
         Ok(text) => read(&text, path.parent().unwrap_or(path), lines),
         Err(error) if !is_required && error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(SettingsError::Io { path: path.to_owned(), source }),
+        Err(error) => Err(SettingsError::Io { path: path.to_owned(), error }),
     }
 }
 

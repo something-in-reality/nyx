@@ -64,13 +64,13 @@ enum Error {
     #[error("{0}")]
     Remote(String),
     #[error("cannot talk to the Nix daemon: {0}")]
-    Connection(#[source] DaemonError),
+    Connection(DaemonError),
     #[error("the Nix daemon has the protocol {0}, and 1.37 is needed, which Nix has since 2.20")]
     Version(ProtocolVersion),
     #[error("the connection to the Nix daemon is closed because of an earlier error")]
     Closed,
-    #[error("cannot start {program}: {source}")]
-    Start { program: String, source: std::io::Error },
+    #[error("cannot start {program}: {error}")]
+    Start { program: String, error: std::io::Error },
 }
 
 impl From<Error> for store::Error {
@@ -120,7 +120,7 @@ impl Daemon {
     ) -> store::Result<Self> {
         let socket = socket.as_ref();
         let stream = UnixStream::connect(socket)
-            .map_err(|source| store::Error::Io { path: socket.to_owned(), source })?;
+            .map_err(|error| store::Error::Io { path: socket.to_owned(), error })?;
         let directory = root.as_ref().join(STORE_DIR.trim_start_matches('/'));
         Self::new(stream, Some(directory), None, log)
     }
@@ -138,9 +138,9 @@ impl Daemon {
             .stdin(theirs.try_clone().map_err(store::Error::Stream)?)
             .stdout(theirs)
             .spawn()
-            .map_err(|source| Error::Start {
+            .map_err(|error| Error::Start {
                 program: command.get_program().display().to_string(),
-                source,
+                error,
             })?;
         // The program has the only copies of its end.
         drop(command);
@@ -416,11 +416,11 @@ impl Store for Daemon {
         if self.directory.is_none() {
             return Err(store::Error::Io {
                 path: link.to_owned(),
-                source: std::io::ErrorKind::Unsupported.into(),
+                error: std::io::ErrorKind::Unsupported.into(),
             });
         }
         let link = path::absolute(link)
-            .map_err(|source| store::Error::Io { path: link.to_owned(), source })?;
+            .map_err(|error| store::Error::Io { path: link.to_owned(), error })?;
         if !self.is_valid(path)? {
             return Err(store::Error::NotValid(path.clone()));
         }

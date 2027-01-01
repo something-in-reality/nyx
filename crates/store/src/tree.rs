@@ -166,7 +166,7 @@ pub(crate) fn sync(directory: &Path) -> Result<()> {
 /// If removing a file fails.
 pub fn remove(path: &Path) -> Result<u64> {
     let mut tree = match Tree::new(path) {
-        Err(crate::Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+        Err(crate::Error::Io { error, .. }) if error.kind() == ErrorKind::NotFound => {
             return Ok(0);
         }
         tree => tree?,
@@ -207,7 +207,7 @@ pub fn remove(path: &Path) -> Result<u64> {
 /// Removes an object that is not a directory, and the flags of one that is. Returns whether it is one.
 fn remove_file(object: &Object<'_>, freed: &mut u64) -> Result<bool> {
     let stat = match object.stat() {
-        Err(crate::Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+        Err(crate::Error::Io { error, .. }) if error.kind() == ErrorKind::NotFound => {
             return Ok(false);
         }
         stat => stat?,
