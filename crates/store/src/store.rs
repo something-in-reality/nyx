@@ -15,9 +15,9 @@ use crate::{
 /// Valid store paths with their files.
 ///
 /// Other processes may use the store at the same time, and garbage collection by one of them removes
-/// paths that no root needs. Until this value is dropped, it does not remove a path that was added with it,
-/// or that [`Store::valid`] or [`Store::info`] of it has found, nor what such a path refers to. An operation on
-/// another path fails if that is not valid. Valid paths always have their references.
+/// paths that no root needs. Until this value is dropped, it does not remove a path that was added with it or that
+/// [`Store::valid`] has found, nor what such a path refers to. An operation on another path fails if that is not valid.
+/// Valid paths always have their references.
 pub trait Store: fmt::Debug + Send + Sync {
     /// The directory with the files of the store paths, or `None` if it is on another machine.
     fn directory(&self) -> Option<&Path>;
@@ -284,6 +284,9 @@ pub fn copy(
 ) -> Result<()> {
     if to.valid(paths)?.len() == paths.len() {
         return Ok(());
+    }
+    if let Some(path) = paths.difference(&from.valid(paths)?).next() {
+        return Err(Error::NotValid(path.clone()));
     }
     let mut objects = from.closure(paths)?;
     for info in &mut objects {
