@@ -139,6 +139,49 @@ impl Object<'_> {
         self.at(utimensat(self.directory, self.name, times, AtFlags::SYMLINK_NOFOLLOW))
     }
 
+    /// Removes the flags that the owner of a file may set on macOS. With one such as `uchg`, nobody can change the file.
+    #[cfg(target_os = "macos")]
+    #[expect(unsafe_code, reason = "no crate has a call for a name in an open directory")]
+    pub(crate) fn remove_flags(&self, stat: &Stat) -> Result<()> {
+        use std::ffi::CString;
+        use std::os::fd::AsRawFd as _;
+
+        if stat.st_flags & libc::UF_SETTABLE == 0 {
+            return Ok(());
+        }
+        let name = CString::new(self.name.as_bytes()).map_err(io::Error::from).at(self.path)?;
+        let mut attributes = libc::attrlist {
+            bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+            reserved: 0,
+            commonattr: libc::ATTR_CMN_FLAGS,
+            volattr: 0,
+            dirattr: 0,
+            fileattr: 0,
+            forkattr: 0,
+        };
+        let mut flags = stat.st_flags & !libc::UF_SETTABLE;
+        // SAFETY: the name ends with a zero, `flags` has the size and the type of the one attribute in the list, and all
+        // live until the call returns.
+        let status = unsafe {
+            libc::setattrlistat(
+                self.directory.as_raw_fd(),
+                name.as_ptr(),
+                (&raw mut attributes).cast(),
+                (&raw mut flags).cast(),
+                size_of::<u32>(),
+                libc::FSOPT_NOFOLLOW,
+            )
+        };
+        if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()).at(self.path) }
+    }
+
+    /// Does nothing, as files have no flags here.
+    #[cfg(not(target_os = "macos"))]
+    #[expect(clippy::unnecessary_wraps, clippy::unused_self, reason = "macOS has them")]
+    pub(crate) const fn remove_flags(&self, _: &Stat) -> Result<()> {
+        Ok(())
+    }
+
     /// A path that is short and leads to the object through the open directory, for calls that need one.
     #[cfg(target_os = "linux")]
     pub(crate) fn short_path(&self) -> PathBuf {

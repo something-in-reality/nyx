@@ -53,6 +53,7 @@ pub fn canonicalize(path: &Path) -> Result<()> {
 fn canonicalize_one(object: &Object<'_>) -> Result<Kind> {
     let (user, group) = (geteuid(), getegid());
     let stat = object.stat()?;
+    object.remove_flags(&stat)?;
     if stat.st_uid != user.as_raw() || stat.st_gid != group.as_raw() {
         object.set_owner(user, group)?;
     }
@@ -177,7 +178,7 @@ pub fn remove(path: &Path) -> Result<u64> {
     Ok(freed)
 }
 
-/// Removes an object that is not a directory. Returns whether it is one.
+/// Removes an object that is not a directory, and the flags of one that is. Returns whether it is one.
 fn remove_file(object: &Object<'_>, freed: &mut u64) -> Result<bool> {
     let stat = match object.stat() {
         Err(crate::Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
@@ -185,6 +186,7 @@ fn remove_file(object: &Object<'_>, freed: &mut u64) -> Result<bool> {
         }
         stat => stat?,
     };
+    object.remove_flags(&stat)?;
     if kind(&stat) == Kind::Directory {
         return Ok(true);
     }
