@@ -15,7 +15,7 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -415,5 +415,53 @@ fn downloads() {
         let expected = their_store.info(&output).unwrap();
         assert_eq!(expected.is_some(), is_built, "{messages}");
         assert_eq!(our_store.info(&output).unwrap(), expected);
+    }
+}
+
+/// A builtin builder writes its output to the right place, and only there, whatever the derivation says.
+#[test]
+#[ignore = "runs builders"]
+fn the_place_of_a_fixed_output() {
+    let base = serve(BTreeMap::from([("/file", b"contents".to_vec())]));
+    let root = Root::new();
+    let store = Arc::new(LocalStore::open(root.path()).unwrap());
+    // Both are writable for the user of this process.
+    let directory = tempfile::tempdir_in("/var/tmp").unwrap();
+    let existing = directory.path().join("existing");
+    fs::write(&existing, "before").unwrap();
+    let valid = store.add_text("valid", b"before", BTreeSet::new()).unwrap();
+    let real = store.real_path(&valid);
+    let places = [
+        directory.path().join("new"),
+        existing.clone(),
+        PathBuf::from(valid.to_string()),
+        real.clone(),
+        PathBuf::from("/tmp/nyx-test-elsewhere"),
+        PathBuf::from("/nix/store/nyx-test-elsewhere"),
+    ];
+    for (number, out) in places.iter().enumerate() {
+        let hash = Hash::of(Algorithm::Sha256, b"contents");
+        let derivation = Derivation {
+            name: format!("file-{number}"),
+            outputs: Outputs::Fixed(ContentAddress { method: Method::Flat, hash }),
+            input_derivations: BTreeMap::new(),
+            input_sources: BTreeSet::from([valid.clone()]),
+            platform: "builtin".into(),
+            builder: "builtin:fetchurl".into(),
+            arguments: Vec::new(),
+            environment: BTreeMap::from([
+                ("url".into(), format!("{base}/file").into()),
+                ("out".into(), out.to_str().unwrap().into()),
+            ]),
+        };
+        let path = store.add_derivation(&derivation).unwrap();
+        silent_builder(&store, options()).realise(&outputs_of(&store, &path)).unwrap();
+        let output = derivation.output_paths().unwrap()["out"].clone();
+        assert_eq!(fs::read(store.real_path(&output)).unwrap(), b"contents");
+        assert!(!directory.path().join("new").exists());
+        assert_eq!(fs::read(&existing).unwrap(), b"before");
+        assert_eq!(fs::read(&real).unwrap(), b"before");
+        assert!(!Path::new("/tmp/nyx-test-elsewhere").exists());
+        assert!(!Path::new("/nix/store/nyx-test-elsewhere").exists());
     }
 }

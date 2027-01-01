@@ -90,6 +90,10 @@ impl Environment {
                 self.variables.insert(name.clone(), value.clone());
             }
         }
+        // The derivation may say something else about a fixed output.
+        for (name, path) in derivation.output_paths()? {
+            self.variables.insert(name.into(), path.to_string().into());
+        }
         for (name, paths) in graphs(attributes, inputs)? {
             let mut graph = String::new();
             for info in closure(store, paths)?.into_values() {
