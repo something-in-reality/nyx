@@ -4,7 +4,7 @@
 //! outputs in the store, so the store has to be at its usual place, and an output that is valid
 //! cannot be built again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, Permissions};
 use std::io;
@@ -17,7 +17,7 @@ use nix::unistd::Pid;
 use rustix::process::ioctl_tiocsctty;
 use rustix::stdio::stdout;
 use serde::{Deserialize, Serialize};
-use store::{LocalStore, Store as _, StorePath};
+use store::{LocalStore, STORE_DIR, Store as _, StorePath};
 
 use crate::error::IoContext as _;
 use crate::sandbox::Access;
@@ -118,13 +118,10 @@ impl Sandbox {
         }
 
         let mut profile = PROFILE.to_owned();
+        profile.push_str(&rules_for_inputs(access.inputs));
         let mut allow = |operations: &str, path: &Path| {
-            let path = path.to_string_lossy().replace('\\', r"\\").replace('"', r#"\""#);
-            let _ = writeln!(profile, "(allow {operations} (subpath \"{path}\"))");
+            let _ = writeln!(profile, "(allow {operations} (subpath {}))", quote(path));
         };
-        for input in access.inputs {
-            allow("file-read* process-exec", &store.real_path(input));
-        }
         for path in access.paths.values() {
             allow("file* process-exec", path);
         }
@@ -206,6 +203,32 @@ impl Sandbox {
     pub(super) fn error(&self, reason: String) -> Error {
         Error::Start { derivation: self.derivation.clone(), reason }
     }
+}
+
+/// A string of a profile.
+fn quote(path: &Path) -> String {
+    format!("\"{}\"", path.to_string_lossy().replace('\\', r"\\").replace('"', r#"\""#))
+}
+
+/// The rules for the store paths that a builder reads.
+///
+/// The system compiles all paths for an operation to a table of at most 64 KiB, unless each group of them has a prefix
+/// of its own. So they are grouped by the first character of their hashes, as in Nix, which is enough for 10,000 paths.
+fn rules_for_inputs(inputs: &BTreeSet<StorePath>) -> String {
+    let mut groups = BTreeMap::<_, String>::new();
+    for input in inputs {
+        let group = groups.entry(&input.hash_part()[..1]).or_default();
+        let _ = writeln!(group, "(subpath {})", quote(Path::new(&input.to_string())));
+    }
+    let mut rules = String::new();
+    for (start, paths) in groups {
+        let prefix = quote(&Path::new(STORE_DIR).join(start));
+        let _ = writeln!(
+            rules,
+            "(allow file-read* process-exec (require-all (prefix {prefix}) (require-any\n{paths})))"
+        );
+    }
+    rules
 }
 
 impl Drop for Sandbox {

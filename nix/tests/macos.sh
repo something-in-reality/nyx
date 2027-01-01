@@ -228,6 +228,8 @@ test_fixed() { [ "$(cat "$(build fixed)")" = a ]; }
 
 test_many() { [ -f "$(build many)" ]; }
 
+test_inputs() { [ -f "$(build inputs)" ]; }
+
 test_again() {
   local path
   path=$(build directory)
@@ -424,6 +426,7 @@ if [ ${#failed[@]} = 0 ]; then
   run "a derivation has several outputs" test_several
   run "a fixed output" test_fixed
   run "several builds at once" test_many
+  run "a build with thousands of inputs" test_inputs
   run "a path that was deleted is built again" test_again
   run "a build that fails leaves nothing" test_failing
   run "nothing of a build runs on" test_leaves

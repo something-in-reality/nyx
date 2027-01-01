@@ -70,6 +70,10 @@ rec {
       4
     ];
   } "for it in $inputs; do read -r x < $it; done; echo > $out";
+  inputs = build "inputs" {
+    inputs = builtins.genList (number: builtins.toFile "input-${toString number}" "text") 3000;
+    passAsFile = [ "inputs" ];
+  } "read -r first rest < $inputsPath; read -r x < $first; echo $x > $out";
   failing = build "failing" { } "echo > $out; exit 1";
   leaves = build "leaves" { } "(while :; do read -t 9 x <&2; done) > /dev/null 2>&1 & echo > $out";
   slow = build "slow" { } "echo started; read -t 40 x <&2; echo > $out";
