@@ -9,8 +9,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 use store::{
-    Algorithm, Build, DerivingPath, Error, Hash, LocalStore, Missing, PathInfo, Result, Signatures,
-    Store, nar,
+    Algorithm, Build, DerivingPath, Error, Hash, LocalStore, Manage as _, Missing, PathInfo,
+    Result, Signatures, Store, StorePath, nar,
 };
 
 /// A builder whose outputs are files with the expression `[ (import <output of the first input>) ]`, or `1`.
@@ -122,4 +122,39 @@ fn the_builder_builds_in_the_store_of_the_evaluation() {
     assert!(new(Some(builder.store.clone())));
     assert!(!new(Some(open("b"))));
     assert!(!new(None));
+}
+
+#[test]
+fn what_the_store_lacks_is_written() {
+    let directory = tempfile::tempdir().unwrap();
+    // What an open store has found stays in it, so each step opens it again.
+    let open = || LocalStore::open(directory.path()).unwrap();
+    // Each of the first three refers to the next one, and the third one to a file.
+    let expression = r#"
+      let
+        build = name: input: derivation { inherit name input; system = "x"; builder = "b"; };
+        third = build "third" (builtins.toFile "file" "");
+        second = build "second" third;
+        paths = [ (build "first" [ second third ]) second third (build "other" "") ];
+      in
+      map (it: it.drvPath) paths
+    "#;
+    let evaluate = || {
+        let arena = Arena::new();
+        let settings = Settings { store: Some(Arc::new(open())), ..Settings::default() };
+        let mut evaluator = Evaluator::new(&arena, settings).unwrap();
+        let value = evaluator.expression(expression, Path::new("/")).unwrap();
+        let paths: Vec<String> = serde_json::from_str(&evaluator.json(value).unwrap()).unwrap();
+        evaluator.write().unwrap();
+        paths.iter().map(|path| path.parse().unwrap()).collect::<Vec<StorePath>>()
+    };
+    let paths = evaluate();
+    let all = open().paths().unwrap();
+    assert_eq!(all.len(), 5);
+    for deleted in [&paths[..1], &paths[..2], &paths[..3], &paths[..], &paths[3..]] {
+        open().delete(&deleted.iter().cloned().collect()).unwrap();
+        assert_eq!(open().paths().unwrap().len(), 5 - deleted.len());
+        evaluate();
+        assert_eq!(open().paths().unwrap(), all);
+    }
 }

@@ -213,12 +213,37 @@ impl Files {
     /// Adds the objects to the store.
     pub(crate) fn write(&mut self) -> store::Result<()> {
         let Some(store) = &self.store else { return Ok(()) };
-        let is_new = |(_, object): &(&StorePath, &Object)| !matches!(object, Object::Stored);
-        let new = self.objects.iter().filter(is_new).map(|(path, _)| path.clone()).collect();
-        let valid = store.valid(&new)?;
+        // The objects that are not known to be stored, with those of them that each refers to.
+        let mut new = FxHashMap::default();
+        for (path, object) in &self.objects {
+            let references = match object {
+                Object::Derivation(derivation) => derivation.references(),
+                Object::File { info, .. } | Object::Copy { info, .. } => info.references.clone(),
+                Object::Stored => continue,
+            };
+            new.insert(path, references);
+        }
+        // What a valid path refers to is valid, too, so the store is asked about it only below an invalid one.
+        let referenced: FxHashSet<_> = new.values().flatten().collect();
+        let mut asked: BTreeSet<_> = new
+            .keys()
+            .filter(|path| !referenced.contains(**path))
+            .map(|path| (*path).clone())
+            .collect();
+        let mut missing = FxHashSet::default();
+        while !asked.is_empty() {
+            let valid = store.valid(&asked)?;
+            let invalid: Vec<_> = asked.difference(&valid).cloned().collect();
+            missing.extend(invalid.iter().cloned());
+            let below = invalid.iter().flat_map(|path| &new[path]);
+            asked = below
+                .filter(|path| new.contains_key(path) && !missing.contains(*path))
+                .cloned()
+                .collect();
+        }
         let mut infos = Vec::new();
         for (path, object) in &self.objects {
-            if new.contains(path) && !valid.contains(path) {
+            if missing.contains(path) {
                 infos.push(object.info(path)?);
             }
         }
