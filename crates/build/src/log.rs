@@ -43,14 +43,16 @@ pub fn open_log(store: &dyn Store, path: &StorePath) -> io::Result<impl Read + u
 /// Adds `output` to `line`, and calls `report` with each line that is complete, without its end.
 fn split(line: &mut Vec<u8>, output: &[u8], mut report: impl FnMut(&[u8])) {
     for part in output.split_inclusive(|&byte| byte == b'\n') {
+        if line.len() >= MAX_LINE && part != b"\n" {
+            report(line);
+            line.clear();
+        }
         line.extend(part);
         if line.ends_with(b"\n") {
             line.pop();
-        } else if line.len() < MAX_LINE {
-            continue;
+            report(line);
+            line.clear();
         }
-        report(line);
-        line.clear();
     }
 }
 
@@ -107,6 +109,12 @@ mod tests {
         let (lines, line) = lines(&[b"a\n\nb", b"c\n", b"", b"\nd"]);
         assert_eq!(lines, [&b"a"[..], b"", b"bc", b""]);
         assert_eq!(line, b"d");
+    }
+
+    #[test]
+    fn the_end_of_a_long_line_is_no_line() {
+        let long = vec![b'x'; MAX_LINE];
+        assert_eq!(lines(&[&long, b"\n", b"y"]), (vec![long.clone()], b"y".to_vec()));
     }
 
     /// A builder may write without ever ending a line.
