@@ -8,14 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::fmt::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{DirBuilderExt as _, chown};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, chown};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{fs, io, ptr, thread};
 
 use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
+use nix::unistd::{Pid, getegid, geteuid};
 use rustix::process::ioctl_tiocsctty;
 use rustix::stdio::stdout;
 use serde::{Deserialize, Serialize};
@@ -271,8 +271,25 @@ pub(super) fn confine(confinement: &Confinement) -> Result<()> {
     // The terminal is closed for all processes when this one ends.
     ioctl_tiocsctty(stdout()).at("terminal")?;
     let directory = &confinement.build_directory;
-    std::env::set_current_dir(directory).at(directory)?;
+    std::env::set_current_dir(directory).map_err(|error| refused(directory, &error))?;
     apply(&confinement.profile).at("profile")
+}
+
+/// The error for a directory that this process cannot enter, with what decides on it.
+fn refused(directory: &Path, error: &io::Error) -> Error {
+    let mut text = format!(
+        "cannot enter {} as the user {} with the group {}: {error}",
+        directory.display(),
+        geteuid(),
+        getegid()
+    );
+    for path in directory.ancestors() {
+        if let Ok(it) = path.symlink_metadata() {
+            let (mode, user, group) = (it.mode() & 0o7777, it.uid(), it.gid());
+            let _ = write!(text, "\n{mode:04o} {user}:{group} {}", path.display());
+        }
+    }
+    Error::Sandbox(text)
 }
 
 /// Copies the object at `path` to `copy` with its owners, modes and flags, but without access control lists and hard links.

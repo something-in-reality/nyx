@@ -236,8 +236,9 @@ impl Sandbox {
         };
         let copied = copy();
         let mut answer = Vec::new();
-        let answered =
-            socket.shutdown(Shutdown::Write).and_then(|()| socket.read_to_end(&mut answer));
+        // The supervisor may have ended, which is an error on macOS. Its answer is still there.
+        let _ = socket.shutdown(Shutdown::Write);
+        let answered = socket.read_to_end(&mut answer);
         supervisor.wait().at(helper)?;
         if let Some(user) = self.user() {
             end_processes(helper, user)?;
@@ -307,18 +308,26 @@ fn open_terminal(user: Option<Ids>) -> Result<(File, File)> {
 /// It is for this crate only, and reads what to do from its standard input.
 pub fn sandbox_main() -> ExitCode {
     let argument = env::args_os().nth(1);
-    let result = match argument.as_deref().map(OsStr::as_bytes) {
+    let run = || match argument.as_deref().map(OsStr::as_bytes) {
         Some(it) if it == INSIDE.as_bytes() => run_inside(),
         Some(it) if it == END.as_bytes() => end_other_processes().at("processes"),
         _ => supervise(),
     };
-    match result {
+    match take_group().and_then(|()| run()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// Makes the real group of this process the one with which it accesses files.
+///
+/// [`Command`] sets the group and then removes all others. On macOS, a process without others has the group 0 for its
+/// access to files, and keeps its own only as the real one.
+fn take_group() -> Result<()> {
+    nix::unistd::setgid(nix::unistd::getgid()).map_err(io::Error::from).at("group")
 }
 
 /// Ends all processes of the user of this one, apart from this one, and removes the memory that they have shared.
