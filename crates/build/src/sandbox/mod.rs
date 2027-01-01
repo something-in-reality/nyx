@@ -95,8 +95,8 @@ pub(crate) struct Limits {
 /// What [`wait_for`] has waited for.
 enum Ready {
     Output,
-    /// The supervisor has ended.
-    Closed,
+    /// The supervisor has answered or ended.
+    Answer,
     TimedOut,
 }
 
@@ -209,8 +209,8 @@ impl Sandbox {
                         Ok(length @ 1..) => log(&buffer[..length])?,
                         _ => return Ok(()),
                     },
-                    // The supervisor closes the socket only if it is killed.
-                    Ready::Closed => return Ok(()),
+                    // Before the output has ended, it does so only if it has failed or was killed.
+                    Ready::Answer => return Ok(()),
                     Ready::TimedOut => {
                         let is_silence = !is_over();
                         let limit = if is_silence { limits.silence } else { limits.total };
@@ -241,15 +241,10 @@ impl Sandbox {
     }
 }
 
-/// Waits until `output` can be read or has ended, or the other side of `socket` is closed, but not
-/// longer than until `end`.
+/// Waits until `output` or `socket` can be read or has ended, but not longer than until `end`.
 fn wait_for(output: &File, socket: &UnixStream, end: Option<Instant>) -> Result<Ready> {
     loop {
-        let mut files = [
-            PollFd::new(output, PollFlags::IN),
-            // Without requested events, this is for the end only.
-            PollFd::new(socket, PollFlags::empty()),
-        ];
+        let mut files = [PollFd::new(output, PollFlags::IN), PollFd::new(socket, PollFlags::IN)];
         let rest = end.map(|end| end.saturating_duration_since(Instant::now()));
         // Without a limit if it is longer than the system can wait.
         let rest = rest.and_then(|rest| Timespec::try_from(rest).ok());
@@ -258,7 +253,7 @@ fn wait_for(output: &File, socket: &UnixStream, end: Option<Instant>) -> Result<
             Err(error) => return Err(io::Error::from(error)).at("terminal"),
             Ok(0) => return Ok(Ready::TimedOut),
             Ok(_) if files[1].revents().is_empty() => return Ok(Ready::Output),
-            Ok(_) => return Ok(Ready::Closed),
+            Ok(_) => return Ok(Ready::Answer),
         }
     }
 }

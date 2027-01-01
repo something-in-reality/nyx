@@ -10,7 +10,6 @@ use std::{process, thread};
 
 use anyhow::{Context as _, Result};
 use daemon::Server;
-use rustix::event::{PollFd, PollFlags, poll};
 use rustix::process::geteuid;
 
 use crate::options::StoreOptions;
@@ -74,8 +73,46 @@ fn pass_on(mut reader: impl Read, mut writer: impl Write) -> io::Result<()> {
 
 /// Ends this process when the other side closes the connection.
 fn end_with(connection: &OwnedFd) {
+    match wait_for_end(connection) {
+        Ok(()) => process::exit(0),
+        Err(error) => eprintln!("error: cannot wait for the end of the connection: {error}"),
+    }
+}
+
+/// Waits until the other side has closed the connection, and not only its direction to this process.
+#[cfg(target_os = "linux")]
+fn wait_for_end(connection: &OwnedFd) -> io::Result<()> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    use rustix::io::retry_on_intr;
+
     // Without requested events, this returns for the end of the connection only.
     let mut connections = [PollFd::new(connection, PollFlags::empty())];
-    while poll(&mut connections, None).is_err() {}
-    process::exit(0);
+    retry_on_intr(|| poll(&mut connections, None))?;
+    Ok(())
+}
+
+/// Waits until the other side has closed the connection, and not only its direction to this process.
+///
+/// `poll` of macOS reports nothing without requested events.
+#[cfg(target_os = "macos")]
+fn wait_for_end(connection: &OwnedFd) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    use nix::errno::Errno;
+    use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
+
+    let queue = Kqueue::new()?;
+    let file = connection.as_raw_fd().cast_unsigned() as usize;
+    // An event each time that it can be written to again, and one for its end.
+    let flags = EvFlags::EV_ADD | EvFlags::EV_CLEAR;
+    let change = KEvent::new(file, EventFilter::EVFILT_WRITE, flags, FilterFlag::empty(), 0, 0);
+    let mut events = [change];
+    queue.kevent(&[change], &mut [], None)?;
+    loop {
+        match queue.kevent(&[], &mut events, None) {
+            Ok(_) if events[0].flags().contains(EvFlags::EV_EOF) => return Ok(()),
+            Ok(_) | Err(Errno::EINTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
 }

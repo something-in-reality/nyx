@@ -28,7 +28,7 @@ tempfile = "3"
 nix = { version = "0.31", features = ["sched"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nix = { version = "0.31", features = ["socket", "user"] }
+nix = { version = "0.31", features = ["event", "socket", "user"] }
 
 [dev-dependencies]
 rand = "0.10"
