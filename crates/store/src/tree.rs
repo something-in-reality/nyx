@@ -21,7 +21,8 @@ use crate::object::{Contents, Kind, Object, Step, Tree, kind, mode};
 const MTIME: i64 = 1;
 
 /// The extended attributes that a system may not let anyone remove.
-const FIXED_ATTRIBUTES: [&[u8]; 3] = [b"security.csm", b"security.selinux", b"system.nfs4_acl"];
+const FIXED_ATTRIBUTES: [&[u8]; 4] =
+    [b"security.csm", b"security.selinux", b"system.nfs4_acl", b"com.apple.provenance"];
 
 /// Gives the files of the object at `path` the metadata of files in the store.
 ///
