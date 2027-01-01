@@ -132,7 +132,7 @@ impl Sandbox {
         }
 
         let mut profile = PROFILE.to_owned();
-        profile.push_str(&rules_for_inputs(access.inputs));
+        profile.push_str(&rules_for_inputs(access.inputs, user.is_some()));
         let mut allow = |operations: &str, path: &Path| {
             let _ = writeln!(profile, "(allow {operations} (subpath {}))", quote(path));
         };
@@ -229,23 +229,29 @@ fn quote(path: &Path) -> String {
     format!("\"{}\"", path.to_string_lossy().replace('\\', r"\\").replace('"', r#"\""#))
 }
 
-/// The rules for the store paths that a builder reads. Nobody but root may write to them; without the rule for it, the
-/// system calls that ask whether a file is writable would return another error than elsewhere.
+/// The rules for the store paths that a builder reads. If it `has_own_user`, the files belong to another one, and only
+/// their modes keep it from writing to them: with a rule against it, the system calls that ask whether a file is writable
+/// would return another error than elsewhere.
 ///
 /// The system compiles all paths for an operation to a table of at most 64 KiB, unless each group of them has a prefix
 /// of its own. So they are grouped by the first character of their hashes, as in Nix, which is enough for 10,000 paths.
-fn rules_for_inputs(inputs: &BTreeSet<StorePath>) -> String {
+fn rules_for_inputs(inputs: &BTreeSet<StorePath>, has_own_user: bool) -> String {
     let mut groups = BTreeMap::<_, String>::new();
     for input in inputs {
         let group = groups.entry(&input.hash_part()[..1]).or_default();
         let _ = writeln!(group, "(subpath {})", quote(Path::new(&input.to_string())));
     }
+    let operations = if has_own_user {
+        "file-read* file-write* process-exec"
+    } else {
+        "file-read* process-exec"
+    };
     let mut rules = String::new();
     for (start, paths) in groups {
         let prefix = quote(&Path::new(STORE_DIR).join(start));
         let _ = writeln!(
             rules,
-            "(allow file-read* file-write* process-exec\n(require-all (prefix {prefix}) (require-any\n{paths})))"
+            "(allow {operations}\n(require-all (prefix {prefix}) (require-any\n{paths})))"
         );
     }
     rules
