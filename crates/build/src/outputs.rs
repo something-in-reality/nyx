@@ -33,7 +33,7 @@ pub(crate) fn collect(
     path: &StorePath,
     derivation: &Derivation,
     attributes: &Attributes<'_>,
-    sandbox: &Sandbox,
+    sandbox: &mut Sandbox,
     inputs: &BTreeSet<StorePath>,
 ) -> Result<BTreeMap<StorePath, Output>> {
     let paths = derivation.output_paths()?;

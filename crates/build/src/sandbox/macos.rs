@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, Permissions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt as _, chown};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, chown};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
@@ -57,7 +57,7 @@ const LOOPBACK: &str = r#"(allow network* (local ip "localhost:*") (remote ip "l
 pub(crate) struct Sandbox {
     derivation: StorePath,
     directory: PathBuf,
-    /// Where the builder creates its outputs.
+    /// Where the builder creates its outputs, apart from those that were taken.
     outputs: BTreeMap<StorePath, PathBuf>,
     user: Option<Ids>,
     confinement: Confinement,
@@ -147,14 +147,22 @@ impl Sandbox {
         chown(&path, self.user.map(|ids| ids.user), self.user.map(|ids| ids.group)).at(&path)
     }
 
-    /// Returns where the files are that the builder has created at `path`, if there are any. The
-    /// builder has ended.
-    pub(crate) fn take_output(&self, path: &StorePath) -> Result<PathBuf> {
+    /// Moves the files that the builder has created at `path` out of the store, if there are any, and returns their
+    /// place. From then on, what is at `path` is not of this build. The builder has ended.
+    pub(crate) fn take_output(&mut self, path: &StorePath) -> Result<PathBuf> {
         let place = self.directory.join(path.base_name());
-        match fs::rename(&self.outputs[path], &place) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            result => result.at(&place)?,
+        let output = &self.outputs[path];
+        let metadata = match output.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(place),
+            metadata => metadata.at(output)?,
+        };
+        if metadata.is_dir() {
+            // Only a directory that is writable can move to another one.
+            let mode = metadata.permissions().mode() | 0o700;
+            fs::set_permissions(output, Permissions::from_mode(mode)).at(output)?;
         }
+        fs::rename(output, &place).at(&place)?;
+        self.outputs.remove(path);
         Ok(place)
     }
 

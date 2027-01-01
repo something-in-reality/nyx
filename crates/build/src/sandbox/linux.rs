@@ -222,7 +222,7 @@ impl Sandbox {
     /// Returns where the files are that the builder has created at `path`, if there are any. The
     /// builder has ended.
     #[expect(clippy::unnecessary_wraps, reason = "it can fail on other systems")]
-    pub(crate) fn take_output(&self, path: &StorePath) -> Result<PathBuf> {
+    pub(crate) fn take_output(&mut self, path: &StorePath) -> Result<PathBuf> {
         Ok(self.output(path))
     }
 

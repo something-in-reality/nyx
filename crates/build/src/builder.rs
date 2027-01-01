@@ -567,7 +567,8 @@ impl Builder {
             is_32_bit: platform.starts_with(b"i686-") || platform.starts_with(b"armv"),
             rules,
         };
-        let sandbox = Sandbox::new(&self.store, path, user.as_ref().map(|user| user.ids), &access)?;
+        let mut sandbox =
+            Sandbox::new(&self.store, path, user.as_ref().map(|user| user.ids), &access)?;
         let environment = Environment::new(
             &self.store,
             derivation,
@@ -595,7 +596,7 @@ impl Builder {
         if !status.success() {
             return Err(Error::Builder { derivation: path.clone(), status, end });
         }
-        take(outputs::collect(&self.store, path, derivation, &attributes, &sandbox, &inputs)?)
+        take(outputs::collect(&self.store, path, derivation, &attributes, &mut sandbox, &inputs)?)
     }
 
     /// Checks that this machine can run the builder.
