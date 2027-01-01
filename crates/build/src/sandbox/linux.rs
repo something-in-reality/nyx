@@ -6,9 +6,8 @@
 
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, chown, symlink};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Child;
 use std::{env, io};
 
 use nix::sched::{CloneFlags, unshare};
@@ -318,13 +317,6 @@ pub(super) fn confine(confinement: &Confinement) -> Result<()> {
     set_capabilities(None, CapabilitySets { effective: none, permitted: none, inheritable: none })
         .at("capabilities")?;
     seccomp::apply().map_err(io::Error::other).at("filter of system calls")
-}
-
-/// The command that executes the program at `path` in the sandbox.
-pub(super) fn command(_: &Confinement, path: &Path) -> Command {
-    let mut command = Command::new(path);
-    command.arg0(path.file_name().unwrap_or_default());
-    command
 }
 
 /// Ends the builder, and with it all processes in its namespace.

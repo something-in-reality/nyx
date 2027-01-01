@@ -79,12 +79,6 @@ pub(crate) struct Access<'a> {
     /// Whether its programs are for processors with 32 bits, which only Linux runs.
     #[cfg_attr(target_os = "macos", expect(dead_code, reason = "macOS has no such programs"))]
     pub(crate) is_32_bit: bool,
-    /// Rules that the derivation adds to the profile of its sandbox, which only macOS has.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        expect(dead_code, reason = "other systems have no profile")
-    )]
-    pub(crate) rules: String,
 }
 
 /// How long a program may run.
@@ -372,7 +366,7 @@ fn start(request: &[u8]) -> Result<(Child, platform::Confinement)> {
 /// Confines this process and executes the builder. If there is no such program, this process is a builder that fails.
 fn run_inside() -> Result<()> {
     let mut supervisor = take_stdin()?;
-    let Request { program, confinement } = confine(&supervisor).inspect_err(|error| {
+    let program = confine(&supervisor).inspect_err(|error| {
         let _ = write!(supervisor, "{error}");
     })?;
     if let Some(name) = program.path.strip_prefix(b"builtin:") {
@@ -382,7 +376,8 @@ fn run_inside() -> Result<()> {
     // A path without a slash is a file in the current directory, and not one in `PATH`.
     let path = Path::new(".").join(OsStr::from_bytes(&program.path));
     let to_os = |text: &BString| OsStr::from_bytes(text).to_owned();
-    let error = platform::command(&confinement, &path)
+    let error = Command::new(&path)
+        .arg0(path.file_name().unwrap_or_default())
         .args(program.arguments.iter().map(to_os))
         .env_clear()
         .envs(program.environment.iter().map(|(name, value)| (to_os(name), to_os(value))))
@@ -390,8 +385,8 @@ fn run_inside() -> Result<()> {
     Err(error).at(OsStr::from_bytes(&program.path))
 }
 
-/// Confines this process as the supervisor says, and returns what it has received.
-fn confine(supervisor: &UnixStream) -> Result<Request> {
+/// Confines this process as the supervisor says, and returns the program to run.
+fn confine(supervisor: &UnixStream) -> Result<Program> {
     let mut request = Vec::new();
     BufReader::new(supervisor).read_until(b'\n', &mut request).at("socket")?;
     let request = parse(&request)?;
@@ -405,7 +400,7 @@ fn confine(supervisor: &UnixStream) -> Result<Request> {
     platform::confine(&request.confinement)?;
     // Here, this is a file of the sandbox.
     dup2_stdin(File::open("/dev/null").at("/dev/null")?).at("/dev/null")?;
-    Ok(request)
+    Ok(request.program)
 }
 
 fn parse(request: &[u8]) -> Result<Request> {

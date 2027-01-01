@@ -1,16 +1,17 @@
-//! The sandbox of macOS: a profile for `sandbox-exec`.
+//! The sandbox of macOS: a profile, which a process applies to itself.
 //!
 //! The builder uses the file system of the machine, and the profile says which parts. It creates its
 //! outputs in the store, so the store has to be at its usual place, and an output that is valid
 //! cannot be built again.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::fmt::Write as _;
-use std::fs::{self, Permissions};
-use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, chown};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Child;
+use std::fs::{self, Permissions};
+use std::{io, ptr};
 
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -24,25 +25,33 @@ use crate::sandbox::Access;
 use crate::users::Ids;
 use crate::{Error, Result};
 
-/// What every program needs. Later rules take precedence over earlier ones.
+/// What every program needs, as Nix has it, with the libraries and the shell of the system that Nix takes from the attribute
+/// `__impureHostDeps`. Later rules take precedence over earlier ones.
 const PROFILE: &str = r#"(version 1)
 (deny default)
 (allow process-fork sysctl-read ipc-posix* ipc-sysv* system-socket)
 ; The names of users. Other services would act outside of the sandbox, such as on the network.
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
 (allow signal (target same-sandbox))
-(allow file-read-metadata)
-(allow file-read* (literal "/"))
-(allow file-read* process-exec
-    (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share")
-    (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone"))
-(allow file* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")
-    (literal "/dev/ptmx") (literal "/dev/dtracehelper") (regex #"^/dev/ttys[0-9]+$")
-    (subpath "/dev/fd"))
-(allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+; The directory for temporary files that all users share, with its sockets.
+(allow file* process-exec network-outbound network-inbound
+    (literal "/tmp") (subpath "/private/tmp"))
+(allow file-read* process-exec (subpath "/System/Library") (subpath "/usr/lib"))
+(allow file-read* (subpath "/usr/share/zoneinfo") (subpath "/usr/share/locale")
+    (subpath "/private/var/db/timezone"))
+(allow file* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random")
+    (literal "/dev/urandom") (literal "/dev/tty") (literal "/dev/ptmx")
+    (literal "/dev/stdin") (literal "/dev/stdout") (literal "/dev/stderr") (subpath "/dev/fd")
+    (literal "/dev/dtracehelper") (regex #"^/dev/pty[a-z]+") (regex #"^/dev/ttys[0-9]+"))
 ; `/bin/sh` executes the shell that the link in this directory names.
 (allow file-read* process-exec (literal "/bin/sh") (literal "/bin/bash")
     (subpath "/private/var/select"))
+; Programs that run on another processor.
+(allow file-read* (subpath "/Library/Apple/usr/libexec/oah")
+    (subpath "/Library/Apple/System/Library/LaunchDaemons/com.apple.oahd.plist"))
+(allow file-read-metadata (literal "/dev") (literal "/etc") (literal "/var")
+    (literal "/private/var/tmp") (literal "/System") (literal "/usr") (literal "/usr/share")
+    (literal "/private/var/db"))
 "#;
 
 /// The rules for a builder with a fixed output, as Nix has them. They allow no sockets of this machine but that for names.
@@ -50,6 +59,8 @@ const NETWORK: &str = r#"(allow network* (local ip) (remote ip))
 (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
 (allow mach-lookup (global-name "com.apple.SystemConfiguration.DNSConfiguration")
     (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))
+(allow file-read-metadata (literal "/etc/resolv.conf") (literal "/etc/hosts")
+    (literal "/private/var/run"))
 (allow file-read* (literal "/private/var/run/resolv.conf") (literal "/private/etc/resolv.conf")
     (literal "/private/etc/hosts") (literal "/private/etc/services")
     (literal "/private/etc/protocols") (subpath "/private/etc/ssl"))
@@ -62,6 +73,8 @@ const NETWORK: &str = r#"(allow network* (local ip) (remote ip))
 const LOCAL_NETWORK: &str = r#"(allow network* (remote ip "localhost:*"))
 (allow network-inbound (local ip "*:*"))
 (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+(allow file-read-metadata (literal "/etc/resolv.conf") (literal "/private/etc/resolv.conf")
+    (literal "/etc/hosts") (literal "/private/var/run"))
 (allow file-read* (literal "/private/var/run/resolv.conf") (literal "/private/etc/hosts"))
 "#;
 
@@ -135,9 +148,16 @@ impl Sandbox {
         } else if access.has_local_network {
             profile.push_str(LOCAL_NETWORK);
         }
-        profile.extend([&*access.rules, "\n"]);
-        // A file with flags such as `uchg` could not be changed or removed any more.
-        profile.push_str("(deny file-write-setugid file-write-flags)\n");
+        // Programs look at all directories above one that they use.
+        let mut directories = BTreeSet::from([Path::new(STORE_DIR)]);
+        for path in access.paths.values().chain([&build_directory]) {
+            directories.extend(path.ancestors().skip(1));
+        }
+        directories.extend(Path::new(STORE_DIR).ancestors());
+        for path in directories {
+            let _ = writeln!(profile, "(allow file-read* (literal {}))", quote(path));
+        }
+        profile.push_str("(deny file-write-setugid)\n");
 
         let has_own_user = user.is_some();
         let confinement = Confinement { profile, build_directory, has_own_user };
@@ -210,7 +230,8 @@ fn quote(path: &Path) -> String {
     format!("\"{}\"", path.to_string_lossy().replace('\\', r"\\").replace('"', r#"\""#))
 }
 
-/// The rules for the store paths that a builder reads.
+/// The rules for the store paths that a builder reads. Nobody but root may write to them; without the rule for it, the
+/// system calls that ask whether a file is writable would return another error than elsewhere.
 ///
 /// The system compiles all paths for an operation to a table of at most 64 KiB, unless each group of them has a prefix
 /// of its own. So they are grouped by the first character of their hashes, as in Nix, which is enough for 10,000 paths.
@@ -225,7 +246,7 @@ fn rules_for_inputs(inputs: &BTreeSet<StorePath>) -> String {
         let prefix = quote(&Path::new(STORE_DIR).join(start));
         let _ = writeln!(
             rules,
-            "(allow file-read* process-exec (require-all (prefix {prefix}) (require-any\n{paths})))"
+            "(allow file-read* file-write* process-exec\n(require-all (prefix {prefix}) (require-any\n{paths})))"
         );
     }
     rules
@@ -251,14 +272,40 @@ pub(super) fn confine(confinement: &Confinement) -> Result<()> {
     // The terminal is closed for all processes when this one ends.
     ioctl_tiocsctty(stdout()).at("terminal")?;
     let directory = &confinement.build_directory;
-    std::env::set_current_dir(directory).at(directory)
+    std::env::set_current_dir(directory).at(directory)?;
+    apply(&confinement.profile).at("profile")
 }
 
-/// The command that executes the program at `path` in the sandbox.
-pub(super) fn command(confinement: &Confinement, path: &Path) -> Command {
-    let mut command = Command::new("/usr/bin/sandbox-exec");
-    command.args(["-p", &confinement.profile]).arg(path);
-    command
+/// Applies `profile` to this process and those that it starts, for good.
+#[expect(unsafe_code, reason = "no crate has this function of the system library")]
+fn apply(profile: &str) -> io::Result<()> {
+    unsafe extern "C" {
+        /// Returns 0, or makes `error` a string that says what is wrong. `parameters` are the names and the values of the
+        /// variables of the profile, and end with a null pointer.
+        fn sandbox_init_with_parameters(
+            profile: *const c_char,
+            flags: u64,
+            parameters: *const *const c_char,
+            error: *mut *mut c_char,
+        ) -> c_int;
+    }
+    let profile = CString::new(profile)?;
+    let parameters = [ptr::null()];
+    let mut error = ptr::null_mut();
+    // SAFETY: the profile is a string that ends with a zero, the list of parameters is empty, and all live until the call
+    // returns.
+    let status = unsafe {
+        sandbox_init_with_parameters(profile.as_ptr(), 0, parameters.as_ptr(), &raw mut error)
+    };
+    if status == 0 {
+        return Ok(());
+    }
+    if error.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: it is a string that ends with a zero, which nobody changes or frees.
+    let error = unsafe { CStr::from_ptr(error) };
+    Err(io::Error::other(error.to_string_lossy()))
 }
 
 /// Ends the builder and the processes that it has started.
@@ -280,8 +327,8 @@ pub(super) fn end(confinement: &Confinement, builder: &Child) -> io::Result<()> 
 #[expect(unsafe_code, reason = "no crate has the system call with its last argument")]
 pub(super) fn kill_others() -> io::Result<()> {
     // `SYS_kill` of `sys/syscall.h`.
-    const KILL: libc::c_int = 37;
-    let (all, is_posix): (libc::c_int, libc::c_int) = (-1, 0);
+    const KILL: c_int = 37;
+    let (all, is_posix): (c_int, c_int) = (-1, 0);
     // SAFETY: the call takes three integers, and no memory.
     let status = unsafe { libc::syscall(KILL, all, libc::SIGKILL, is_posix) };
     if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }

@@ -51,9 +51,6 @@ pub struct Options {
     /// The variables that the attribute `impureEnvVars` of a derivation with a fixed output can name. Whoever may build
     /// can read them.
     pub environment: BTreeMap<OsString, OsString>,
-    /// Whether a derivation may add rules to its sandbox on macOS, with the attribute
-    /// `__sandboxProfile`. They can allow all that its user can do.
-    pub allows_rules: bool,
     /// The group whose members are the users of builders if this process is root. Each builder has
     /// its own. Otherwise, builders run as the user of this process.
     ///
@@ -81,7 +78,6 @@ impl Options {
             features: store::system_features(),
             paths: BTreeMap::new(),
             environment: env::vars_os().collect(),
-            allows_rules: true,
             users: "nixbld".to_owned(),
         }
     }
@@ -545,7 +541,7 @@ impl Builder {
         let attributes = Attributes::new(path, derivation)?;
         self.check_support(path, derivation, &attributes)?;
         let rules = attributes.text("__sandboxProfile")?.unwrap_or_default();
-        if !rules.trim().is_empty() && !self.options.allows_rules {
+        if cfg!(target_os = "macos") && !rules.trim().is_empty() {
             return Err(Error::Rules(path.clone()));
         }
         let inputs = self.inputs(derivation)?;
@@ -566,7 +562,6 @@ impl Builder {
             has_network: matches!(derivation.outputs, Outputs::Fixed(_)),
             has_local_network: attributes.flag("__darwinAllowLocalNetworking")?.unwrap_or(false),
             is_32_bit: platform.starts_with(b"i686-") || platform.starts_with(b"armv"),
-            rules,
         };
         let mut sandbox =
             Sandbox::new(&self.store, path, user.as_ref().map(|user| user.ids), &access)?;

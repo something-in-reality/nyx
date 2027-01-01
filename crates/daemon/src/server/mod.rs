@@ -178,8 +178,7 @@ struct Inner {
 }
 
 /// Opens the store below `root`, and returns it with what builds in it. Both have these settings, and report to `log`.
-/// `sandbox` is the program `nyx-sandbox`. If the user `is_trusted`, derivations may add rules to their sandbox on macOS.
-/// Of the environment of this process, builders with a fixed output can see the
+/// `sandbox` is the program `nyx-sandbox`. Of the environment of this process, builders with a fixed output can see the
 /// variables for proxies and certificates.
 ///
 /// # Errors
@@ -189,7 +188,6 @@ pub fn open_store(
     root: &Path,
     settings: &Settings,
     sandbox: &Path,
-    is_trusted: bool,
     log: impl Fn(Event<'_>) + Clone + Send + Sync + 'static,
 ) -> Result<(Arc<LocalStore>, Arc<Builder>)> {
     let keys = settings.trusted_public_keys.iter().map(|key| key.parse());
@@ -221,7 +219,6 @@ pub fn open_store(
     options.timeout = limit(settings.timeout);
     options.max_silent_time = limit(settings.max_silent_time);
     options.users.clone_from(&settings.build_users_group);
-    options.allows_rules = is_trusted;
     if settings.cores > 0 {
         options.cores = settings.cores;
     }
@@ -246,16 +243,10 @@ struct Tools {
 }
 
 impl Tools {
-    fn new(
-        server: &Server,
-        settings: Settings,
-        is_trusted: bool,
-        events: &Arc<Events>,
-    ) -> Result<Self> {
+    fn new(server: &Server, settings: Settings, events: &Arc<Events>) -> Result<Self> {
         let events = events.clone();
         let log = move |event: Event<'_>| events.report(event);
-        let (store, builder) =
-            open_store(&server.root, &settings, &server.sandbox, is_trusted, log)?;
+        let (store, builder) = open_store(&server.root, &settings, &server.sandbox, log)?;
         Ok(Self { settings, store, builder })
     }
 
@@ -412,7 +403,7 @@ fn result_of(outcome: &Outcome, outputs: Outputs) -> Option<BuildResult> {
 impl Session {
     fn open(server: Server, is_trusted: bool) -> Result<Self> {
         let events = Arc::default();
-        let tools = Tools::new(&server, server.settings.clone(), is_trusted, &events)?;
+        let tools = Tools::new(&server, server.settings.clone(), &events)?;
         Ok(Self(Arc::new(Inner { server, is_trusted, tools: Mutex::new(tools), events })))
     }
 
@@ -496,8 +487,7 @@ impl Session {
             self.0.events.report(Event::Message(&format!("warning: {warning}")));
         }
         if settings != self.tools().settings {
-            *self.tools() =
-                Tools::new(&self.0.server, settings, self.0.is_trusted, &self.0.events)?;
+            *self.tools() = Tools::new(&self.0.server, settings, &self.0.events)?;
         }
         Ok(())
     }
