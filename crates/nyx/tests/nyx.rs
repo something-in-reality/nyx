@@ -950,6 +950,30 @@ fn caches_of_the_other_store() {
     }
 }
 
+/// The daemon of `localhost` is a command of this machine.
+#[test]
+fn the_daemon_of_localhost_starts_without_ssh() {
+    let files = Files::new();
+    let store = files.path("a store");
+    let store = store.to_str().unwrap();
+    let text = "builtins.toFile \"a\" \"\"";
+    let path = files.nyx(&["--store", store, "eval", "--raw", "--expr", text]);
+    fs::create_dir(files.path("ssh")).unwrap();
+    fs::write(files.path("ssh/ssh"), "#!/bin/sh\necho 'this is ssh' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(files.path("ssh/ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let search = format!("{}:{}", files.path("ssh").display(), std::env::var("PATH").unwrap());
+    let program = format!("{} --store '{store}'", files.path("bin/nix-daemon").display());
+    for (host, uses_ssh) in [("localhost", false), ("me@localhost", true), ("localhost:22", true)] {
+        let url = format!("ssh-ng://{host}?remote-program={}", program.replace(' ', "%20"));
+        let mut client = files.command(env!("CARGO_BIN_EXE_nyx"), &files.path("flake"));
+        client.args(["--store", &url, "path-info", &path]).env("PATH", &search);
+        let output = client.output().unwrap();
+        let messages = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(messages.contains("this is ssh"), uses_ssh, "{host}: {output:?}");
+        assert_eq!(output.status.success(), !uses_ssh, "{host}: {output:?}");
+    }
+}
+
 /// The settings that no output of a single call shows, by their effect on a store of nyx.
 #[test]
 #[ignore = "builds"]

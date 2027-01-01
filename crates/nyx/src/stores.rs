@@ -127,6 +127,8 @@ pub(crate) fn socket() -> PathBuf {
 }
 
 /// The command that starts the daemon of another machine, which `[<user>@]<host>[:<port>][?<parameters>]` names.
+///
+/// As with Nix, that of `localhost` starts without `ssh`, so that `remote-program` can be any command.
 fn ssh(url: &str) -> Result<Command> {
     let (host, parameters) = url.split_once('?').unwrap_or((url, ""));
     ensure!(!host.is_empty() && !host.contains('/'), "'ssh-ng://{url}' names no host");
@@ -144,6 +146,14 @@ fn ssh(url: &str) -> Result<Command> {
             }
             _ => bail!("the parameter '{name}' of a store is not supported"),
         }
+    }
+    if host == "localhost" {
+        let words =
+            shlex::split(&program).context("the parameter 'remote-program' is malformed")?;
+        let (program, arguments) = words.split_first().context("'remote-program' is empty")?;
+        let mut command = Command::new(program);
+        command.args(arguments).arg("--stdio");
+        return Ok(command);
     }
     let host = match host.rsplit_once(':') {
         Some((host, port)) if !port.ends_with(']') => {
