@@ -1,7 +1,6 @@
 //! What becomes of the files that a builder leaves behind.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -125,22 +124,13 @@ fn check_address(
     address: &ContentAddress,
     nar_hash: Hash,
 ) -> Result<()> {
-    let mut hasher = Hasher::new(address.hash.algorithm());
-    let actual = match address.method {
-        Method::Nar if nar_hash.algorithm() == address.hash.algorithm() => nar_hash,
-        Method::Nar => {
-            nar::dump(files, &mut hasher)?;
-            hasher.finish()
+    if address.method != Method::Nar {
+        let metadata = files.symlink_metadata().at(files)?;
+        if !metadata.is_file() || metadata.mode() & 0o111 != 0 {
+            return Err(invalid(output, "it is not a regular file that is not executable"));
         }
-        Method::Flat | Method::Text => {
-            let metadata = files.symlink_metadata().at(files)?;
-            if !metadata.is_file() || metadata.mode() & 0o111 != 0 {
-                return Err(invalid(output, "it is not a regular file that is not executable"));
-            }
-            io::copy(&mut fs::File::open(files).at(files)?, &mut hasher).at(files)?;
-            hasher.finish()
-        }
-    };
+    }
+    let actual = address.method.hash(address.hash.algorithm(), files, nar_hash)?;
     if actual == address.hash {
         Ok(())
     } else {

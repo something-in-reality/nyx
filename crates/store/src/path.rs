@@ -2,13 +2,14 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use const_format::concatcp;
 
 use crate::hash::{decode_nix32, encode_nix32};
-use crate::{Algorithm, Encoding, Error, Hash, Result};
+use crate::{Algorithm, Encoding, Error, Hash, Hasher, Result, nar};
 
 /// What the store and its state are below, unless `NYX_PREFIX` is set while this is built.
 const PREFIX: &str = match option_env!("NYX_PREFIX") {
@@ -183,6 +184,25 @@ pub enum Method {
     Flat,
     /// The archive of a file system object; `recursive` in a derivation.
     Nar,
+}
+
+impl Method {
+    /// The hash by this method of `files`, whose archive has `nar_hash`.
+    ///
+    /// # Errors
+    ///
+    /// If the files cannot be read, or the method is for regular files and there is none.
+    pub fn hash(self, algorithm: Algorithm, files: &Path, nar_hash: Hash) -> Result<Hash> {
+        match self {
+            Self::Nar if nar_hash.algorithm() == algorithm => Ok(nar_hash),
+            Self::Nar => {
+                let mut hasher = Hasher::new(algorithm);
+                nar::dump(files, &mut hasher)?;
+                Ok(hasher.finish())
+            }
+            Self::Flat | Self::Text => Hash::of_file(algorithm, files),
+        }
+    }
 }
 
 /// A hash of the contents of a store object, from which its path follows.

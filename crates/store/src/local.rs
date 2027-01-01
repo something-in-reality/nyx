@@ -15,9 +15,9 @@ use crate::lock::{self, LockFile};
 use crate::roots::{self, TempRoots};
 use crate::tree::{self, Temporary};
 use crate::{
-    Algorithm, ContentAddress, Dead, Derivation, Error, Garbage, GarbageOptions, Hash, Hasher,
-    Manage, Method, Outputs, PathInfo, PublicKey, Result, STATE_DIR, STORE_DIR, Signature,
-    Signatures, Store, StorePath, WriteArchive, nar, with_archives,
+    Algorithm, ContentAddress, Dead, Derivation, Error, Garbage, GarbageOptions, Hasher, Manage,
+    Method, Outputs, PathInfo, PublicKey, Result, STATE_DIR, STORE_DIR, Signature, Signatures,
+    Store, StorePath, WriteArchive, nar, with_archives,
 };
 
 /// The version of the database that Nix 2.35 writes.
@@ -476,15 +476,7 @@ impl Store for LocalStore {
 
 fn has_content_address(info: &PathInfo, files: &Path, address: &ContentAddress) -> Result<bool> {
     let path = StorePath::from_contents(info.path.name(), address, &info.references)?;
-    let hash = match (address.method, address.hash.algorithm()) {
-        (Method::Nar, Algorithm::Sha256) => info.nar_hash,
-        (Method::Nar, algorithm) => {
-            let mut hasher = Hasher::new(algorithm);
-            nar::dump(files, &mut hasher)?;
-            hasher.finish()
-        }
-        (Method::Flat | Method::Text, algorithm) => Hash::of_file(algorithm, files)?,
-    };
+    let hash = address.method.hash(address.hash.algorithm(), files, info.nar_hash)?;
     Ok(path == info.path && hash == address.hash)
 }
 

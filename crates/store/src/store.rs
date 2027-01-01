@@ -8,8 +8,7 @@ use std::sync::mpsc;
 use std::{fmt, thread};
 
 use crate::{
-    Algorithm, ContentAddress, Derivation, Error, Hash, Hasher, Method, PathInfo, Result,
-    StorePath, nar,
+    Algorithm, ContentAddress, Derivation, Error, Hasher, Method, PathInfo, Result, StorePath, nar,
 };
 
 /// Valid store paths with their files.
@@ -174,10 +173,7 @@ pub trait Store: fmt::Debug + Send + Sync {
         dump(&mut hasher)?;
         let size = hasher.written();
         let nar_hash = hasher.finish();
-        let hash = match method {
-            Method::Nar => nar_hash,
-            Method::Flat | Method::Text => Hash::of_file(Algorithm::Sha256, source)?,
-        };
+        let hash = method.hash(Algorithm::Sha256, source, nar_hash)?;
         let address = ContentAddress { method, hash };
         let info = PathInfo::from_contents(name, address, BTreeSet::new(), (nar_hash, size))?;
         self.add_all(std::slice::from_ref(&info), Signatures::Checked, &mut |_, writer| {
